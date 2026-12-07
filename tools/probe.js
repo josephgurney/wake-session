@@ -4,7 +4,8 @@
 //   P.build()           ms the game script spent building the world (needs the tyc:game / tyc:built marks)
 //   P.render(60)        ms per frame over a tight render loop, plus draw calls and triangles for one frame
 //   await P.bench()     tools/jump_bench.py's scripted jumps, run on the live page; freezes the game, so run it last
-// Everything the game declares at the top level of its script is global, so a module can reach it by name.
+// Everything the game declares at the top level of its scripts (js/*.js, plain scripts) is global, so a module can reach
+// it by name. tools/check.mjs runs the self-checks below headless.
 /* global performance, renderer, renderReflection, renderPost, boatZ */
 
 export function build() {

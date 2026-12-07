@@ -23,7 +23,8 @@ how far they slide, how deep the head goes and that they end up floating.
 Then a grab table: the popped jump with a grab held for a scripted stretch of the air, checking the callout: a tap
 doesn't count, a catch counts, a full hold is tweaked, letting go late costs points and holding it into the water bails.
 
-The physics constants live at the top of the script in index.html (EDGE_LD, ROPE_K, ABSORB, ...); edit, re-run, compare.
+The physics constants live at the top of js/01-core.js (EDGE_LD, ROPE_K, ABSORB, ...); edit, re-run, compare.
+(node tools/check.mjs runs these same tables in the page, through tools/probe.js's benchAll(), with no Python.)
 """
 import argparse
 import functools

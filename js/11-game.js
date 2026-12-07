@@ -1,0 +1,248 @@
+// Game state: rope, riding, takeoff, air, landing, bails and scoring.
+'use strict';
+
+// ---------- game state ----------
+let boatZ=0, simTime=0, started=false, booted=false, muted=false; // booted: the loading screen has finished
+const R={
+  state:'riding', pos:V3(), vel:V3(0,0,BOAT_SPEED), steer:0, steerIn:0, flipIn:0, rollIn:0,
+  travelYaw:0, boardYaw:0, switchStance:false,
+  spin:0, spinVel:0, flip:0, flipVel:0, roll:0, rollVel:0,
+  load:0, loading:false, popRequest:false, ropeTaut:true, tension:0, overload:0, popArm:0, popT:0,
+  vySurf:0, airT:0, bailT:0, maxH:0, takeoffU:0, takeoffWake:false, takeoffYaw:0,
+  grabs:{Indy:0,Melon:0,Nose:0,Tail:0}, grabTop:{Indy:0,Melon:0,Nose:0,Tail:0}, grabHeld:{Indy:false,Melon:false,Nose:false,Tail:false}, grab:{name:null,t:0},
+  nrm:V3(0,1,0), fw:V3(0,G,0), crouch:0.3, landComp:0, quat:new THREE.Quaternion(), baseQuat:new THREE.Quaternion(), renderQuat:new THREE.Quaternion(),
+  wet:0, L:{spin:0,flip:0,roll:0}, charge:{spin:0,flip:0,roll:0}, chargeDir:{spin:0,flip:0,roll:0}, chargeT:{spin:0,flip:0,roll:0}, shape:0.45, rotPower:1, lastLanding:null,
+};
+const SESSION={score:0,best:0,bestName:'none yet',falls:0};
+// R.grab is the grab in progress and its clock; per grab, R.grabs is the time the hand was on the board this jump and
+// R.grabTop how far its clock got (past GRAB_CATCH it counts, at GRAB_FULL it was tweaked)
+function clearGrabs(){ for(const k in R.grabs){ R.grabs[k]=0; R.grabTop[k]=0; } R.grab.name=null; R.grab.t=0; }
+const _rr=V3(), _fw=V3();
+// The line is a stiff spring that only pulls: it stretches a little under load, goes slack when the rider runs
+// toward the boat, and snaps tight again with a jolt. R.tension is the pull in newtons.
+function applyRope(p,dt){
+  _rr.copy(R.pos).sub(p); const dist=_rr.length(); _rr.multiplyScalar(1/dist);
+  const stretch=dist-ROPE_LEN, rate=R.vel.x*_rr.x+R.vel.y*_rr.y+(R.vel.z-BOAT_SPEED)*_rr.z;
+  const T=stretch>0?Math.max(0,ROPE_K*stretch+ROPE_C*rate):0;
+  R.vel.addScaledVector(_rr,-T/RIDER_M*dt); R.tension=T; R.ropeTaut=T>0;
+  // too much pull and the handle is gone
+  R.overload=T>HANDLE_MAX*RIDER_M*G?R.overload+dt:0;
+}
+function resetRider(){
+  const p=pylonPos();
+  R.state='riding'; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
+  R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0;
+  R.load=0; R.loading=false; R.popRequest=false; R.airT=0; R.vySurf=0; R.bailT=0; R.landComp=0; R.tension=0; R.overload=0; R.popArm=0; R.popT=0;
+  clearGrabs();
+  R.renderQuat.identity(); R.baseQuat.identity(); RAG.on=false;
+  R.fw.set(0,G,0); poseParams.axis.copy(UP); poseParams.axisVel.set(0,0,0); cam.trauma=0;
+}
+function takeoff(vy,popped){
+  R.state='air'; R.airT=0; R.vel.y=vy; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.maxH=0;
+  R.takeoffU=R.pos.x; R.takeoffWake=nearCrest(R.pos.x,boatZ-STERN_OFF-R.pos.z);
+  R.takeoffYaw=R.travelYaw+(R.switchStance?Math.PI:0);
+  R.baseQuat.copy(R.renderQuat); R.loading=false; R.load=0; R.popped=!!popped; R.spinArmed=R.steerIn===0;
+  for(const k in R.L){ R.L[k]=0; R.charge[k]=0; R.chargeT[k]=0; } R.shape=0.3;
+  R.rotPower=clamp(0.55+0.1*vy,0.6,1.15); // a bigger pop leaves more to turn with
+  clearGrabs();
+  if(AC){sprayBurst(R.pos,18,0.6);}
+}
+function stepRider(dt){
+  const pyl=pylonPos();
+  if(R.state==='bail'){
+    R.bailT+=dt; ragStep(dt); R.pos.copy(RAG.com); R.vel.copy(RAG.vcom); // the camera follows the body
+    if(R.bailT>2.6 && !fade.active){fadeOut(()=>resetRider());}
+    return;
+  }
+  if(R.state==='riding'){
+    R.steer=moveToward(R.steer,R.steerIn,3.6*dt);
+    const vx=R.vel.x,vz=R.vel.z; const sp=Math.hypot(vx,vz);
+    if(sp>0.5)R.travelYaw=Math.atan2(vx,vz);
+    const yaw=R.travelYaw+R.steer*EDGE_MAX; R.boardYaw=yaw;
+    const hx=Math.sin(yaw),hz=Math.cos(yaw),nx=Math.cos(yaw),nz=-Math.sin(yaw);
+    const vlat=vx*nx+vz*nz;
+    const grip=GRIP*(0.3+0.7*Math.abs(R.steer));
+    const aLat=clamp(-grip*vlat,-A_MAX,A_MAX);
+    R.vel.x+=nx*aLat*dt; R.vel.z+=nz*aLat*dt;
+    const along=vx*hx+vz*hz; const dragA=DRAG*along*Math.abs(along)+(0.5+Math.abs(aLat)/EDGE_LD)*Math.sign(along);
+    R.vel.x-=hx*dragA*dt; R.vel.z-=hz*dragA*dt;
+    applyRope(pyl,dt); R.vel.y=0; R.pos.x+=R.vel.x*dt; R.pos.z+=R.vel.z*dt;
+    if(R.loading)R.load=Math.min(1,R.load+dt/0.7);
+    const hNow=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
+    const hNext=waterAt(R.pos.x+R.vel.x*dt,R.pos.z+R.vel.z*dt,boatZ+BOAT_SPEED*dt,simTime+dt);
+    const vyS=(hNext-hNow)/dt; const aReq=(vyS-R.vySurf)/dt; const vyUp=R.vySurf; R.vySurf=vyS;
+    R.pos.y=hNow; surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,R.nrm);
+    // force the water puts on the board, per kg: grip, drag and support (including the shove up a wake face).
+    // For the rider to balance, their centre of mass has to sit on this line, so the pose leans along it.
+    _fw.set(nx*aLat-hx*dragA, G+clamp(aReq,-G,3*G), nz*aLat-hz*dragA); R.fw.lerp(_fw,1-Math.exp(-dt/0.06));
+    R.landComp=Math.max(0,R.landComp-dt*2.2);
+    // Pop: let go on the way up a wake and the legs extend through the lip, adding 0.5-2.25 m/s for the next
+    // ~0.35 s; let go on flat water and it's an ollie. The wake does most of the lifting: when the surface
+    // drops away faster than gravity (the lip), the board leaves with the speed it had going up the ramp.
+    R.popT=Math.max(0,R.popT-dt);
+    if(R.popRequest){ R.popRequest=false;
+      if(vyS>0.8){ R.popArm=0.5+1.75*R.load; R.popT=0.35; R.load=0; }
+      else { takeoff(Math.max(vyS,0)+1.6+1.4*R.load,true); R.load=0; } }
+    // A committed rider (loading, or popping) stands tall and keeps all of the ramp's lift; a relaxed one soaks it up.
+    // Unless they're popping, it takes a real lip (3-4.7 m/s up at the top) to throw them: the ripples behind a wake, the
+    // prop-wash boil and the chop together can give 1.5-2.1 m/s, which a rider standing tall still rides over.
+    if(R.state==='riding' && vyUp>(R.popT>0?1.5:2.2) && aReq<-G){
+      const pop=R.popT>0?R.popArm:0, vy=vyUp-((R.loading||pop>0)?0:ABSORB)+pop;
+      if(vy>0.8){ takeoff(vy,pop>0); R.popT=0; } }
+    if(R.state==='riding' && R.overload>0.05) bail('Lost the handle');
+    return;
+  }
+  if(R.state==='air'){
+    R.airT+=dt; R.vel.y-=G*dt; applyRope(pyl,dt); R.pos.addScaledVector(R.vel,dt);
+    if(R.overload>0.05){ bail('Lost the handle'); return; }
+    const sp=Math.hypot(R.vel.x,R.vel.z); if(sp>0.5)R.travelYaw=Math.atan2(R.vel.x,R.vel.z);
+    const hGround=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
+    R.maxH=Math.max(R.maxH,R.pos.y-hGround);
+    // predicted time to splashdown: in the last moment the rider can square up a little, no more
+    const vy=R.vel.y,dy=Math.max(0,R.pos.y-hGround); const tLand=(vy+Math.sqrt(vy*vy+2*G*dy))/G;
+    if(R.steerIn===0)R.spinArmed=true; // edging into the wake doesn't count as a spin: go through neutral first
+    let tuck=false, open=false, charging=false;
+    for(const [k,inp] of [['spin',R.spinArmed?R.steerIn:0],['flip',R.flipIn],['roll',R.rollIn]]){
+      const c=ROT[k], Lmax=c.Lmax*R.rotPower;
+      // winding a rotation in at the lip: starts in the takeoff window, lasts as long as it's held, up to CHARGE_TIME
+      if(inp!==0 && R.charge[k]===0 && R.airT<TAKEOFF_WINDOW){ R.charge[k]=1; R.chargeDir[k]=Math.sign(inp); R.chargeT[k]=0; }
+      if(R.charge[k]===1 && Math.sign(inp)===R.chargeDir[k] && R.chargeT[k]<CHARGE_TIME){
+        charging=true; R.chargeT[k]+=dt; R.L[k]=clamp(R.L[k]+inp*Lmax/CHARGE_TIME*dt,-Lmax,Lmax);
+      } else {
+        if(R.charge[k]===1)R.charge[k]=2; // let go: the rotation is set
+        if(inp!==0 && R.L[k]!==0){ if(Math.sign(inp)===Math.sign(R.L[k]))tuck=true; else open=true; }
+      }
+    }
+    const grabbing=!!R.grab.name;
+    R.shape=damp(R.shape, charging?0.5 : tuck?1 : grabbing?0.8 : open?0 : 0.3, 7, dt);
+    for(const k of ['spin','flip','roll']){
+      const c=ROT[k], vel=R.L[k]/lerp(c.open,c.tight,R.shape); let ang=R[k]+vel*dt;
+      if(tLand<0.3){ const err=Math.round(ang/c.period)*c.period-ang; if(Math.abs(err)<ASSIST_MAX)ang+=err*(1-Math.exp(-5*dt)); }
+      R[k]=ang; R[k+'Vel']=vel;
+    }
+    // one grab at a time: its clock runs while the button is held and back (faster) once it's let go; the next grab can
+    // start once the hand is back on the handle
+    const gr=R.grab;
+    if(!gr.name)for(const k in R.grabHeld)if(R.grabHeld[k]){ gr.name=k; break; }
+    if(gr.name){ const k=gr.name;
+      gr.t=R.grabHeld[k]?Math.min(GRAB_FULL,gr.t+dt):gr.t-GRAB_BACK*dt;
+      if(gr.t>=GRAB_CATCH)R.grabs[k]+=dt; R.grabTop[k]=Math.max(R.grabTop[k],gr.t);
+      if(gr.t<=0){ gr.name=null; gr.t=0; } }
+    // where the board really is: the body turns about its centre of mass, so a trick swings the board round it
+    airQuat(_aq); riderOrigin(_aq,_brd);
+    // an invert that comes round short (or long) puts the head or back in before the board
+    if(R.airT>0.15 && (Math.abs(R.flip)>45||Math.abs(R.roll)>45)){
+      const com=_ax2.set(0,COM_H,0).applyQuaternion(R.baseQuat).add(R.pos);
+      _ax1.set(0,lerp(0.72,0.45,R.shape),0).applyQuaternion(_aq).add(com); // the head, closer in when tucked
+      if(_ax1.y<waterAt(_ax1.x,_ax1.z,boatZ,simTime) || com.y-0.15<waterAt(com.x,com.z,boatZ,simTime)){ headFirst(); return; }
+    }
+    const hBoard=waterAt(_brd.x,_brd.z,boatZ,simTime);
+    if(R.airT>0.08 && _brd.y<=hBoard && R.vel.y<0){ R.pos.copy(_brd); land(hBoard); } // back on the water where the board is
+  }
+}
+const _aq=new THREE.Quaternion(), _ax1=V3(), _ax2=V3(), _brd=V3();
+const overUnder=(a,n)=>n===0||Math.abs(a)<Math.abs(n)?'Under':'Over'; // nearest whole turn is none: it never got round
+function headFirst(){
+  const flipN=Math.round(R.flip/360)*360, rollN=Math.round(R.roll/360)*360;
+  const reason=Math.abs(R.flip-flipN)>=Math.abs(R.roll-rollN)
+    ? `${overUnder(R.flip,flipN)}-rotated the ${R.flip<0?'backroll':'front roll'}`
+    : `${overUnder(R.roll,rollN)}-rotated the ${R.roll<0?'tantrum':'front flip'}`;
+  R.lastLanding=null; bail(reason,null,_impact.copy(R.vel));
+}
+const SPIN_PTS={180:150,360:450,540:900,720:1600,900:2600,1080:4000,1260:6000};
+const _ln=V3(), _toe=V3(), _impact=V3(), _low=V3(), _lq=new THREE.Quaternion();
+function land(h){
+  _impact.copy(R.vel);
+  // a grab still on at touchdown: let go but not quite back is a late release; still tweaked, the board lands crooked and
+  // catches on its low side
+  const grab=R.grab.name, late=!!grab&&R.grab.t>GRAB_CATCH, crooked=!!grab&&grabStretch(R.grab.t)>0.5;
+  if(crooked){ _low.set(0,1,0).applyQuaternion(grabQuat(grab,grabTweak(R.grab.t),_lq)).applyQuaternion(R.quat); _low.y=0;
+    if(_low.lengthSq()<1e-4)_low.set(R.vel.x,0,R.vel.z); _low.normalize(); }
+  R.grab.name=null; R.grab.t=0;
+  // speed into the water surface, measured against the wake (it travels with the boat): a downslope landing is soft
+  surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,_ln);
+  const vn=Math.max(0,-(R.vel.x*_ln.x+R.vel.y*_ln.y+(R.vel.z-BOAT_SPEED)*_ln.z));
+  R.pos.y=h; R.vel.y=0;
+  cam.trauma=Math.min(1,cam.trauma+clamp((vn-2)/5,0,1)*0.8);
+  // board angle: off the flight path (spin) and off flat (flips, rolls), from the nearest whole rotation
+  const spinN=Math.round(R.spin/180)*180, spinErr=Math.abs(R.spin-spinN);
+  const flipN=Math.round(R.flip/360)*360, flipErr=Math.abs(R.flip-flipN);
+  const rollN=Math.round(R.roll/360)*360, rollErr=Math.abs(R.roll-rollN);
+  const d=boatZ-STERN_OFF-R.pos.z, u=R.pos.x, xc=crestX(d);
+  const inside=Math.abs(u)<xc-0.4;
+  R.lastLanding={vn,spinErr,flipErr,rollErr,inside};
+  // which edge leads: the board slides toward its toe side or its heel side
+  _toe.set(FACING,0,0).applyQuaternion(R.quat); _toe.y=0; _toe.normalize();
+  const toeLeads=R.vel.x*_toe.x+R.vel.z*_toe.z>0;
+  let fail=null, fall=null;
+  const short=overUnder;
+  if(flipErr>60){ fail=`${short(R.flip,flipN)}-rotated the ${R.flip<0?'backroll':'front roll'}`; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
+  else if(rollErr>60){ fail=`${short(R.roll,rollN)}-rotated the ${R.roll<0?'tantrum':'front flip'}`; fall=V3().copy(_toe).multiplyScalar(toeLeads?1:-1); }
+  else if(spinErr>45){
+    fail=`${short(R.spin,spinN)}-rotated: caught your ${toeLeads?'toe':'heel'} edge`;
+    fall=V3().copy(_toe).multiplyScalar(toeLeads?1:-1); // a toe edge throws you on your face, a heel edge onto your back
+  }
+  else if(vn>7.5){ fail=inside?'Cased the second wake':'Too much heat into the flats'; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
+  else if(crooked){ fail=`Held the ${grab.toLowerCase()} into the landing`; fall=V3().copy(_low); }
+  const halfTurns=Math.round(R.spin/180);
+  if(fail){ bail(fail,fall,_impact); return; }
+  if(halfTurns%2!==0)R.switchStance=!R.switchStance;
+  R.state='riding'; R.steer=0; R.vySurf=0; R.landComp=clamp(vn/6,0.15,1); R.wet=Math.max(R.wet,clamp(vn/8,0.25,0.6));
+  // a hard or sideways landing scrubs speed
+  const scrub=(1-0.06*Math.max(0,vn-5))*(spinErr>22?0.8:1);
+  R.vel.x*=scrub; R.vel.z=BOAT_SPEED+(R.vel.z-BOAT_SPEED)*scrub;
+  R.boardYaw=R.travelYaw;
+  if(AC)playSplash(clamp(vn/6,0.25,1)*0.9);
+  sprayBurst(R.pos,30+vn*6,0.9);
+  if(R.airT<0.28 && spinN===0 && flipN===0 && rollN===0)return; // small bump, no callout
+  scoreTrick({spin:spinN,flip:flipN,roll:rollN,spinErr,flipErr,rollErr,vn,inside,halfTurns,late});
+}
+function scoreTrick(t){
+  const parts=[]; let pts=50; const w2w=R.takeoffWake && wakeToWake(R.takeoffU,R.pos.x,boatZ-STERN_OFF-R.pos.z);
+  // a grab counts once the hand is on the board and pays for every second it stays there; the full tweak pays more
+  let held=0;
+  for(const k of ['Melon','Indy','Nose','Tail']){ if(R.grabTop[k]<GRAB_CATCH)continue;
+    const tweaked=R.grabTop[k]>=GRAB_FULL; parts.push(tweaked?`Tweaked ${k}`:k); pts+=100+300*R.grabs[k]+(tweaked?150:0); held+=R.grabs[k]; }
+  const fs=((t.spin>0)!==R.switchStanceAtTakeoff)?'FS':'BS';
+  const sAbs=Math.abs(t.spin), sName=sAbs?`${fs} ${sAbs}`:'';
+  let rotName='';
+  if(t.flip<0){ rotName = t.flip<=-720?'Double Backroll': sAbs===0?'Backroll': sAbs===180?'Backroll to Blind': sAbs===360?'Mobe': sAbs===540?'Mobe 5':`Backroll ${sName}`; }
+  else if(t.flip>0){ rotName = t.flip>=720?'Double Front Roll': sAbs===0?'Front Roll': sAbs===180?'Scarecrow': sAbs===360?'Front Mobe':`Front Roll ${sName}`; }
+  if(t.roll<0){ const n = t.roll<=-720?'Double Tantrum': sAbs===0?'Tantrum': sAbs===180?'Tantrum to Blind': sAbs===360?'Whirlybird':`Tantrum ${sName}`; rotName=rotName?rotName+' '+n:n; }
+  else if(t.roll>0){ const n = t.roll>=720?'Double Front Flip': sAbs===0?'Front Flip':`Front Flip ${sName}`; rotName=rotName?rotName+' '+n:n; }
+  if(!rotName && sAbs)rotName=sName;
+  if(rotName)parts.push(rotName);
+  pts += SPIN_PTS[sAbs]||0;
+  pts += (Math.abs(t.flip)/360)*650 + (Math.abs(t.roll)/360)*650 + (t.flip&&t.roll?400:0);
+  pts += R.airT*120 + R.maxH*60;
+  if(parts.length===0)parts.push(w2w?'Wake to Wake':(R.takeoffWake?'Wake Jump':'Ollie'));
+  else if(w2w)parts.unshift('W2W');
+  let mult=1, sub=[];
+  if(w2w){mult*=1.5;sub.push('wake to wake ×1.5');}
+  const err=Math.max(t.spinErr,t.flipErr,t.rollErr);
+  if(err<14){mult*=1.25;sub.push('clean landing ×1.25');} else if(err>32){mult*=0.7;sub.push('sketchy landing ×0.7');}
+  if(t.vn>5){mult*=0.85;sub.push('heavy landing ×0.85');}
+  if(t.late){mult*=0.8;sub.push('late release ×0.8');}
+  if(R.popped && R.takeoffWake){mult*=1.1;sub.push('popped the lip');}
+  sub.push(`${R.airT.toFixed(2)} s air · ${R.maxH.toFixed(1)} m${held?` · ${held.toFixed(2)} s grabbed`:''}`);
+  pts=Math.round(pts*mult/10)*10;
+  SESSION.score+=pts; const name=parts.join(' ');
+  if(pts>SESSION.best){SESSION.best=pts;SESSION.bestName=name;}
+  showTrick(name,`+${pts.toLocaleString()}`,sub.join(' · '),false);
+  updateSessionHUD();
+}
+function bail(reason,fall,vel){
+  ragStart(fall,vel||R.vel,reason); // the ragdoll takes over from the pose, with the rider's speed and spin
+  R.grab.name=null; R.grab.t=0;
+  R.state='bail'; R.bailT=0; R.wet=1; SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
+  sprayBurst(R.pos,40,1.0); if(AC)playSplash(1.0);
+  showTrick(reason,'','No Risk, No Story. The boat\'s coming round.',true);
+  updateSessionHUD();
+}
+// a landing or a slam: droplets, a crown of torn sheets thrown out and up, and a puff of mist
+function sprayBurst(p,n,power){
+  const k=spray.rate;
+  for(let i=0,m=Math.round(n*2.2*k);i<m;i++){const a=Math.random()*Math.PI*2,r=Math.random();spray.emit(p.x+Math.cos(a)*r*0.7,p.y+0.05,p.z+Math.sin(a)*r*0.7,Math.cos(a)*r*4.5*power,(1.5+Math.random()*4.5)*power,BOAT_SPEED*0.6+Math.sin(a)*r*4.5*power,0.45+Math.random()*0.6,0.015+Math.random()*0.03,SPRAY_DROP);}
+  for(let i=0,m=Math.round(n*0.5*k);i<m;i++){const a=Math.random()*Math.PI*2,o=(2.5+Math.random()*2)*power;spray.emit(p.x+Math.cos(a)*0.5,p.y+0.05,p.z+Math.sin(a)*0.5,Math.cos(a)*o,(2.5+Math.random()*3)*power,BOAT_SPEED*0.6+Math.sin(a)*o,0.5+Math.random()*0.4,0.2+Math.random()*0.3,SPRAY_SHEET);}
+  for(let i=0,m=Math.round(n*0.15*k);i<m;i++){const a=Math.random()*Math.PI*2;spray.emit(p.x+Math.cos(a)*0.6,p.y+0.3,p.z+Math.sin(a)*0.6,Math.cos(a)*1.2*power,0.6+Math.random()*0.8,BOAT_SPEED*0.5,1.5+Math.random()*1.0,0.8+Math.random()*1.0,SPRAY_MIST);}
+}
