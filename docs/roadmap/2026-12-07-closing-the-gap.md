@@ -6,9 +6,9 @@ Research, gap analysis and roadmap. Written 7 December 2026 against Thursday Yac
 
 CABLED is a PC cable-park game from a small team of riders in Italy, in closed beta soon, not playable yet. It beats us on five things you can see in any clip: how close and low the camera is, how loose the rider's body moves, how deep the controls go, how many things there are to ride, and how much the rider is yours. It does not beat us on the water, the wake, or the fact that ours runs today in a browser on a phone.
 
-The plan is eight releases, v0.10 to v0.17. The first four are about feel (camera, body, board, controls) and need no new content. The next four add things to do and things to share (tricks, a park, your rider, clips). Camera goes first because it is the cheapest, it changes every screenshot, and it shows us honestly what the rider looks like up close before we spend weeks on body movement.
+The plan is eight releases, v0.10 to v0.17, after one piece of groundwork: splitting the game script into several files so more than one change can be in flight at once. The first four are about feel (camera, body, board, controls) and need no new content. The next four add things to do and things to share (tricks, a park, your rider, clips). Camera goes first because it is the cheapest, it changes every screenshot, and it shows us honestly what the rider looks like up close before we spend weeks on body movement.
 
-We should not try to out-render a PC game from one HTML file. We should close the feel gap and keep the three things they have ruled out or do not have: instant play from a link, phones, and a boat.
+We should not try to out-render a PC game from one HTML file. We should close the feel gap and keep the three things they have ruled out or do not have: instant play from a link, tablets and phones, and a boat.
 
 ## What the research covered
 
@@ -139,8 +139,9 @@ The cheapest change with the biggest effect on every clip.
 
 ### v0.13 Flick (controls) · M
 
-- Gamepad: left stick edges and presses, right stick loads and flicks (the flick direction at the lip picks the axis), triggers work the handle, bumpers grab.
-- Keyboard and touch get the same verbs. Touch flicks with a swipe on the right half.
+- Designed on an iPad first: left thumb edges and presses, right thumb loads and flicks (the flick direction at the lip picks the axis), with the handle and the grabs under the right thumb. Then checked on a phone.
+- Gamepad: left stick edges and presses, right stick loads and flicks, triggers work the handle, bumpers grab.
+- Keyboard gets the same verbs.
 - An input overlay and a short first-ride tutorial.
 - The current scheme stays as "simple".
 - Check: every trick in the trick table reachable on all three inputs.
@@ -157,8 +158,10 @@ The cheapest change with the biggest effect on every clip.
 ### v0.15 Park (things to ride) · L
 
 - Obstacles with real contact and friction and no locking: a kicker, a box, a flat rail, a pipe.
-- A second spot: a two-tower cable over a small lake, flat water, out and back. The rope physics already takes a high tow point; a carrier on a cable replaces the boat. This is a smaller build than it sounds and it is the only way obstacles make sense.
+- They go on the boat lake first: floating features set down the course that the boat tows you past, the way boat parks and slider sessions are set up.
+- More boat lakes after that, each with its own layout and light.
 - Rail tricks: boardslide, lipslide, 50-50, presses, transfers, gaps.
+- Later, as spot 2: a two-tower cable over a small lake, flat water, out and back. The rope physics already takes a high tow point; a carrier on a cable replaces the boat.
 - Check: obstacle contact tests in the bench (ride on, slide, fall off the side, case the kicker).
 
 ### v0.16 Your rider (identity) · L
@@ -184,12 +187,14 @@ v0.10 Filmer ──► v0.11 Loose ──► v0.12 Board feel ──► v0.13 Fl
 v0.17 Clips (any time after v0.10)                              v0.16 Your rider (any time after v0.11)
 ```
 
-## Decisions for Jo
+## Decisions
 
-1. **Cable park, yes or no.** Going there puts us on their ground. Recommendation: yes, but as the second spot in v0.15, after the feel work, with the boat staying the home spot.
-2. **One file or several.** `index.html` is 3,559 lines and this plan could double it. Recommendation: split into a handful of plain ES modules before v0.15, still with no build step.
-3. **Phone or pad first.** Twin-stick control suits a gamepad. Recommendation: design each mechanic for touch first, since phones are where we are alone.
-4. **How real.** They sell simulation. Recommendation: keep our physics honest but keep the boat, the DJ and the jokes. That is the part they cannot copy.
+Jo's calls, 7 December 2026.
+
+1. **The boat is home.** The boat lake comes first. More boat lakes can follow, each with its own obstacles. A cable park is a later feature, as spot 2.
+2. **Several files.** The game script is split into plain scripts under `js/`, loaded in order, still with no build step.
+3. **iPad first, phone good too.** Every mechanic is designed for touch on a tablet, then checked on a phone, then mapped to keys and a gamepad.
+4. **Real, real style, real steez, but keep it Lobster.** Honest physics and real riding style. The boat, the DJ, the crew and the jokes stay.
 
 ## Sources
 
