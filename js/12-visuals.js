@@ -100,6 +100,7 @@ function updateEffects(dt){
     const ox=R.pos.x+nx*side*0.25, oz=R.pos.z+nz*side*0.25, y0=R.pos.y+0.05, out=()=>(1.5+edge*6)*(0.5+Math.random());
     spray.emitRate(sprayAcc,'drop',(120+900*edge)*spd,dt,()=>{ const o=out(); spray.emit(ox+(Math.random()-0.5)*0.3,y0,oz+(Math.random()-0.5)*0.7, nx*side*o+R.vel.x*0.15, 0.5+Math.random()*(1.2+edge*4.2), R.vel.z*0.35+Math.random()*1.5, 0.3+Math.random()*0.5, 0.012+Math.random()*0.02, SPRAY_DROP); });
     spray.emitRate(sprayAcc,'sheet',(20+160*edge)*spd,dt,()=>{ const o=out()*0.8; spray.emit(ox+(Math.random()-0.5)*0.2,y0,oz+(Math.random()-0.5)*0.5, nx*side*o+R.vel.x*0.15, 0.4+Math.random()*(0.8+edge*3.4), R.vel.z*0.4+Math.random()*1.2, 0.35+Math.random()*0.5, 0.15+Math.random()*0.3*(0.4+edge), SPRAY_SHEET); });
+    lensWall(ox,oz,nx*side,nz*side,edge*spd,dt);   // a camera standing in that spray gets it on the glass
     spray.emitRate(sprayAcc,'mist',(6+30*edge)*spd,dt,()=>{ spray.emit(ox+(Math.random()-0.5)*0.6,y0+0.2,oz-0.4-Math.random()*0.6, nx*side*(0.4+edge*1.6)*Math.random()+R.vel.x*0.2, 0.3+Math.random()*0.5, R.vel.z*0.55, 1.4+Math.random()*1.2, 0.6+Math.random()*0.8, SPRAY_MIST); });
   }
   // the boat's prop wash: churn, torn sheets and a mist that hangs over the track

@@ -245,4 +245,5 @@ function sprayBurst(p,n,power){
   for(let i=0,m=Math.round(n*2.2*k);i<m;i++){const a=Math.random()*Math.PI*2,r=Math.random();spray.emit(p.x+Math.cos(a)*r*0.7,p.y+0.05,p.z+Math.sin(a)*r*0.7,Math.cos(a)*r*4.5*power,(1.5+Math.random()*4.5)*power,BOAT_SPEED*0.6+Math.sin(a)*r*4.5*power,0.45+Math.random()*0.6,0.015+Math.random()*0.03,SPRAY_DROP);}
   for(let i=0,m=Math.round(n*0.5*k);i<m;i++){const a=Math.random()*Math.PI*2,o=(2.5+Math.random()*2)*power;spray.emit(p.x+Math.cos(a)*0.5,p.y+0.05,p.z+Math.sin(a)*0.5,Math.cos(a)*o,(2.5+Math.random()*3)*power,BOAT_SPEED*0.6+Math.sin(a)*o,0.5+Math.random()*0.4,0.2+Math.random()*0.3,SPRAY_SHEET);}
   for(let i=0,m=Math.round(n*0.15*k);i<m;i++){const a=Math.random()*Math.PI*2;spray.emit(p.x+Math.cos(a)*0.6,p.y+0.3,p.z+Math.sin(a)*0.6,Math.cos(a)*1.2*power,0.6+Math.random()*0.8,BOAT_SPEED*0.5,1.5+Math.random()*1.0,0.8+Math.random()*1.0,SPRAY_MIST);}
+  lensSpray(p,n,power);   // and some of it on the camera's glass, if the camera is close
 }

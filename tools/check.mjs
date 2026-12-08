@@ -5,7 +5,7 @@
 //   node tools/check.mjs                         three.js from jsDelivr, as the page loads it
 //   node tools/check.mjs --three path/to/three   offline: an unpacked three.js package of the same version
 //   node tools/check.mjs --json out.json         also write the raw results
-//   node tools/check.mjs --stills dir            also save a few fixed views as PNGs (follow, long lens, tower, overhead)
+//   node tools/check.mjs --stills dir            also save a few fixed views as PNGs (follow, long lens, tower, filmer, helmet, overhead)
 // Other options: --quality 0|1|2 (default 0, low: software WebGL is slow), --size 640x360, --headed.
 // No package.json: Playwright is found through $PW (a path to the package) or plain `playwright` resolution, and needs
 // a Chromium it has installed. Stepping the game never draws (software WebGL takes seconds a frame); the checks that
@@ -94,8 +94,12 @@ if (boot === 'ok') {
     window.PRB = await import('/tools/probe.js');
     const rr = window.renderReflection, rp = window.renderPost, noop = () => {};
     window.__quiet = fn => { window.renderReflection = noop; window.renderPost = noop; try { return fn(); } finally { window.renderReflection = rr; window.renderPost = rp; } };
+    // the checks below were all written from the classic follow camera: note the one a new player starts on, then
+    // put that one on, so their numbers stay comparable from version to version
+    window.__bootCam = typeof CAMS === 'undefined' ? undefined : CAMS[cam.mode].id; cam.mode = 0; cam.snap = true;
     await window.__quiet(() => PRB.start(q));
   }, QUALITY);
+  out.info.camera = await page.evaluate(() => window.__bootCam);
   console.log(`started on quality ${QUALITY} (${secs()})`);
   await run('checkFreeze', () => PRB.checkFreeze());   // needs the real loop, so before it's held
   await page.evaluate(() => { PRB.freeze(true); const T = window.__tick; window.tick = dt => window.__quiet(() => T(dt)); });
@@ -116,11 +120,13 @@ if (boot === 'ok') {
   await run('benchAll', () => PRB.benchAll());
   await run('checkTrough', () => PRB.checkTrough());
   await page.evaluate(() => { [window.physics, window.gatherInput] = window.__phys; });
+  await run('checkCamera', () => PRB.checkCamera());
+  await run('checkLens', () => PRB.checkLens());
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });
     // the same moment each time: the run reset to the start of the lake, ridden straight for 1.5 s, then one frame drawn
-    const views = [['follow', 0], ['longlens', 1], ['tower', 2], ['overhead', -1]];
+    const views = [['follow', 0], ['longlens', 1], ['tower', 2], ['filmer', 3], ['helmet', 4], ['overhead', -1]];
     for (const [name, mode] of views) {
       await page.evaluate(m => {
         PRB.hud(false); boatZ = 0; simTime = 0; resetRider(); cam.mode = Math.max(0, m); cam.snap = true; PRB.step(1.5);
