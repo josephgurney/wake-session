@@ -196,7 +196,7 @@ function stepRider(dt){
       const pop=R.popT>0?R.popArm:0, vy=vyUp-((R.loading||pop>0)?0:ABSORB)+pop;
       if(vy>0.8){ takeoff(vy,pop>0); R.popT=0; } }
     if(R.state==='riding' && R.catchT>CATCH_TIME){   // thrown downstream: over the toes onto the face, over the heels onto the back
-      const down=vlat>0?CATCH_THROW:-CATCH_THROW; bail(`Caught your ${R.heel>0?'heel':'toe'} edge`,V3(nx*down,0,nz*down),_impact.copy(R.vel).multiplyScalar(CATCH_KEEP)); return; }
+      const down=vlat>0?CATCH_THROW:-CATCH_THROW; bail(`Caught your ${R.heel>0?'heel':'toe'} edge`,V3(nx*down,-CATCH_SLAM,nz*down),_impact.copy(R.vel).multiplyScalar(CATCH_KEEP)); return; }
     if(R.state==='riding' && R.overload>0.05) bail('Lost the handle');
     return;
   }

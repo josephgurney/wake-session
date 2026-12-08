@@ -54,8 +54,9 @@ const SLIDE_GRIP=0.15, SCRUB=5.5;
 // Catching an edge. Sliding, the rider keeps SLIDE_TRAIL of their weight on the trailing edge unasked. Lean the other
 // way, onto the edge that leads, by more than CATCH_LEAN while the board is more across than along and moving sideways
 // at CATCH_SPEED m/s or more, for CATCH_TIME, and it digs in: the board stops, taking some of the speed with it (the
-// body leaves with CATCH_KEEP of it), and the rider is thrown downstream over it (CATCH_THROW times a landing's kick).
-const SLIDE_TRAIL=0.3, CATCH_LEAN=0.3, CATCH_SPEED=4, CATCH_TIME=0.15, CATCH_KEEP=0.65, CATCH_THROW=1.4;
+// body leaves with CATCH_KEEP of it), and the rider is thrown downstream over it (CATCH_THROW times a landing's kick)
+// and down onto the water (CATCH_SLAM of the same).
+const SLIDE_TRAIL=0.3, CATCH_LEAN=0.3, CATCH_SPEED=4, CATCH_TIME=0.15, CATCH_KEEP=0.65, CATCH_THROW=1.4, CATCH_SLAM=0.6;
 // Small flat points for the surface moves, by half turns; a butter slide is one held BUTTER_TIME within 30 degrees of square
 // A press: on in 1/PRESS_RATE s; the board keeps 1-PRESS_GRIP of its side force and ploughs PRESS_DRAG m/s^2 off its speed.
 // Pressed, a held slide input spins the board freely at PRESS_SPIN times a slide's top rate (PRESS_TURN: how fast it gets

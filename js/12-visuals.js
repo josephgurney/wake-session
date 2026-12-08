@@ -5,11 +5,11 @@
 const _tiltQ=new THREE.Quaternion(),_yawQ=new THREE.Quaternion(),_tmpQ=new THREE.Quaternion(),_e=new THREE.Euler();
 const handleW=V3(),handleAxisW=V3(),_v=V3(),_v2=V3(),_invQ=new THREE.Quaternion();
 const poseParams={rag:false,crouch:0.3,twist:0.85,pull:0,back:0,axis:V3(0,1,0),axisVel:V3(),armReach:0.57*0.96,pylon:V3(),up:V3(0,1,0),look:V3(),handle:V3(),handleAxis:V3(0,0,1),handleFree:false,grab:{name:null,reach:0,reachV:0,tweak:0,tweakV:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},bail:0,dt:1/60};
-const LEAN_MAX=55*DEG, BODY_W=9, BODY_Z=0.75; // how far a rider can hang off the board, and how quickly the body follows the forces
+const OVER_LEAD=0.25, LEAN_MAX=55*DEG, BODY_W=9, BODY_Z=0.75; // how far a rider can hang off the board, and how quickly the body follows the forces
 function updateRiderVisual(dt){
   const fresh=poseParams.axis.y===1&&poseParams.axisVel.x===0&&poseParams.axisVel.y===0&&poseParams.axisVel.z===0; // resetRider has just stood the rider up
   rider.position.copy(R.pos);
-  const stance=R.switchStance?Math.PI:0;
+  const stance=R.switchStance?Math.PI:0; let overLead=0;
   if(R.state==='riding'){
     _yawQ.setFromAxisAngle(UP,R.boardYaw+stance);
     _tiltQ.setFromUnitVectors(UP,_v.copy(R.nrm).lerp(UP,0.25).normalize());
@@ -17,7 +17,8 @@ function updateRiderVisual(dt){
     // edge that leads cannot be pushed far under (it catches first): it shows as far as the lean a catch takes, no more
     let roll=R.heel;
     if(R.slide!==0){ const ss=Math.sin(R.slide), vlat=R.vel.x*Math.cos(R.boardYaw)-R.vel.z*Math.sin(R.boardYaw);
-      const sLead=(vlat>0)!==R.switchStance?1:-1, over=roll*sLead-lerp(1,CATCH_LEAN,ss*ss); if(over>0)roll-=sLead*over; }
+      const sLead=(vlat>0)!==R.switchStance?1:-1, over=roll*sLead-lerp(1,CATCH_LEAN,ss*ss); if(over>0)roll-=sLead*over;
+      overLead=sLead*ss*ss*smoothstep(0,CATCH_LEAN,R.heel*sLead); }
     _tmpQ.setFromAxisAngle(RZ,-roll*EDGE_ROLL);
     R.quat.copy(_tiltQ).multiply(_yawQ).multiply(_tmpQ);
     R.renderQuat.slerp(R.quat,1-Math.exp(-14*dt));
@@ -43,6 +44,9 @@ function updateRiderVisual(dt){
   // the rider hang back against the rope and lean into a cut; in the air it relaxes to straight over the board.
   if(R.state==='riding'&&R.fw.lengthSq()>1)_v.copy(R.fw).normalize().applyQuaternion(_invQ); else _v.copy(UP);
   const lean=Math.acos(clamp(_v.y,-1,1)); if(lean>LEAN_MAX){ _v2.set(_v.x,0,_v.z).normalize(); _v.set(_v2.x*Math.sin(LEAN_MAX),Math.cos(LEAN_MAX),_v2.z*Math.sin(LEAN_MAX)); }
+  // weight put onto the edge that leads a slide brings the body up over the board and on over that edge: the last
+  // thing seen before it catches
+  if(overLead!==0)_v.lerp(_v2.set(overLead>0?OVER_LEAD:-OVER_LEAD,1,0),Math.abs(overLead)).normalize();
   // sprung rather than snapped, so the body carries its weight through a hard pull or a wake hit
   const ax=poseParams.axis, av=poseParams.axisVel;
   _v2.copy(_v).sub(ax).multiplyScalar(BODY_W*BODY_W).addScaledVector(av,-2*BODY_Z*BODY_W);
@@ -117,22 +121,22 @@ function updateRiderVisual(dt){
 let foamClock=0; const sprayAcc={};
 // A board sliding across the flow ploughs: a wide low sheet off the side that leads, pushed on ahead of it along the
 // whole length of the board and fanning out past its ends (where a carve's roost goes up and out off one rail). The
-// water it throws leaves at about the board's own speed, a little more or less, so it runs ahead and is then left
-// behind. slideFx is this frame's: the board's middle, the way along it (h), the way it is going (d), its speed, and
-// how much of a slide it is at this speed (k).
+// water squeezed out from under a planing plate leaves forward faster than the plate itself, so the sheet runs out
+// ahead of the board, low, and the board rides on over where it falls. slideFx is this frame's: the board's middle,
+// the way along it (h), the way it is going (d), its speed, and how much of a slide it is at this speed (k).
 const slideFx={x:0,y:0,z:0,hx:0,hz:0,dx:0,dz:0,sp:0,k:0,dt:0};
-function slideThrow(out,up,spread,life,size,kind){ const F=slideFx, r=Math.random, a=(r()-0.5)*1.3, f=r()*F.dt, v=F.sp*(0.72+0.2*r())+out*r(), w=a*2.2+(r()-0.5)*spread;
+function slideThrow(out,up,spread,life,size,kind){ const F=slideFx, r=Math.random, a=(r()-0.5)*1.3, f=r()*F.dt, v=F.sp*(1.02+0.4*r())+out*r(), w=a*2.6+(r()-0.5)*spread;
   spray.emit(F.x+F.hx*a+F.dx*(0.2+0.1*r())+R.vel.x*f, F.y, F.z+F.hz*a+F.dz*(0.2+0.1*r())+R.vel.z*f, F.dx*v+F.hx*w, up, F.dz*v+F.hz*w, life, size, kind); }
-function slideDrop(){ const k=slideFx.k, r=Math.random; slideThrow(1.5+2.5*k, 0.3+(0.6+1.9*k)*Math.pow(r(),1.4), 1.4, 0.35+0.45*r(), 0.009+0.015*r()*r()+0.005*k, SPRAY_DROP); }
-function slideSheet(){ const k=slideFx.k, r=Math.random; slideThrow(1.0+2.0*k, 0.3+(0.5+1.3*k)*r(), 1.0, 0.4+0.4*r(), 0.08+0.16*r()*(0.5+0.5*k), SPRAY_SHEET); }
-function slideMist(){ const r=Math.random; slideThrow(0.5, 0.3+0.5*r(), 0.8, 1.2+1.2*r(), 0.5+0.5*r(), SPRAY_MIST); }
+function slideDrop(){ const k=slideFx.k, r=Math.random; slideThrow(1.5+2.5*k, 0.7+(1.0+2.2*k)*r(), 1.4, 0.4+0.45*r(), 0.009+0.015*r()*r()+0.005*k, SPRAY_DROP); }
+function slideSheet(){ const k=slideFx.k, r=Math.random; slideThrow(1.0+2.0*k, 0.8+(0.7+1.7*k)*r(), 1.0, 0.45+0.4*r(), 0.1+0.24*r()*(0.5+0.5*k), SPRAY_SHEET); }
+function slideMist(){ const r=Math.random; slideThrow(0.5, 0.4+0.6*r(), 0.8, 1.2+1.2*r(), 0.5+0.6*r(), SPRAY_MIST); }
 function updateEffects(dt){
   // the board while riding: foam on the water, and spray off the edge that's biting, thrown out of the turn
   if(R.state==='riding'){
     const sp=Math.hypot(R.vel.x,R.vel.z), ssl=Math.sin(R.slide), across=ssl*ssl, edge=Math.abs(R.steer)*(1-across), spd=sp/BOAT_SPEED;   // a rail only throws a roost while the board runs along it
     if(across>0.02&&sp>1){ const F=slideFx; F.k=across*Math.pow(clamp(spd,0,1.5),1.5); F.dt=dt;
       F.x=R.pos.x; F.y=R.pos.y+0.04; F.z=R.pos.z; F.hx=Math.sin(R.boardYaw); F.hz=Math.cos(R.boardYaw); F.dx=R.vel.x/sp; F.dz=R.vel.z/sp; F.sp=sp;
-      spray.emitRate(sprayAcc,'slideDrop',2600*F.k,dt,slideDrop); spray.emitRate(sprayAcc,'slideSheet',320*F.k,dt,slideSheet); spray.emitRate(sprayAcc,'slideMist',30*F.k,dt,slideMist); }
+      spray.emitRate(sprayAcc,'slideDrop',3200*F.k,dt,slideDrop); spray.emitRate(sprayAcc,'slideSheet',420*F.k,dt,slideSheet); spray.emitRate(sprayAcc,'slideMist',40*F.k,dt,slideMist); }
     foamClock+=dt; if(foamClock>0.06){foamClock=0;dropFoam(R.pos.x,R.pos.z,0.7+edge*0.8,R.travelYaw);}
     const yaw=R.boardYaw, nx=Math.cos(yaw), nz=-Math.sin(yaw), side=-Math.sign(R.steer||(Math.random()-0.5));
     // the roost: how hard the rail is biting. Next to nothing riding flat; a hard edge at speed throws a wall of
