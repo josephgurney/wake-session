@@ -1982,3 +1982,459 @@ export async function checkBoard() {
   }
   return { bad, notes, ...res };
 }
+
+// ======================================================================================================================
+// v0.13 Flick: the controls (docs/superpowers/specs/2026-12-08-flick-design.md). One block: keep it at the end of the file.
+// ======================================================================================================================
+/* global touch, ROT, GRAB_CATCH, pressLeads, fade, rideStart, PointerEvent, KeyboardEvent, navigator, localStorage, innerWidth, innerHeight */
+
+// What the probe's own thumb, stick and keys do, and what has to come of it. Distances are shares of the screen's short
+// side, speeds short sides a second: the game's thresholds are its own business (js/15-input.js), but they have to sit
+// between a movement here that must stay a plain pop and one that must be a flick, at an iPad's size and a phone's.
+export const FLICK_SPEC = {
+  wander: 0.01,        // a held thumb that drifts this far has not moved
+  liftRoll: 0.016,     // the roll of a thumb coming off the glass: this far in its last 50 ms
+  slow: 0.3,           // lifted while moving this fast: still a plain pop
+  soft: 1.0,           // a soft flick,
+  hard: 2.4,           // a hard one,
+  lip: 1.4,            // and the one thrown at the lip of the bench's cut
+  floor: [0.8, 0.985], // a soft flick winds in this share of what the takeoff allows; a hard one all of it
+  handle: [0.08, 0.2], // dragged down this far, slowly: part of the handle, and all of it
+  swipe: 0.12,         // a swipe: this far straight across in the first 83 ms of a touch
+  grab: 0.1,           // in the air, the thumb dragged this far picks a grab
+  // Simple is v0.12, input for input: one scripted ride a device (keys, the touch buttons, a gamepad), every frame's R
+  // inputs and where it put the rider hashed. These are v0.12.0's own, taken from the game before any of Flick was built,
+  // and the same at an iPad's size and a phone's (the touch buttons are pressed where they are on the glass).
+  simple: { keys: { frames: 1083, inputs: '39f40df4', ride: 'bb0d30cf' }, touch: { frames: 1118, inputs: '802e36f7', ride: 'd6d55277' }, pad: { frames: 835, inputs: '1fe9d541', ride: 'da8261af' } },
+};
+const FK_DEG = 180 / Math.PI;
+const fkHash = (h, v) => { let s = typeof v === 'number' ? v.toFixed(6) : String(v); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return (Math.imul(h ^ 124, 16777619)) >>> 0; };
+
+// The probe's hands. Everything goes in as a DOM event on whatever is under the point (pointer events of type touch,
+// then to the same element until that pointer lifts, as a touch is captured), key events on the window, and a gamepad
+// returned by a stubbed navigator.getGamepads. The game is stepped by hand, so the events carry the probe's clock as
+// their timeStamp: 1/60 s a tick, the time a real thumb's events would carry at 60 frames a second.
+function flickRig() {
+  const W = innerWidth, H = innerHeight, U = Math.min(W, H);
+  const F = { W, H, U, t: 1e6, ptr: {}, held: new Set(), shown: [], each: null };
+  F.tick = (n = 1) => { for (let i = 0; i < n; i++) { tick(1 / 60); F.t += 1000 / 60; if (F.each) F.each(); } };
+  const fire = (el, type, id, x, y) => {
+    const e = new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true,
+      button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, width: 28, height: 28, pressure: type === 'pointerup' ? 0 : 0.5 });
+    Object.defineProperty(e, 'timeStamp', { value: F.t }); el.dispatchEvent(e);
+  };
+  F.down = (id, x, y) => { if (F.ptr[id]) F.up(id); const el = document.elementFromPoint(x, y) || document.body; F.ptr[id] = { el, x, y }; fire(el, 'pointerdown', id, x, y); return el; };
+  F.move = (id, x, y) => { const p = F.ptr[id]; if (!p) return; p.x = x; p.y = y; fire(p.el, 'pointermove', id, x, y); };
+  F.up = id => { const p = F.ptr[id]; if (!p) return; delete F.ptr[id]; fire(p.el, 'pointerup', id, p.x, p.y); };
+  // the thumb moved by (dx, dy) from where it is over n frames: one move a frame, the game stepped between them
+  F.drag = (id, dx, dy, n) => { const p = F.ptr[id]; if (!p) return; const x0 = p.x, y0 = p.y; for (let i = 1; i <= n; i++) { F.tick(); F.move(id, x0 + dx * i / n, y0 + dy * i / n); } };
+  // a press on a button of the touch layer, where it is on the screen: false if something else is there instead
+  F.press = (id, elId) => { const el = document.getElementById(elId), r = el && el.getClientRects().length ? el.getBoundingClientRect() : null; if (!r) return false;
+    const hit = F.down(id, r.left + r.width / 2, r.top + r.height / 2); return hit === el || el.contains(hit); };
+  F.key = (code, on) => { if (!!on === F.held.has(code)) return; if (on) F.held.add(code); else F.held.delete(code);
+    window.dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code, key: code, bubbles: true, cancelable: true })); };
+  F.pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+  F.btn = (i, v) => { const b = F.pad.buttons[i]; b.value = +v; b.pressed = b.touched = +v > 0.5; };
+  F.padOn = on => { if (on) Object.defineProperty(navigator, 'getGamepads', { value: () => [F.pad], configurable: true, writable: true }); else delete navigator.getGamepads; };
+  F.release = () => { for (const id of Object.keys(F.ptr)) F.up(+id); for (const c of [...F.held]) F.key(c, false); F.pad.axes.fill(0); for (let i = 0; i < 17; i++) F.btn(i, 0); };
+  // everything let go, and the rider back behind the boat at the start of the lake: the same water for every row
+  F.reset = () => { F.release(); F.each = null; F.tick(3); for (let i = 0; i < 90 && fade.active; i++) F.tick(); boatZ = 0; simTime = 0; resetRider(); cam.snap = true; F.shown.length = 0; };   // as the bench starts a run: the same chop every time
+  F.flat = (sec = 1) => { F.reset(); F.tick(Math.round(sec * 60)); };
+  F.until = (cond, max = 3) => { for (let i = 0; i < max * 60; i++) { if (cond()) return i / 60; F.tick(); } return cond() ? max : null; };
+  F.said = re => F.shown.some(s => re.test(s[0]));
+  F.names = () => F.shown.map(s => s[0]).join(' | ');
+  // where the thumbs land: the right one well inside the pad (or where the pad should be), the left one under the cards
+  const zone = document.getElementById('flick-pad'), zr = zone && zone.getClientRects().length ? zone.getBoundingClientRect() : null;
+  F.zone = zr; F.pad0 = zr ? [zr.left + zr.width * 0.55, zr.top + zr.height * 0.55] : [W * 0.78, H * 0.62]; F.stick0 = [W * 0.2, H * 0.66];
+  // the rider's box on the screen as the game's camera shows it: head, hips and the board's tips, through the lens
+  F.box = () => { camera.updateMatrixWorld(); const B = camBodyPts(), b = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
+    for (const k in B) { const s = camSeen(B[k], CAMS[cam.mode].fish); if (!s) continue; const x = (s.x + 1) / 2 * W, y = (1 - s.y) / 2 * H; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.y1 = Math.max(b.y1, y); }
+    return b; };
+  return F;
+}
+const fkShown = el => !!el && !el.hidden && el.getClientRects().length > 0 && !el.classList.contains('yield') && getComputedStyle(el).visibility !== 'hidden';
+const fkOver = (r, b) => r.right > b.x0 && r.left < b.x1 && r.bottom > b.y0 && r.top < b.y1;
+
+// The three ways in. Each does the same few things with its own events: steer (+1 is the left of the screen), the left
+// stick's up and down, load and let go, a rotation thrown at the lip, a grab, a slide, a press and the handle. `settle`
+// is how many frames each rides straight before the bench's cut: the air off this wake goes from 1.1 to 1.3 s with the
+// chop it is met on, and a stick (which builds its edge quicker than a key) gets there four frames sooner, so it starts
+// four frames sooner and meets the water the keys meet.
+function flickDevs(F) {
+  const U = F.U, S = FLICK_SPEC, GD = { Nose: [0, -1], Tail: [0, 1], Melon: [-1, 0], Indy: [1, 0] };
+  const stick = (dx, dy) => { const [sx, sy] = F.stick0; if (!dx && !dy) { F.up(1); return; } if (!F.ptr[1]) F.down(1, sx, sy); F.move(1, sx + dx, sy + dy); };
+  const rotKey = rot => rot === 'frontFlip' ? 'KeyE' : rot === 'tantrum' ? 'KeyQ' : rot === 'frontRoll' ? 'ArrowUp' : 'ArrowDown';
+  const keys = { name: 'keys', settle: 60, rot: null,
+    steer(v) { F.key('ArrowLeft', v > 0); F.key('ArrowRight', v < 0); }, vert(v) { F.key('ArrowUp', v > 0); F.key('ArrowDown', v < 0); },
+    load(on) { F.key('Space', on); }, frame() {}, lipSoon() {}, lipNow() {},
+    // a rotation: its key held from the moment the board leaves the water, as the bench holds it; the same key tucks
+    airStart(rot) { this.rot = rot; F.key(rotKey(rot), true); }, tuck(on) { if (this.rot) F.key(rotKey(this.rot), on); }, letGo() { if (this.rot) F.key(rotKey(this.rot), false); },
+    grab(name, on) { F.key({ Melon: 'KeyA', Indy: 'KeyD', Nose: 'KeyW', Tail: 'KeyS' }[name], on); },
+    slide(dir) { F.key('KeyE', dir > 0); F.key('KeyQ', dir < 0); }, press(dir) { this.vert(dir); },
+    handle(v) { F.key('ShiftLeft', v > 0); F.key('KeyX', v < 0); } };
+  const thumbs = { name: 'touch', settle: 56, fl: null,
+    steer(v) { stick(-60 * v, 0); }, vert(v) { stick(0, -60 * v); },
+    load(on) { if (on) { if (!F.ptr[2]) F.down(2, F.pad0[0], F.pad0[1]); } else { F.up(2); this.fl = null; } },
+    frame() { if (this.fl && F.ptr[2]) F.move(2, F.ptr[2].x + this.fl[0], F.ptr[2].y + this.fl[1]); },
+    // a rotation is a flick: the thumb starts across the glass a moment before the lip (lipSoon) and lifts at it, moving
+    lipSoon(rot, way) { if (this.fl || !rot) return; const v = S.lip * U / 60, d = rot === 'frontFlip' ? [0, -1] : rot === 'tantrum' ? [0, 1] : [way, 0]; this.fl = [d[0] * v, d[1] * v]; },
+    lipNow() {}, airStart() {}, tuck(on) { stick(0, on ? -60 : 0); }, letGo() {},
+    grab(name, on) { if (!on) { F.up(2); return; } if (F.ptr[2]) return; const [px, py] = F.pad0, d = GD[name], g = S.grab * U; F.down(2, px, py); F.move(2, px + d[0] * g * 0.5, py + d[1] * g * 0.5); F.move(2, px + d[0] * g, py + d[1] * g); },
+    press(dir) { this.vert(dir); } };
+  const pad = { name: 'pad', settle: 56, sw: null, from: 1,
+    steer(v) { F.pad.axes[0] = -v; }, vert(v) { F.pad.axes[1] = -v; },
+    // the right stick loads pulled down, or pushed up when what follows is a sweep down (a tantrum)
+    load(on, rot) { const a = F.pad.axes; if (on) { this.from = rot === 'tantrum' ? -1 : 1; a[2] = 0; a[3] = this.from; } else if (!this.sw) { a[2] = 0; a[3] = 0; } },
+    lipSoon() {},
+    // a rotation: the stick swept in three frames from where it loads, through centre, out to the other side or to a side
+    lipNow(rot, way) { if (rot) this.sw = { to: rot === 'frontFlip' ? [0, -1] : rot === 'tantrum' ? [0, 1] : [way, 0], n: 0 }; },
+    frame() { const s = this.sw, a = F.pad.axes; if (!s) return; s.n++;
+      if (s.n === 1) { a[2] = 0; a[3] = this.from * 0.3; } else if (s.n === 2) { a[2] = s.to[0] * 0.5; a[3] = s.to[1] * 0.5; } else if (s.n === 3) { a[2] = s.to[0]; a[3] = s.to[1]; } else if (s.n >= 10) { a[2] = a[3] = 0; this.sw = null; } },
+    airStart() {}, tuck(on) { F.pad.axes[1] = on ? -1 : 0; }, letGo() {},
+    grab(name, on) { const d = GD[name]; F.pad.axes[2] = on ? d[0] : 0; F.pad.axes[3] = on ? d[1] : 0; },
+    slide(dir) { F.pad.axes[2] = dir; }, press(dir) { this.vert(dir); },
+    handle(v) { F.btn(7, v > 0 ? v : 0); F.btn(6, v < 0 ? -v : 0); } };
+  return { keys, touch: thumbs, pad };
+}
+
+// The bench's jump (tools/jump_bench.py RUN_JS) on real inputs: a second straight, out past the wake, coast until the
+// line swings the rider back, then in on a hard edge with the line loaded and let go on the way up the lip. Decided once
+// a frame from what a player can see. o.rot is thrown at the lip ('frontFlip', 'tantrum', 'backroll', 'frontRoll'; o.tuck
+// holds it in from that many seconds into the air, o.letGo lets a held key go); o.spin is the bench's spin row
+// { charge, after }; o.grab is held from 0.15 to 0.75 s; o.each(phase) runs every frame. Returns how it ended, what was
+// called, and what was wound in as a share of what the takeoff allows.
+function flickCut(F, dev, o = {}) {
+  F.reset(); if (dev.name === 'pad') F.padOn(true);
+  let phase = 'settle', n = 0, off = 0, res = 'no jump', airT = 0, popped = null, wake = null, began = false, tuck = false, gone = false, power = 1; const L = { spin: 0, flip: 0, roll: 0 }, grabs = {};
+  // which way a roll is thrown: the bench cuts in toward the left of the screen riding regular, so the tail (a backroll) is to the right
+  const way = o.rot === 'backroll' ? 1 : o.rot === 'frontRoll' ? -1 : 0;
+  for (let i = 0; i < 60 * 30; i++) {
+    const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+    if (phase === 'settle') { if (++n > dev.settle) phase = 'out'; }
+    if (phase === 'out') { dev.steer(-1); if (R.pos.x < -(xc + 6)) { phase = 'coast'; dev.steer(0); } }
+    else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; dev.steer(1); dev.load(true, o.rot); } }
+    else if (phase === 'in') {
+      if (o.rot && (-xc - R.pos.x) / Math.max(R.vel.x, 0.1) < 0.2) dev.lipSoon(o.rot, way);   // a fifth of a second from the crest
+      if (R.state === 'air') { dev.load(false); dev.steer(0); phase = 'air'; }
+      else if (R.vySurf > 1.5 && R.pos.x < 0) { dev.lipNow(o.rot, way); dev.load(false); dev.steer(0); phase = 'off'; }
+    }
+    else if (phase === 'off') { if (R.state === 'air') phase = 'air'; else if (++off > 40) break; }
+    if (phase === 'air') {
+      if (R.state !== 'air') { res = R.state === 'bail' ? 'bail' : 'landed'; break; }
+      const t = R.airT; airT = t; if (popped === null) { popped = !!R.popped; wake = !!R.takeoffWake; power = R.rotPower || 1; }
+      for (const k in L) if (Math.abs(R.L[k]) > Math.abs(L[k])) L[k] = R.L[k];
+      if (o.spin) { const sp = o.spin; dev.steer(t < sp.charge ? 1 : sp.after === 'tuck' ? 1 : sp.after === 'open' ? -1 : 0); }
+      if (o.rot && !began) { began = true; dev.airStart(o.rot); }
+      if (o.rot && o.tuck != null && t >= o.tuck && !tuck) { tuck = true; dev.tuck(true); }
+      if (o.rot && o.letGo != null && t >= o.letGo && !gone) { gone = true; dev.letGo(); }
+      if (o.grab) dev.grab(o.grab, t >= 0.15 && t < 0.75);
+      for (const k in R.grabTop) grabs[k] = Math.max(grabs[k] || 0, R.grabTop[k]);
+    }
+    if (o.each) o.each(phase);
+    dev.frame(); F.tick();
+  }
+  const reason = F.shown.filter(s => s[3]).map(s => s[0]).join(' | '), called = F.shown.filter(s => !s[3]).map(s => s[0]).join(' | ');
+  F.release(); F.tick(10); if (dev.name === 'pad') F.padOn(false);
+  return { res, called, reason, airT: r3(airT), popped, wake, spin: r3(L.spin / (ROT.spin.Lmax * power)), flip: r3(L.flip / (ROT.flip.Lmax * power)), roll: r3(L.roll / (ROT.roll.Lmax * power)), grabs };
+}
+
+// Simple, frame for frame: three scripted rides (keys, the v0.12 touch buttons, a v0.12 gamepad), every frame's R inputs
+// hashed, and with them where the rider is (to a tenth of a millimetre), until a fall hands the body to the ragdoll.
+function flickSimple(F) {
+  const out = {}, miss = [];
+  const run = (name, script) => {
+    F.reset(); let hIn = 2166136261, hRide = 2166136261, n = 0;
+    F.each = () => { n++;
+      for (const v of [R.steerIn, R.steerStick ? 1 : 0, R.flipIn, R.rollIn, R.slideIn || 0, R.pressIn || 0, R.handleIn || 0, R.loading ? 1 : 0, R.grabHeld.Indy ? 1 : 0, R.grabHeld.Melon ? 1 : 0, R.grabHeld.Nose ? 1 : 0, R.grabHeld.Tail ? 1 : 0]) hIn = fkHash(hIn, v);
+      hRide = fkHash(hRide, R.state); if (R.state !== 'bail') for (const v of [R.pos.x, R.pos.y, R.pos.z, R.steer, R.slide || 0, R.press || 0, R.reach || 0, R.spin, R.flip, R.roll]) hRide = fkHash(hRide, +v.toFixed(4)); };
+    script(); F.each = null; F.release(); F.tick(5);
+    out[name] = { frames: n, inputs: hIn.toString(16), ride: hRide.toString(16) };
+  };
+  const hit = (id, el) => { if (!F.press(id, el)) miss.push(el); };
+  run('keys', () => {
+    F.tick(30); F.key('ArrowRight', true); F.tick(100); F.key('ArrowRight', false); F.tick(70);
+    F.key('ArrowLeft', true); F.key('Space', true); F.until(() => R.state !== 'riding' || (R.vySurf > 1.5 && R.pos.x < 0), 8); F.key('Space', false); F.key('ArrowLeft', false); F.tick(4);
+    F.key('KeyA', true); F.key('ArrowDown', true); F.tick(22); F.key('KeyA', false); F.key('KeyW', true); F.tick(6); F.key('KeyW', false); F.until(() => R.state !== 'air', 3); F.key('ArrowDown', false); F.tick(240);
+    F.key('KeyE', true); F.tick(40); F.key('KeyE', false); F.tick(70); F.key('KeyQ', true); F.tick(12); F.key('KeyQ', false); F.tick(60);
+    F.key('ArrowUp', true); F.tick(30); F.key('ArrowLeft', true); F.tick(20); F.key('ArrowUp', false); F.key('ArrowDown', true); F.tick(30); F.key('ArrowDown', false); F.key('ArrowLeft', false);
+    F.key('ShiftLeft', true); F.tick(40); F.key('KeyX', true); F.tick(10); F.key('ShiftLeft', false); F.tick(30); F.key('KeyX', false); F.key('KeyF', true); F.tick(20); F.key('KeyF', false);
+    F.key('Space', true); F.tick(25); F.key('KeyD', true); F.key('KeyS', true); F.key('Space', false); F.tick(50); F.key('KeyD', false); F.key('KeyS', false); F.tick(60);
+  });
+  run('touch', () => {
+    const [sx, sy] = F.stick0;
+    F.tick(20); F.down(1, sx, sy); F.tick(2); F.move(1, sx - 30, sy + 4); F.tick(30); F.move(1, sx - 80, sy - 10); F.tick(30); F.move(1, sx + 22, sy - 31); F.tick(30); F.move(1, sx + 3, sy - 44); F.tick(40); F.move(1, sx - 5, sy + 39); F.tick(40); F.move(1, sx + 6, sy + 5); F.tick(10); F.up(1); F.tick(30);
+    hit(2, 'b-pop'); F.tick(40); F.up(2); F.tick(3); hit(2, 'b-indy'); F.tick(12); F.up(2); hit(3, 'b-nose'); F.tick(8); F.up(3); F.until(() => R.state !== 'air', 3); F.tick(60);
+    hit(2, 'b-frontflip'); F.tick(40); F.up(2); F.tick(80); hit(2, 'b-tantrum'); F.tick(15); hit(3, 'b-melon'); F.tick(15); F.up(2); F.up(3); F.tick(60);
+    hit(2, 'b-pull'); F.up(2); F.tick(50); hit(2, 'b-out'); F.up(2); F.tick(40); hit(2, 'b-out'); F.up(2); F.tick(20); hit(2, 'b-pull'); F.up(2); F.tick(20);
+    F.down(1, sx, sy); F.move(1, sx + 45, sy); hit(2, 'b-pop'); F.tick(45); hit(3, 'b-tantrum'); F.up(2); hit(4, 'b-tail'); F.tick(30); F.up(1); F.until(() => R.state !== 'air', 3); F.up(3); F.up(4); F.tick(260);
+    hit(2, 'b-pop'); F.tick(20); F.up(2); F.tick(50);
+  });
+  run('pad', () => {
+    const a = F.pad.axes; F.padOn(true);
+    try {
+      F.tick(20); a[0] = 0.1; F.tick(10); a[0] = -0.7; F.tick(40); a[0] = 1; a[1] = -0.3; F.tick(40); a[0] = 0.2; a[1] = -0.9; F.tick(40); a[1] = 0.8; a[0] = 0; F.tick(40); a[1] = 0;
+      a[3] = 0.4; F.tick(10); a[3] = 0.9; F.tick(40); a[2] = 0.6; F.tick(5); a[3] = 0; F.tick(4); F.btn(4, 1); F.tick(12); F.btn(4, 0); F.btn(7, 1); F.tick(10); F.btn(7, 0); a[2] = 0; F.until(() => R.state !== 'air', 3); F.tick(60);
+      a[2] = 1; F.tick(40); a[2] = 0; F.tick(80); a[2] = -0.5; F.tick(20); a[2] = 0; F.tick(50);
+      F.btn(2, 1); F.tick(40); F.btn(1, 1); F.tick(10); F.btn(2, 0); F.tick(30); F.btn(1, 0); F.tick(20);
+      F.btn(0, 1); F.tick(30); F.btn(5, 1); F.btn(6, 1); F.btn(0, 0); a[2] = -1; F.tick(40); a[2] = 0; F.btn(5, 0); F.btn(6, 0); F.until(() => R.state !== 'air', 3); F.tick(40);
+      F.btn(9, 1); F.tick(2); F.btn(9, 0); F.tick(60); F.btn(15, 1); F.tick(2); F.btn(15, 0); F.tick(20);
+    } finally { F.release(); F.tick(2); F.padOn(false); }
+  });
+  return { out, miss };
+}
+
+// The controls, checked (the spec's "What checkFlick measures"), at the size the page is: tools/check.mjs runs it at an
+// iPad's and at a phone's on its side. Returns { bad, rows, table, simple, ... }: rows is every line held, table what
+// each input reaches. Nothing here writes an R field: the rider is put back with resetRider() between rows, no more.
+export async function checkFlick() {
+  if (typeof R === 'undefined' || typeof tick !== 'function' || typeof touch === 'undefined') return ['the game is missing (R, tick, touch)'];
+  const S = FLICK_SPEC, F = flickRig(), U = F.U, rows = [], bad = [], notes = [], res = { size: `${F.W}x${F.H}` }, f2 = v => v == null ? 'never' : (+v).toFixed(2);
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const hudEl = document.getElementById('hud'), keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, fx: typeof lens !== 'undefined' ? lens.fx : null, show: showTrick,
+    hud: hudEl.style.visibility, store: {} };
+  for (const k of ['tyc-controls', 'tyc-overlay', 'tyc-ride']) try { keep.store[k] = localStorage.getItem(k); } catch (_) { /* no storage here */ }
+  showTrick = (...a) => { F.shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;
+  const pick = name => { const el = document.querySelector(`input[name="set-controls"][value="${name}"]`); if (!el) return false; if (!el.checked) el.click(); return el.checked; };
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const TRICKS = (0, eval)('[' + src.split('\nTRICKS = [')[1].split('\n]')[0].replace(/\((-?\d+), (True|False)\)/g, '[$1, $2]').replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null') + ']');
+  try {
+    hud(true); F.down(9, 4, 4); F.up(9); F.tick(2);   // a first touch anywhere puts the touch layer up
+    const D = flickDevs(F), [sx, sy] = F.stick0;
+    const ring = () => document.getElementById('flick-ring'), card = () => document.getElementById('ride');
+
+    // ---- Simple first: v0.12, input for input
+    const hasSwitch = !!document.querySelector('input[name="set-controls"]');
+    if (hasSwitch) pick('simple');
+    { const G = flickSimple(F); res.simple = G.out;
+      if (G.miss.length) row('Simple: the v0.12 buttons are on the glass where a thumb can press them', false, `not under their own centres: ${[...new Set(G.miss)].join(', ')}`);
+      for (const k of ['keys', 'touch', 'pad']) { const g = G.out[k], w = S.simple && S.simple[k];
+        row(`Simple, ${k}: the scripted v0.12 inputs give the same R inputs frame for frame as v0.12`, w && g.frames === w.frames && g.inputs === w.inputs, w ? `${g.frames} frames, inputs ${g.inputs} (v0.12: ${w.frames} frames, ${w.inputs})` : `no v0.12 hash to hold it to (${g.frames} frames, ${g.inputs})`);
+        row(`Simple, ${k}: and the same ride`, w && g.ride === w.ride, w ? `ride ${g.ride} (v0.12: ${w.ride})` : `no v0.12 hash (${g.ride})`); } }
+
+    // ---- the switch, and what is on the glass
+    row('settings has Controls: Flick / Simple', hasSwitch, hasSwitch ? 'there' : 'no input[name="set-controls"] in the settings dialog');
+    const stored = keep.store['tyc-controls'];
+    if (hasSwitch) { pick('simple'); let saved = null; try { saved = localStorage.getItem('tyc-controls'); } catch (_) { /* */ } row('the choice of controls is saved in the browser', saved === 'simple', `tyc-controls is ${JSON.stringify(saved)} after picking Simple`); }
+    const onFlick = pick('flick');
+    { const fr = document.querySelector('input[name="set-controls"][value="flick"]'), dflt = !!fr && fr.defaultChecked;
+      row('Flick can be picked, and is what a new player gets', onFlick && dflt, onFlick ? `picked; ${dflt ? 'Flick is the one checked in the page as it is served' : 'but Simple is the one checked in the page as it is served'}` : 'no Flick to pick'); }
+    F.tick(2);
+    const F2 = flickRig(); F.zone = F2.zone; F.pad0 = F2.pad0;   // the pad is only on the glass once Flick is picked
+    const zr = F.zone, [qx, qy] = F.pad0; res.pad = zr ? { left: Math.round(zr.left), top: Math.round(zr.top), right: Math.round(zr.right), bottom: Math.round(zr.bottom) } : null;
+    row('the right thumb has a pad: the right half of the screen, under the HUD', zr && zr.left >= F.W * 0.45 && zr.right >= F.W - 1 && zr.bottom >= F.H - 1 && zr.height >= F.H * 0.5, zr ? `x ${Math.round(zr.left)} to ${Math.round(zr.right)}, y ${Math.round(zr.top)} to ${Math.round(zr.bottom)} of ${F.W}x${F.H}` : 'no #flick-pad on the glass');
+    { const over = []; if (zr) for (const sel of ['.panel.tr', '#dj', '.panel.score']) { const e = document.querySelector(sel), r = e && e.getBoundingClientRect(); if (r && r.width && fkOver(zr, { x0: r.left, x1: r.right, y0: r.top, y1: r.bottom })) over.push(sel); }
+      row('the pad sits under the HUD cards, not over them', zr && !over.length, zr ? (over.length ? `over ${over.join(', ')}` : 'clear of the score, the DJ panel and the read-outs') : 'no pad');
+      const lost = []; for (const id of ['b-cam', 'b-reset', 'dj-play', 'dj-more', 'dj-set', 'dj-next', 'dj-prev']) { const e = document.getElementById(id), r = e && e.getClientRects().length ? e.getBoundingClientRect() : null; if (!r || !r.width) continue;
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); if (!(at === e || e.contains(at))) lost.push(id); }
+      row('Cam, Reset and the DJ panel keep their taps', !lost.length && !!document.getElementById('b-cam').getClientRects().length, lost.length ? `covered: ${lost.join(', ')}` : 'each is the element under its own centre');
+      const left = ['b-pop', 'b-indy', 'b-melon', 'b-nose', 'b-tail', 'b-tantrum', 'b-frontflip', 'b-pull', 'b-out'].filter(id => { const e = document.getElementById(id); return e && e.getClientRects().length; });
+      row('nothing else is on the glass: no Pop, grab, Tantrum, Front flip, Pull or Out buttons', onFlick && !left.length, left.length ? `still there: ${left.join(', ')}` : 'gone'); }
+
+    // ---- the right thumb on the water
+    // what a touch did, watched every frame until the row is over
+    const watch = () => { const M = { slide: 0, slideMax: 0, slideMin: 0, handleMax: 0, handleMin: 0, rot: 0, loading: false, took: false, popped: false, flip: 0, roll: 0, spin: 0, grabs: {} };
+      F.each = () => { M.slideMax = Math.max(M.slideMax, R.slideIn || 0); M.slideMin = Math.min(M.slideMin, R.slideIn || 0); M.handleMax = Math.max(M.handleMax, R.handleIn || 0); M.handleMin = Math.min(M.handleMin, R.handleIn || 0);
+        if (R.loading) M.loading = true; if (R.state === 'air') { if (!M.took) { M.took = true; M.popped = !!R.popped; M.power = R.rotPower; } M.rot = Math.max(M.rot, Math.abs(R.flipIn), Math.abs(R.rollIn));
+          for (const k of ['flip', 'roll', 'spin']) if (Math.abs(R.L[k]) > Math.abs(M[k])) M[k] = R.L[k]; } };
+      return M; };
+    const plain = M => M.took && M.popped && M.flip === 0 && M.roll === 0 && M.rot === 0;
+    const say = M => `${M.took ? (M.popped ? 'popped' : 'left the water unpopped') : 'never left the water'}${M.loading ? '' : ', the line never loaded'}, rotation wound in: flip ${f2(M.flip)} roll ${f2(M.roll)}, slide ${f2(M.slideMin)}..${f2(M.slideMax)}, handle ${f2(M.handleMin)}..${f2(M.handleMax)}`;
+    { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(36); const held = R.loading; F.up(2); F.tick(45);
+      row('touch: hold and lift with no movement is a pop: no rotation, no slide, no handle', held && plain(M) && M.slideMax === 0 && M.slideMin === 0 && M.handleMax === 0 && M.handleMin === 0, say(M)); }
+    { F.flat(); const M = watch(); F.down(2, qx, qy); for (let i = 0; i < 30; i++) { F.tick(); F.move(2, qx + S.wander * U * Math.sin(i), qy + S.wander * U * Math.cos(i * 1.7)); } F.drag(2, S.liftRoll * U * 0.6, S.liftRoll * U * 0.8, 3); F.up(2); F.tick(45);
+      row(`touch: a thumb that wanders ${Math.round(S.wander * U)} px and rolls ${Math.round(S.liftRoll * U)} px as it comes off is still a plain pop`, plain(M) && M.slideMax === 0 && M.slideMin === 0 && M.handleMax === 0 && M.handleMin === 0, say(M)); }
+    { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(20); const v = S.slow * U / 60; for (let i = 0; i < 24; i++) { F.tick(); F.move(2, F.ptr[2].x + v * 0.6, F.ptr[2].y - v * 0.8); } F.up(2); F.tick(45);
+      row(`touch: lifted while drifting at ${Math.round(S.slow * U)} px/s is a plain pop, not a flick`, plain(M), say(M)); }
+    { // the handle: a slow drag down pulls it in by how far, up lets it out, and it does not stick
+      F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(12); F.drag(2, 0, S.handle[0] * U, 30); F.tick(20); const h1 = R.handleIn, r1 = R.reach;
+      F.drag(2, 0, (S.handle[1] - S.handle[0]) * U, 30); F.tick(30); const h2 = R.handleIn, r2 = R.reach; F.tick(9); F.up(2); F.tick(1); const after = R.handleIn; F.tick(45); const rEnd = R.reach;
+      row(`touch: dragged ${Math.round(S.handle[0] * U)} px down, slowly, pulls the handle part of the way in, ${Math.round(S.handle[1] * U)} px all of it`, h1 > 0.1 && h1 < 0.95 && h2 >= 0.99 && r2 > r1 && r2 > 0.3, `handle ${f2(h1)} then ${f2(h2)}, the arms ${f2(r1)} then ${f2(r2)} in`);
+      row('touch: that drag then a lift is a plain pop, and the handle is let go with the thumb', plain(M) && after === 0 && Math.abs(rEnd) < 1e-6, `${say(M)}; handle ${f2(after)} the frame after the lift, arms ${f2(rEnd)} in 0.75 s on`);
+      F.flat(); F.down(2, qx, qy); F.tick(12); F.drag(2, 0, -S.handle[1] * U, 40); F.tick(30); const h3 = R.handleIn, r3o = R.reach; F.up(2); F.tick(30);
+      row('touch: dragged up lets the handle out', h3 <= -0.99 && r3o < -0.3, `handle ${f2(h3)}, the arms ${f2(r3o)}`); }
+    // a flick: load for half a second, the thumb moves for a tenth at `speed` short sides a second, and lifts moving.
+    // o.sw: riding switch first (a surface 180 on the keys); o.edge: on an edge that way first (+1: to the left of the screen)
+    const flick = (dx, dy, speed, o = {}) => {
+      F.flat(0.5); if (o.sw) { F.key('KeyE', true); F.until(() => Math.abs(R.slide || 0) * FK_DEG > 92, 2); F.key('KeyE', false); F.until(() => R.switchStance && Math.abs(R.slide) < 0.05 && Math.abs(R.slideVel) < 0.1, 3); F.tick(30); }
+      const sw = R.switchStance; if (o.edge) { F.down(1, sx, sy); F.move(1, sx - 46 * o.edge, sy); F.tick(40); }
+      const M = watch(); F.down(2, qx, qy); F.tick(30); const dist = speed * U * 0.1; F.drag(2, dx * dist, dy * dist, 6); F.up(2);
+      F.until(() => R.state === 'air', 0.7); const vx = R.vel.x; camera.updateMatrixWorld(); let B = camBodyPts(); const h0 = B.head.x - B.hips.x; F.tick(18); B = camBodyPts(); const lean = B.head.x - B.hips.x - h0;
+      F.tick(8); F.each = null; const pw = M.power || 1;
+      return { M, sw, vx: r3(vx), lean: r3(lean), flip: r3(M.flip / (ROT.flip.Lmax * pw)), roll: r3(M.roll / (ROT.roll.Lmax * pw)), handle: Math.max(M.handleMax, -M.handleMin), slide: Math.max(M.slideMax, -M.slideMin) };
+    };
+    const fl = res.flicks = {}, fsay = A => `${A.M.took ? (A.M.popped ? 'popped' : 'unpopped') : 'never left the water'}, wound in flip ${A.flip} roll ${A.roll} of what the takeoff allows`;
+    for (const sw of [false, true]) { const st = sw ? 'riding switch' : 'riding regular', k = sw ? 'Switch' : '';
+      const up = fl['up' + k] = flick(0, -1, S.hard, { sw }), dn = fl['down' + k] = flick(0, 1, S.hard, { sw });
+      row(`touch, ${st}: a flick up pops and throws a front flip`, up.sw === sw && up.M.took && up.M.popped && up.roll > 0.5 && up.flip === 0, fsay(up));
+      row(`touch, ${st}: a flick down pops and throws a tantrum`, dn.sw === sw && dn.M.took && dn.M.popped && dn.roll < -0.5 && dn.flip === 0, fsay(dn));
+      for (const edge of [1, -1]) { const go = edge > 0 ? 'heading left' : 'heading right', kk = k + (edge > 0 ? 'GoingLeft' : 'GoingRight');
+        const l = fl['left' + kk] = flick(-1, 0, S.hard, { sw, edge }), r = fl['right' + kk] = flick(1, 0, S.hard, { sw, edge });
+        const name = A => A.flip > 0 ? 'front roll' : A.flip < 0 ? 'backroll' : 'nothing';
+        row(`touch, ${st}, ${go}: a flick left throws a roll to the left, a flick right one to the right`, l.M.took && r.M.took && Math.abs(l.flip) > 0.5 && Math.abs(r.flip) > 0.5 && l.roll === 0 && r.roll === 0 && l.flip * r.flip < 0 && l.lean - r.lean > 0.06,
+          `left: ${name(l)} (${l.flip}), the head goes ${f2(l.lean)} m to the left of the hips in 0.3 s; right: ${name(r)} (${r.flip}), ${f2(r.lean)} m; moving at ${l.vx} m/s across`); }
+    }
+    { const a = fl.leftGoingLeft, b = fl.leftSwitchGoingLeft, c = fl.leftGoingRight;
+      row('touch: which roll a sideways flick is depends on which way the rider faces and is heading', a && b && c && a.flip * b.flip < 0 && a.flip * c.flip < 0, a && b && c ? `a flick left, heading left: ${a.flip > 0 ? 'front roll' : 'backroll'} regular, ${b.flip > 0 ? 'front roll' : 'backroll'} switch; heading right, regular: ${c.flip > 0 ? 'front roll' : 'backroll'}` : 'not run'); }
+    { const soft = fl.soft = flick(0, -1, S.soft), hard = fl.up;
+      row(`touch: a soft flick (${Math.round(S.soft * U)} px/s) still winds in most of it, a hard one (${Math.round(S.hard * U)} px/s) all of it`, soft.roll >= S.floor[0] && soft.roll <= S.floor[1] && hard.roll >= 0.985 && hard.roll <= 1.001 && hard.roll > soft.roll, `soft ${soft.roll}, hard ${hard.roll} of what the takeoff allows (want ${S.floor[0]} to ${S.floor[1]}, and 1)`);
+      row('touch: a flick leaves the handle and the board alone', fl.down.handle === 0 && fl.up.handle === 0 && fl.leftGoingLeft.slide === 0 && fl.rightGoingLeft.slide === 0, `handle ${f2(fl.down.handle)} on a flick down, ${f2(fl.up.handle)} up; slide ${f2(fl.leftGoingLeft.slide)} on a flick left, ${f2(fl.rightGoingLeft.slide)} right`); }
+    { // a drag for the handle, a stop, then a lift: a plain pop however fast the drag was
+      F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(12); F.drag(2, 0, S.handle[1] * U, 8); F.tick(9); F.up(2); F.tick(45);
+      row('touch: dragged down fast, held still for 0.15 s, then lifted is a plain pop', plain(M), say(M)); }
+
+    // ---- swipes
+    const swipe = dir => { F.down(2, qx, qy); F.drag(2, dir * S.swipe * U, 0, 5); };
+    for (const dir of [1, -1]) { const side = dir > 0 ? 'right' : 'left';
+      F.flat(); let M = watch(); swipe(dir); F.tick(2); const loading = R.loading, load = R.load, s0 = R.slideIn; F.tick(100); const held = R.slideIn, across = boardAcross(), butter = F.said(/Butter/i), st = R.state; F.up(2); F.tick(90);
+      row(`touch: a swipe ${side} is a slide that way, not a load`, !loading && load === 0 && s0 * dir > 0.5 && held * dir > 0.5 && !M.took, `two frames after the swipe: ${loading ? 'still loading' : 'not loading'}, load ${f2(load)}, slide input ${f2(s0)}; ${M.took ? 'it popped' : 'no pop'}`);
+      row(`touch: a swipe ${side} held is a butter slide`, st === 'riding' && butter && across > 60, `${f2(across)} degrees across after 1.7 s, ${butter ? 'called' : 'not called'} (${F.names() || 'nothing shown'})`);
+      F.flat(); M = watch(); swipe(dir); F.up(2); F.tick(150);
+      row(`touch: a swipe ${side} and lift is a surface 180`, !M.took && R.state === 'riding' && R.switchStance && F.said(/Surface 180/), `${R.switchStance ? 'riding switch' : 'still regular'}${M.took ? ', it popped' : ''}, shown: ${F.names() || 'nothing'}`);
+      F.flat(); M = watch(); swipe(dir); F.up(2); F.tick(15); swipe(dir); F.up(2); F.tick(190);
+      row(`touch: a swipe ${side}, and again, is a surface 360`, !M.took && R.state === 'riding' && !R.switchStance && F.said(/Surface 360/), `${R.switchStance ? 'riding switch' : 'riding regular'}${M.took ? ', it popped' : ''}, shown: ${F.names() || 'nothing'}`); }
+    { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(15); F.drag(2, S.swipe * U, 0, 30); const loading = R.loading; F.tick(10); F.up(2); F.tick(45);
+      row('touch: a thumb that goes sideways after the first moments of the touch is still a load', loading && M.slideMax === 0 && M.slideMin === 0 && plain(M), `${loading ? 'loading' : 'not loading'} after the drag; ${say(M)}`); }
+    { // committed to the wake, a slide waits (v0.12): so there a thumb that lands and goes across is a load all the same
+      let did = false, loading = null, slid = 0; const r = flickCut(F, D.touch, { each: ph => { if (ph === 'in') { slid = Math.max(slid, Math.abs(R.slideIn || 0)); if (!did && R.commit && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 3)) { did = true; F.up(2); F.tick(1); F.down(2, qx, qy); F.drag(2, S.swipe * U, 0, 5); loading = R.loading; F.tick(8); } } } });
+      row('touch: on the way into the wake, committed, a thumb that lands and goes across is still a load', did && loading && slid === 0 && r.popped, did ? `${loading ? 'loading' : 'not loading'} after it, slide input ${f2(slid)}, ${r.popped ? 'popped the lip' : 'no pop'} (${r.res})` : 'the scripted cut was never committed'); }
+
+    // ---- the left thumb
+    { F.flat(); F.down(1, sx, sy); F.move(1, sx - 40, sy); F.tick(30); const a = [R.steerIn, R.steer]; F.move(1, sx + 40, sy); F.tick(30); const b = [R.steerIn, R.steer]; F.up(1); F.tick(20);
+      row('touch: the left thumb edges, left and right', a[0] > 0.5 && a[1] > 0.3 && b[0] < -0.5 && b[1] < -0.3 && R.steerIn === 0, `dragged left: input ${f2(a[0])}, edge ${f2(a[1])}; right: ${f2(b[0])}, ${f2(b[1])}`);
+      F.flat(); F.down(1, sx, sy); F.move(1, sx, sy - 45); F.tick(40); const n = [R.pressIn, R.press, pressLeads()]; F.move(1, sx, sy + 45); F.tick(50); const t = [R.pressIn, R.press, pressLeads()]; F.up(1); F.tick(30);
+      row('touch: the left thumb presses, up the nose and down the tail', n[0] > 0.5 && Math.abs(n[1]) > 0.8 && n[2] && t[0] < -0.5 && Math.abs(t[1]) > 0.8 && !t[2], `up: input ${f2(n[0])}, ${n[2] ? 'nose' : 'tail'} pressed ${f2(Math.abs(n[1]))}; down: ${f2(t[0])}, ${t[2] ? 'nose' : 'tail'} ${f2(Math.abs(t[1]))}`); }
+    { // in the air: up tucks and down opens whichever invert is turning, and starts none
+      const shape = v => { let top = 0, low = 1, same = null; const r = flickCut(F, D.touch, { rot: 'frontFlip', each: ph => { if (ph !== 'air' || R.state !== 'air') return; if (R.airT > 0.4) { D.touch.vert(v); if (R.airT > 0.5 && R.L.roll) same = Math.sign(R.rollIn) === Math.sign(R.L.roll); } top = Math.max(top, R.shape); if (R.airT > 0.5) low = Math.min(low, R.shape); } }); return { r, top, low, same }; };
+      const tk = shape(1), op = shape(-1);
+      row('touch: in the air, the left thumb up tucks the flip that is turning, down opens it', tk.r.roll > 0.5 && tk.top > 0.9 && tk.same === true && op.r.roll > 0.5 && op.low < 0.1 && op.same === false, `up: the body closes to ${f2(tk.top)} (1 is tucked) with the input ${tk.same ? 'with' : 'against'} the turn; down: opens to ${f2(op.low)} with the input ${op.same ? 'with' : 'against'} it; front flip wound in ${tk.r.roll}`);
+      const none = flickCut(F, D.touch, { each: ph => { if (ph === 'air') D.touch.vert(1); } });
+      row('touch: with nothing turning, the left thumb up in the air starts no roll', none.res === 'landed' && none.flip === 0 && none.roll === 0 && !/Roll|Flip|Tantrum/i.test(none.called), `${none.res}, flip ${none.flip} roll ${none.roll}, called "${none.called}"`); }
+
+    // ---- every trick on every input
+    const T = res.table = {}, names = { backroll: /Backroll/, frontRoll: /Front Roll/, frontFlip: /Front Flip/, tantrum: /Tantrum/ };
+    for (const dn of ['touch', 'pad', 'keys']) { const dev = D[dn], t = T[dn] = {}, cell = (k, ok, got) => { t[k] = { ok: !!ok, got }; row(`${dn}: ${k}`, ok, got); };
+      // the bench's own trick table, row by row
+      for (const tr of TRICKS) { const [wantRot, wantRide] = tr.expect, o = tr.axis === 'spin' ? { spin: tr } : { rot: 'backroll', tuck: tr.after === 'tuck' ? 0 : null, letGo: tr.after === 'relax' ? tr.charge : null }, r = flickCut(F, dev, o);
+        const want = tr.axis === 'spin' ? new RegExp(`\\b${Math.abs(wantRot)}\\b`) : /^(W2W )?Backroll$/;
+        if (wantRide) cell(`the bench's "${tr.name}" lands and is called it`, r.res === 'landed' && want.test(r.called), `${r.res}${r.reason ? ` (${r.reason})` : ''}, called "${r.called}", ${r.airT} s of air${tr.axis === 'flip' ? `, wound in ${r.flip}` : ''}`);
+        else cell(`the bench's "${tr.name}" comes round short, as on the bench`, r.res === 'bail' && /Under-rotated the backroll/.test(r.reason), `${r.res}${r.reason ? ` (${r.reason})` : ''}, wound in ${r.flip}`); }
+      // the other three ways over, thrown at the lip and tucked
+      for (const rot of ['frontRoll', 'frontFlip', 'tantrum']) { const r = flickCut(F, dev, { rot, tuck: 0 }), L = rot === 'frontRoll' ? r.flip : rot === 'frontFlip' ? r.roll : -r.roll;
+        cell(`a ${rot === 'frontRoll' ? 'front roll' : rot === 'frontFlip' ? 'front flip' : 'tantrum'} thrown off the lip and tucked lands and is called it`, r.res === 'landed' && names[rot].test(r.called) && L > 0.8, `${r.res}${r.reason ? ` (${r.reason})` : ''}, called "${r.called}", wound in ${f2(L)}, ${r.popped ? 'popped' : 'unpopped'}`); }
+      for (const g of ['Melon', 'Indy', 'Nose', 'Tail']) { const r = flickCut(F, dev, { grab: g }), others = Object.keys(r.grabs).filter(k => k !== g && r.grabs[k] >= GRAB_CATCH);
+        cell(`a ${g.toLowerCase()} grab is caught and called`, r.res === 'landed' && new RegExp(g).test(r.called) && !others.length, `${r.res}${r.reason ? ` (${r.reason})` : ''}, called "${r.called}"${others.length ? `, and caught ${others.join(', ')}` : ''}`); }
+      // on the water
+      const surf = (n, hold) => { F.flat(1.5); if (dn === 'pad') F.padOn(true); let took = false; F.each = () => { if (R.state !== 'riding') took = true; };
+        if (dn === 'touch') { for (let i = 0; i < n; i++) { swipe(1); if (hold) F.tick(100); F.up(2); F.tick(hold ? 0 : 15); } }
+        else if (hold) { dev.slide(1); F.tick(105); dev.slide(0); }
+        else for (let i = 0; i < n; i++) { const sw = R.switchStance; dev.slide(1); F.until(() => Math.abs(R.slide) * FK_DEG > 92 && boardAcross() > 85, 3); dev.slide(0); if (i < n - 1) F.until(() => R.switchStance !== sw, 3); }
+        const butter = F.said(/Butter/i); F.tick(170); F.each = null; if (dn === 'pad') F.padOn(false); return { took, butter, sw: R.switchStance, st: R.state, said: F.names() }; };
+      { const a = surf(1); cell('a surface 180 is called', !a.took && a.st === 'riding' && a.sw && /Surface 180/.test(a.said), `${a.sw ? 'riding switch' : 'riding regular'}${a.took ? ', left the water' : ''}, shown: ${a.said || 'nothing'}`);
+        const b = surf(2); cell('a surface 360 is called', !b.took && b.st === 'riding' && !b.sw && /Surface 360/.test(b.said), `${b.sw ? 'riding switch' : 'riding regular'}${b.took ? ', left the water' : ''}, shown: ${b.said || 'nothing'}`);
+        const c = surf(1, true); cell('a butter slide is called', !c.took && c.butter, `shown: ${c.said || 'nothing'}`); }
+      for (const [dir, end] of [[1, 'nose'], [-1, 'tail']]) { F.flat(); if (dn === 'pad') F.padOn(true); dev.press(dir); F.tick(50); const p = Math.abs(R.press), lead = pressLeads(); dev.press(0); F.tick(40); if (dn === 'pad') F.padOn(false);
+        cell(`a ${end} press goes on`, p > 0.8 && lead === (dir > 0) && Math.abs(R.press) < 0.05, `pressed ${f2(p)} on the ${lead ? 'nose' : 'tail'}, ${f2(Math.abs(R.press))} left 0.67 s after letting go`); }
+      for (const [v, what] of [[1, 'in'], [-1, 'out']]) { F.flat(); if (dn === 'pad') F.padOn(true);
+        if (dn === 'touch') { F.down(2, qx, qy); F.tick(10); F.drag(2, 0, v * S.handle[1] * U, 30); } else dev.handle(v);
+        F.tick(50); const reach = R.reach, st = R.state; if (dn === 'touch') { F.up(2); } else dev.handle(0); F.tick(60); if (dn === 'pad') F.padOn(false);
+        cell(`the handle goes ${what}`, st === 'riding' && reach * v > 0.4 && Math.abs(R.reach) < 1e-6, `the arms ${f2(reach)} (1 is all the way in), ${f2(R.reach)} a second after letting go`); }
+    }
+    // the pad's own gestures
+    { const a = F.pad.axes; F.padOn(true);
+      try {
+        F.flat(); let M = watch(); a[3] = 1; F.tick(30); const l1 = R.loading; a[3] = 0; F.tick(45); const p1 = plain(M), s1 = say(M);
+        F.flat(); M = watch(); a[3] = -1; F.tick(30); const l2 = R.loading; a[3] = 0; F.tick(45);
+        row('pad: the right stick pulled down or pushed up loads, and let go to centre pops, plain', l1 && p1 && l2 && plain(M), `down: ${l1 ? 'loading' : 'not loading'}, ${s1}; up: ${l2 ? 'loading' : 'not loading'}, ${say(M)}`);
+        // loaded with the stick at `from` (1 is pulled down), then in three frames through centre and out to `to`
+        const sweep = (from, to) => { F.flat(); const m = watch(); a[2] = 0; a[3] = from; F.tick(30); a[3] = from * 0.3; F.tick(); a[2] = to[0] * 0.5; a[3] = to[1] * 0.5; F.tick(); a[2] = to[0]; a[3] = to[1]; F.tick(8); a[2] = a[3] = 0; F.tick(36); F.each = null;
+          const pw = m.power || 1; return { m, flip: r3(m.flip / (ROT.flip.Lmax * pw)), roll: r3(m.roll / (ROT.roll.Lmax * pw)) }; };
+        const up = sweep(1, [0, -1]), dn = sweep(-1, [0, 1]), lf = sweep(1, [-1, 0]), rt = sweep(1, [1, 0]);
+        row('pad: the right stick swept from down through centre to up is a front flip, from up to down a tantrum', up.m.popped && up.roll > 0.5 && up.flip === 0 && dn.m.popped && dn.roll < -0.5 && dn.flip === 0, `down to up: roll ${up.roll} flip ${up.flip}${up.m.popped ? '' : ', no pop'}; up to down: roll ${dn.roll} flip ${dn.flip}${dn.m.popped ? '' : ', no pop'}`);
+        row('pad: let go and thrown out to a side is a roll that way', lf.m.popped && rt.m.popped && Math.abs(lf.flip) > 0.5 && Math.abs(rt.flip) > 0.5 && lf.flip * rt.flip < 0 && lf.roll === 0 && rt.roll === 0, `left: flip ${lf.flip} roll ${lf.roll}; right: flip ${rt.flip} roll ${rt.roll}`);
+        F.flat(); M = watch(); a[2] = 1; F.tick(20); const sl = R.slideIn, ld = R.loading; a[2] = 0; F.tick(60);
+        row('pad: the right stick left or right on the water, not loading, slides', sl > 0.5 && !ld && !M.took, `slide input ${f2(sl)}${ld ? ', loading' : ''}${M.took ? ', it popped' : ''}`);
+        F.flat(); F.btn(7, 0.5); F.tick(20); const h1 = R.handleIn; F.btn(7, 1); F.tick(40); const h2 = R.handleIn, r2 = R.reach; F.btn(7, 0); F.btn(6, 0.6); F.tick(40); const h3 = R.handleIn; F.btn(6, 0); F.tick(2);
+        row('pad: the right trigger pulls the handle in and the left lets it out, by how far they are squeezed', Math.abs(h1 - 0.5) < 0.06 && h2 === 1 && r2 > 0.3 && Math.abs(h3 + 0.6) < 0.06 && R.handleIn === 0, `half a squeeze: ${f2(h1)}; all of it: ${f2(h2)} (arms ${f2(r2)}); left trigger at 0.6: ${f2(h3)}; let go: ${f2(R.handleIn)}`);
+        F.flat(); M = watch(); F.btn(0, 1); F.tick(30); const la = R.loading; F.btn(0, 0); F.tick(45);
+        row('pad: A still loads, and pops', la && plain(M), `${la ? 'loading' : 'not loading'}; ${say(M)}`);
+        F.flat(); F.btn(0, 1); F.tick(30); F.btn(0, 0); F.until(() => R.state === 'air', 0.5); F.btn(4, 1); F.tick(3); const lb = { ...R.grabHeld }; F.btn(4, 0); F.btn(5, 1); F.tick(3); const rb = { ...R.grabHeld }; F.btn(5, 0); F.btn(7, 1); F.tick(3); const tr = { ...R.grabHeld }; F.btn(7, 0); F.tick(40);
+        row('pad: the bumpers stay as melon and indy, and a trigger in the air is no grab', lb.Melon && !lb.Indy && rb.Indy && !rb.Melon && !tr.Nose && !tr.Tail, `LB: ${Object.keys(lb).filter(k => lb[k]) || 'none'}; RB: ${Object.keys(rb).filter(k => rb[k])}; RT: ${Object.keys(tr).filter(k => tr[k]).join(', ') || 'none'}`);
+      } finally { F.release(); F.padOn(false); F.tick(3); }
+    }
+    // the thumb in the air on its own: where it lands is an indy, and the lift lets go
+    { let seen = [], after = null; flickCut(F, D.touch, { each: ph => { if (ph !== 'air' || R.state !== 'air') return; if (R.airT >= 0.2 && R.airT < 0.5 && !F.ptr[2] && after === null) F.down(2, qx, qy); if (F.ptr[2]) seen = Object.keys(R.grabHeld).filter(k => R.grabHeld[k]); if (R.airT >= 0.5 && F.ptr[2]) { F.up(2); after = 0; } else if (after !== null) after = Object.keys(R.grabHeld).filter(k => R.grabHeld[k]).length; } });
+      row('touch: in the air, a thumb down with no drag is an indy, and the lift lets go', seen.length === 1 && seen[0] === 'Indy' && after === 0, `held: ${seen.join(', ') || 'nothing'}; after the lift: ${after === null ? 'never lifted' : after + ' held'}`); }
+
+    // ---- the overlay
+    { const cb = document.getElementById('set-overlay'); if (cb && !cb.checked) cb.click();
+      F.flat(); F.down(2, qx, qy); F.tick(3); let el = ring(), r = fkShown(el) ? el.getBoundingClientRect() : null; const text = el ? el.textContent : '', lab = d => { const e = el && el.querySelector(`[data-d="${d}"]`); return e ? e.textContent.trim() : ''; };
+      row('overlay: a ring where the right thumb lands', r && Math.abs((r.left + r.right) / 2 - qx) < 3 && Math.abs((r.top + r.bottom) / 2 - qy) < 3, r ? `centred ${Math.round((r.left + r.right) / 2 - qx)}, ${Math.round((r.top + r.bottom) / 2 - qy)} px from the thumb, ${Math.round(r.width)} px across` : 'no #flick-ring showing');
+      row('overlay: on the water it names the four flicks, and the pull', /front flip/i.test(lab('n')) && /tantrum/i.test(lab('s')) && /roll/i.test(lab('w')) && /roll/i.test(lab('e')) && lab('w') !== lab('e') && /pull/i.test(text), el ? `up "${lab('n')}", down "${lab('s')}", left "${lab('w')}", right "${lab('e')}"${/pull/i.test(text) ? ', and pull' : ', no pull'}` : 'no ring');
+      const dot = document.getElementById('flick-dot'), d0 = dot && dot.getBoundingClientRect(); F.drag(2, 20, 12, 6); F.tick(2); const d1 = dot && dot.getBoundingClientRect();
+      row('overlay: a mark follows the thumb', d0 && d1 && Math.abs(d1.left - d0.left - 20) < 2 && Math.abs(d1.top - d0.top - 12) < 2, d0 && d1 ? `the thumb moved 20, 12 px; the mark ${Math.round(d1.left - d0.left)}, ${Math.round(d1.top - d0.top)}` : 'no #flick-dot');
+      F.tick(8); F.up(2); F.tick(3); row('overlay: gone when the thumb lifts', !fkShown(ring()), fkShown(ring()) ? 'still showing' : 'gone');
+      let airLab = null; flickCut(F, D.touch, { each: ph => { if (ph === 'air' && R.state === 'air' && R.airT > 0.3 && R.airT < 0.6) { if (!F.ptr[2]) F.down(2, qx, qy); else if (!airLab) { el = ring(); airLab = fkShown(el) || (el && el.classList.contains('yield')) ? ['n', 's', 'w', 'e'].map(lab) : ['no ring']; } } else if (F.ptr[2] && ph === 'air' && R.airT >= 0.6) F.up(2); } });
+      row('overlay: in the air it names the four grabs', airLab && /nose/i.test(airLab[0]) && /tail/i.test(airLab[1]) && /melon/i.test(airLab[2]) && /indy/i.test(airLab[3]), airLab ? `up "${airLab[0]}", down "${airLab[1]}", left "${airLab[2]}", right "${airLab[3]}"` : 'no thumb went down in the air');
+      if (cb) { cb.click(); F.flat(); F.down(2, qx, qy); F.tick(3); const off = !fkShown(ring()); F.up(2); F.tick(40); let saved = null; try { saved = localStorage.getItem('tyc-overlay'); } catch (_) { /* */ } cb.click();
+        row('overlay: off in settings', off && saved === '0', `${off ? 'no ring with it switched off' : 'the ring still shows'}, tyc-overlay saved as ${JSON.stringify(saved)}`); }
+      else row('overlay: off in settings', false, 'no #set-overlay switch in the settings dialog'); }
+
+    // ---- the first ride
+    { const rp = document.getElementById('set-ride'), n = () => { const e = document.getElementById('ride-n'); return fkShown(card()) && e ? e.textContent.trim() : null; }, line = () => { const e = document.getElementById('ride-line'); return e ? e.textContent.trim() : ''; };
+      if (!rp || !card()) { for (const what of ['"Replay the first ride" in settings starts it', 'worded for the input in use', 'each step ticks when done, in order', 'Skip ends it', 'it does not come back on a second visit', 'it never pauses the ride or takes a tap meant for it']) row(`first ride: ${what}`, false, `no ${rp ? '#ride card' : '#set-ride button in the settings dialog'}`); }
+      else {
+        F.reset(); rp.click(); F.tick(2); const at0 = n();
+        row('first ride: "Replay the first ride" in settings starts it', /^1\s*\/\s*5$/.test(at0 || ''), `the card reads ${JSON.stringify(at0)}`);
+        // worded for the input in use
+        F.down(1, sx, sy); F.tick(2); F.up(1); F.tick(2); const wT = line(); F.key('KeyM', true); F.key('KeyM', false); F.key('KeyM', true); F.key('KeyM', false); F.tick(2); const wK = line(); F.padOn(true); F.btn(8, 1); F.tick(2); F.btn(8, 0); F.tick(2); const wP = line(); F.padOn(false); F.tick(2);
+        row('first ride: worded for the input in use', /thumb/i.test(wT) && !/thumb|stick/i.test(wK) && /stick/i.test(wP) && wK.length > 8, `touch: "${wT}"; keys: "${wK}"; pad: "${wP}"`);
+        const lines = [], log = () => { const s = `${n()} ${line()}`; if (lines[lines.length - 1] !== s) lines.push(s); };
+        // out of order first: a pop before the edges ticks nothing
+        F.flat(); F.down(1, sx, sy); F.tick(1); F.up(1); F.tick(1); log(); F.down(2, qx, qy); F.tick(30); F.up(2); F.tick(60); const early = n();
+        // 1: edge both ways
+        F.flat(); F.down(1, sx, sy); F.move(1, sx - 46, sy); F.tick(50); const half = n(); F.move(1, sx + 46, sy); F.tick(60); F.up(1); F.tick(30); const s1 = n(); log();
+        // 2: load and pop
+        F.flat(); F.down(2, qx, qy); F.tick(36); F.up(2); F.tick(60); const s2 = n(); log();
+        // 3: cut at the wake and let go at the top
+        flickCut(F, D.touch, {}); F.tick(30); const s3 = n(); log();
+        // 4: flick as you let go
+        flickCut(F, D.touch, { rot: 'frontFlip' }); F.tick(30); const s4 = n(); log();
+        // 5: grab in the air
+        flickCut(F, D.touch, { grab: 'Melon' }); F.tick(30); const s5 = n(), flag = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })(); log();
+        res.ride = { lines, steps: [early, half, s1, s2, s3, s4, s5] };
+        row('first ride: each step ticks when done, in order', /^1/.test(early || '') && /^1/.test(half || '') && /^2/.test(s1 || '') && /^3/.test(s2 || '') && /^4/.test(s3 || '') && /^5/.test(s4 || ''), `a pop before the edges: ${early}; one edge: ${half}; both: ${s1}; load and pop: ${s2}; off the wake: ${s3}; a flick: ${s4}; a grab: ${s5 === null ? 'done, the card is gone' : s5}`);
+        row('first ride: done after the grab, and remembered', s5 === null && flag != null, `card ${s5 === null ? 'gone' : 'still at ' + s5}, tyc-ride ${JSON.stringify(flag)}`);
+        // Skip, and the second visit
+        rp.click(); F.tick(2); const again = n(), sk = document.getElementById('ride-skip'), kr = sk && sk.getClientRects().length ? sk.getBoundingClientRect() : null, under = kr && document.elementFromPoint(kr.left + kr.width / 2, kr.top + kr.height / 2);
+        const cr = fkShown(card()) ? card().getBoundingClientRect() : null, mid = cr && document.elementFromPoint(cr.left + 12, cr.top + cr.height / 2), wasPaused = (0, eval)('paused');
+        if (sk) sk.click(); F.tick(2); const gone = n() === null, flag2 = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })();
+        row('first ride: Skip ends it', /^1/.test(again || '') && under === sk && gone, `replayed: ${again}; the Skip button ${under === sk ? 'takes its tap' : 'is not what is under its centre'}; after it: ${gone ? 'gone' : 'still there'}`);
+        if (typeof rideStart === 'function') rideStart(false); F.tick(2);
+        row('first ride: it does not come back on a second visit', flag2 != null && n() === null, `tyc-ride is ${JSON.stringify(flag2)}; started the way a new session starts it, the card is ${n() === null ? 'not shown' : 'back'}`);
+        row('first ride: it never pauses the ride or takes a tap meant for it', !wasPaused && mid && !card().contains(mid), `${wasPaused ? 'paused' : 'not paused'} while it shows; under the card's body: ${mid ? (mid.id || mid.tagName.toLowerCase()) : 'nothing'}`);
+      } }
+
+    // ---- nothing over the rider, on the Filmer
+    { const rp = document.getElementById('set-ride'); if (rp) { rp.click(); F.tick(2); }
+      cam.mode = 3; cam.snap = true; const C = { ring: { shown: 0, frames: 0, over: 0, worst: 0 }, card: { shown: 0, frames: 0, over: 0, worst: 0 } }, depth = (r, b) => Math.min(r.right - b.x0, b.x1 - r.left, r.bottom - b.y0, b.y1 - r.top);
+      const look = () => { const b = F.box(); for (const [k, el] of [['ring', ring()], ['card', card()]]) { const c = C[k]; if (k === 'ring' && !F.ptr[2]) continue; c.frames++; if (!fkShown(el)) continue; c.shown++; const r = el.getBoundingClientRect(); if (fkOver(r, b)) { c.over++; c.worst = Math.max(c.worst, depth(r, b)); } } };
+      // the thumb down in three places through the bench's cut, and in the air
+      for (const [fx, fy] of [[0.55, 0.55], [0.12, 0.3], [0.85, 0.85]]) { const x = zr ? zr.left + zr.width * fx : F.W * (0.5 + 0.5 * fx), y = zr ? zr.top + zr.height * fy : F.H * (0.3 + 0.7 * fy);
+        flickCut(F, D.touch, { each: ph => { if (ph === 'out' || ph === 'coast') { if (!F.ptr[2]) { F.down(2, x, y); } } else if (ph === 'in' && F.ptr[2] && F.ptr[2].x !== qx && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 4)) { /* the load goes on with it */ } if (ph === 'air' && R.state === 'air' && R.airT > 0.25 && !F.ptr[2]) F.down(2, x, y); look(); } }); }
+      F.flat(); for (let i = 0; i < 240; i++) { if (i === 20) F.down(2, qx, qy); F.tick(); look(); }
+      res.clear = C; cam.mode = keep.mode; cam.snap = true;
+      row('on the Filmer, the ring is never over the rider', C.ring.frames > 0 && C.ring.shown > 0 && C.ring.over === 0, `${C.ring.shown} of ${C.ring.frames} frames with the thumb down it shows; over the rider's box in ${C.ring.over}${C.ring.over ? ` (by up to ${Math.round(C.ring.worst)} px)` : ''}`);
+      row('on the Filmer, the first ride card is never over the rider', C.card.frames > 0 && C.card.shown > 0 && C.card.over === 0, `${C.card.shown} of ${C.card.frames} frames it shows; over the rider's box in ${C.card.over}${C.card.over ? ` (by up to ${Math.round(C.card.worst)} px)` : ''}`);
+      const sk = document.getElementById('ride-skip'); if (sk && fkShown(card())) sk.click(); }
+  } catch (e) { bad.push(`checkFlick stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    F.each = null; F.release(); F.padOn(false); showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx;   // eslint-disable-line no-global-assign
+    for (const k in keep.store) try { if (keep.store[k] == null) localStorage.removeItem(k); else localStorage.setItem(k, keep.store[k]); } catch (_) { /* */ }
+    pick(keep.store['tyc-controls'] === 'simple' ? 'simple' : 'flick'); try { if (keep.store['tyc-controls'] == null) localStorage.removeItem('tyc-controls'); } catch (_) { /* */ }
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick; hud(keep.hud !== 'hidden');
+    for (const k in keys) keys[k] = false; boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}

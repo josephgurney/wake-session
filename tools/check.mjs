@@ -126,6 +126,7 @@ if (boot === 'ok') {
   await run('checkLens', () => PRB.checkLens());
   await run('checkLook', () => PRB.checkLook());
   await run('checkBoard', () => PRB.checkBoard());
+  for (const [w, h] of [[1024, 768], [844, 390], [W, H]]) { await page.setViewportSize({ width: w, height: h }); if (w !== W) await run(`checkFlick ${w}x${h}`, () => PRB.checkFlick()); }   // the controls: an iPad, then a phone on its side
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });
