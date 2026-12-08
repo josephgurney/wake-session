@@ -568,3 +568,327 @@ export function shimmer(mode = 0, n = 6, from = 0.45) {
   }
   return +pct.toFixed(3);
 }
+
+// ======================================================================================================================
+// v0.10 cameras and lens (docs/superpowers/specs/2026-12-07-filmer-design.md). One block: keep it at the end of the file.
+// ======================================================================================================================
+/* global CAMS, CAM_ORDER, CAM_KEY, cycleCam, setCam, camEyes, lens, lensNdc, lensFrame, lensSplash, lensClear, LENS_DROPS, post, RIG, J,
+   rider, board, BOARD, SESSION, updateSessionHUD, updateBoatVisual, updateRiderVisual, updateEffects, updateCamera, SHAKE, DEG,
+   waterAt, THREE, scene, QUALITY */
+
+// One scripted ride for a camera to film, stepped a frame at a time (S.step() until it returns false). It drives the
+// physics, the pose, the spray and the camera itself, a 60th of a second a step, and never draws, so it works whether
+// or not the game loop is held. Straight for a moment; a hard cut out to the flats; back across both wakes to the
+// other side's flats and back again; a popped wake to wake jump with a 360; a backroll the other way; then a short
+// backroll that slams, followed to the reset. dir -1 mirrors it.
+export function camRider(mode, dir = 1) {
+  const dt = 1 / 60, h = dt / 2, spin = { axis: 'spin', charge: 0.3, after: 'open' }, roll = { axis: 'flip', charge: 0.3, after: 'tuck' },
+    short = { axis: 'flip', charge: 0.3, after: 'relax' };
+  const legs = [['settle', 1.2], ['out', dir, 5], ['coast'], ['out', -dir, 5], ['coast'], ['out', dir, 6], ['coast'], ['jump', -dir, spin], ['settle', 1.5],
+    ['out', -dir, 6], ['coast'], ['jump', dir, roll], ['settle', 1.5], ['out', dir, 3], ['coast'], ['jump', -dir, short], ['settle', 0.5]];
+  for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false;
+  boatZ = 0; simTime = 0; resetRider(); cam.mode = mode; cam.snap = true; lensClear();
+  const S = { t: 0, n: 0, leg: 0, kind: 'settle', done: false, cut: false, dt, legs };
+  let legT = 0, off = false, took = false;
+  S.step = () => {
+    if (S.done) return false;
+    const L = legs[S.leg], d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+    let steer = 0, flip = 0, next = legT > 12; S.cut = false; R.loading = false;
+    if (R.state === 'bail') { if (R.bailT > 2.4) { resetRider(); cam.snap = true; S.cut = true; next = true; } }   // the boat comes round: a cut, like the game's fade
+    else if (L[0] === 'settle') next = legT >= L[1];
+    else if (L[0] === 'out') { steer = L[1]; next = L[1] * R.pos.x > xc + L[2]; }
+    else if (L[0] === 'coast') next = R.state === 'riding' && Math.abs(R.vel.x) < 0.5;
+    else if (!off) {   // edging in with the line loaded, to pop off the near wake's lip
+      steer = L[1];
+      if (R.state !== 'riding') off = true;
+      else { R.loading = true; if (R.vySurf > 1.5 && L[1] * R.pos.x < 0) { R.popRequest = true; R.loading = false; off = true; } }
+    } else if (R.state === 'air') {
+      took = true; const tr = L[2], inp = R.airT < tr.charge ? 1 : tr.after === 'tuck' ? 1 : tr.after === 'open' ? -1 : 0;
+      if (tr.axis === 'spin') steer = inp; else flip = -inp;   // down arrow: backroll
+    } else next = took || legT > 10;
+    R.steerIn = steer; R.flipIn = flip; R.rollIn = 0;
+    for (let i = 0; i < 2; i++) { boatZ += BOAT_SPEED * h; simTime += h; const was = R.state; stepRider(h); if (was === 'riding' && R.state === 'air') R._sst = R.switchStance; }
+    updateBoatVisual(dt); updateRiderVisual(dt); updateEffects(dt); updateCamera(dt, false);
+    S.t += dt; S.n++; legT += dt; S.kind = L[0];
+    if (next) { S.leg++; legT = 0; off = took = false; if (S.leg >= legs.length) S.done = true; }
+    return true;
+  };
+  return S;
+}
+// where a point of the world is on screen (-1..1 each way) through the game's camera and a lens of strength `fish`:
+// x, y as shown, px, py before the lens. null if it is behind the camera.
+function camSeen(pt, fish) {
+  const v = pt.clone().applyMatrix4(camera.matrixWorldInverse); if (v.z > -0.05) return null;
+  const tv = Math.tan(camera.fov * DEG / 2), px = v.x / -v.z / (tv * camera.aspect), py = v.y / -v.z / tv, s = lensNdc(px, py, fish, camera.aspect, [0, 0]);
+  return { x: s[0], y: s[1], px, py };
+}
+// the rider's body in the world, from the pose: the top of the head, the hips, the board's tips and its middle
+export function camBodyPts() {
+  const at = v => rider.localToWorld(v), tip = z => at(new THREE.Vector3(0, 0, z).applyQuaternion(board.quaternion).add(board.position));
+  return { head: at(J.head.clone().addScaledVector(J.headUp, 0.15)), hips: at(J.hips.clone()), nose: tip(BOARD.halfL), tail: tip(-BOARD.halfL), deck: tip(0) };
+}
+// how much of the speed blur a point of the picture gets (0 none, 1 all of it): the final pass's own sum, in JS
+function camBlurAt(s) {
+  if (!s || !(lens.blur > 0)) return 0;
+  const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const ux = 0.5 + 0.5 * s.x, uy = 0.5 + 0.5 * s.y, ex = 4 * (ux - 0.5) ** 2, ey = 4 * (uy - 0.5) ** 2, f = lens.focus;
+  let amt = lens.blur * sm(0.42, 1, Math.sqrt(Math.hypot(ex, ey)));
+  if (f.z > 0) amt *= sm(f.z, f.z * 1.9, Math.hypot((ux - f.x) * camera.aspect, uy - f.y));
+  return amt;
+}
+const camHeadShown = () => RIG.ready && RIG.bones.head ? RIG.bones.head.scale.x > 0.5 : !!(window.P && window.P.head && window.P.head.visible);
+
+// One frame of the game's camera, measured: how much of the frame's height the rider takes (top of the head to the
+// lowest of the board, as shown through the lens; `plain` before it; `stand` what they would take standing straight),
+// whether the head and the board are inside the frame, the lens's height over the water under it, its distance from
+// the hips and from the nearest of the body, and how much of the speed blur lands on them (head, hips, board).
+export function camMeasure(edge = CAM_SPEC.edge) {
+  camera.updateMatrixWorld();
+  const C = CAMS[cam.mode], B = camBodyPts(), see = {}, cp = camera.position; let lo = 9, hi = -9, plo = 9, phi = -9, shown = true, near = Infinity;
+  for (const k in B) { const s = see[k] = camSeen(B[k], C.fish); near = Math.min(near, cp.distanceTo(B[k]));
+    if (k === 'hips') continue; if (!s) { shown = false; continue; } lo = Math.min(lo, s.y); hi = Math.max(hi, s.y); plo = Math.min(plo, s.py); phi = Math.max(phi, s.py); }
+  const inside = s => !!s && Math.abs(s.x) <= edge && Math.abs(s.y) <= edge;
+  // what a rider standing straight (CAM_SPEC.tall from the board to the top of the head) would take, where this one is
+  const a = see.hips, b = camSeen(B.hips.clone().setY(B.hips.y + 1), C.fish), stand = a && b ? Math.hypot((b.x - a.x) * camera.aspect, b.y - a.y) / 2 * CAM_SPEC.tall : NaN;
+  return { share: shown ? (hi - lo) / 2 : NaN, plain: shown ? (phi - plo) / 2 : NaN, stand, head: inside(see.head), board: inside(see.nose) && inside(see.tail),
+    clear: cp.y - waterAt(cp.x, cp.z, boatZ, simTime), dist: cp.distanceTo(B.hips), near, see,
+    blurOn: Math.max(camBlurAt(see.head), camBlurAt(see.hips), camBlurAt(see.deck)) };
+}
+
+// The cameras, each filmed through camRider's ride both ways round. Every frame: camMeasure's numbers, that the
+// camera's matrices are finite, and how far it moved and turned since the frame before (relative to the boat).
+// What is held to what:
+//   Filmer     3.2-3.8 m from the hips riding and in the air, never within 2 m of head, hips or board; lens 0.5-0.9 m
+//              over the water (0.3 at the very least, a bail included); 58-64 degrees; head and board in frame; the
+//              rider at least 35% of the frame's height while riding. That last one is held two ways. Riding upright
+//              (the edge not well over, not just landed) it is the rider as they are, head to board. In a hard cut
+//              the rider squats and lies back against the rope until they are about a metre tall, and over a landing
+//              they fold up; at 3.2 m on a 58 degree lens a metre is under 35% whatever the camera does, so there it
+//              is held for a rider standing straight in the same place (the camera is as close and as tight as on
+//              any other frame), and what the squatting rider really takes is in the numbers (shareCut) and in notes.
+//   Classic, Long lens, Tower   head and board in frame; Classic and Long lens 0.3 m over the water
+//   Filmer, Classic, Long lens   the speed blur stays off the rider wherever they are in the frame
+//   Helmet     the head hidden in the main picture only, and always behind the lens; no framing (it looks where the
+//              rider looks)
+//   all        finite, no jump of the camera except at a cut (a change of camera, the reset after a bail)
+// In a bail the first bailGrace seconds may lose the head or the board (the body is thrown; the camera is easing back).
+// Returns { bad, modes, notes }: bad is what's wrong, modes the numbers per camera.
+export const CAM_SPEC = { share: 0.35, tall: 1.62, edge: 0.98, clear: 0.3, band: [0.5, 0.9], dist: [3.2, 3.8], near: 2, fov: [58, 64], bailGrace: 0.6,
+  step: 0.5, turn: 12, turnHelmet: 30, blurOn: 0.12 };   // step: metres a frame relative to the boat; turn: degrees a frame
+export function checkCamera() {
+  if (typeof CAMS === 'undefined' || typeof lensNdc !== 'function' || typeof cycleCam !== 'function') return ['the cameras are missing (CAMS, cycleCam, lensNdc)'];
+  const bad = [], notes = [], modes = {}, SP = CAM_SPEC, eyeP = new THREE.Vector3(), eyeF = new THREE.Vector3(), eyeU = new THREE.Vector3(), pct = v => (100 * v).toFixed(1) + '%', f2 = v => (+v).toFixed(2);
+  const took = {}, clock = Date.now(), lap = k => { took[k] = +((Date.now() - clock) / 1000).toFixed(1); };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className };
+  let stored = null; try { stored = localStorage.getItem(CAM_KEY); } catch (_) { notes.push('no localStorage here: the remembered camera is not checked'); }
+  performance.now = () => simTime * 1000;   // the landing jolt runs off the clock: off the sim's, so a run repeats
+  try {
+    // the order on the button, the tag, and the choice remembered
+    const order = CAM_ORDER.map(i => CAMS[i].id).join(' ');
+    if (order !== 'filmer classic longlens tower helmet') bad.push(`camera order is "${order}"`);
+    if (window.__bootCam !== undefined && window.__bootCam !== 'filmer') bad.push(`a new player starts on "${window.__bootCam}", not the filmer`);
+    const tag = document.getElementById('camtag');
+    if (!tag) bad.push('no #camtag for the name of the camera');
+    setCam(CAM_ORDER[0]);
+    for (let i = 1; i <= CAM_ORDER.length; i++) {
+      cycleCam(); const want = CAMS[CAM_ORDER[i % CAM_ORDER.length]];
+      if (CAMS[cam.mode] !== want) { bad.push(`press ${i} of the camera button gives ${CAMS[cam.mode].id}, want ${want.id}`); break; }
+      if (!cam.snap) bad.push(`changing to ${want.id} doesn't cut (it would swing across the lake)`);
+      if (tag && (!tag.classList.contains('show') || !tag.textContent.includes(want.name))) bad.push(`the tag doesn't show "${want.name}" after changing to it`);
+      try { if (localStorage.getItem(CAM_KEY) !== want.id) bad.push(`${want.id} isn't remembered (${CAM_KEY} is ${localStorage.getItem(CAM_KEY)})`); } catch (_) {}
+    }
+    for (const c of CAMS) if (/[—–]/.test(c.name + c.sub) || (c.name + c.sub).length > 40) bad.push(`camera tag "${c.name}: ${c.sub}" is long or has a dash`);
+
+    lap('button');
+    for (const mode of CAM_ORDER) {
+      const C = CAMS[mode], id = C.id, F = [];
+      for (const dir of id === 'filmer' ? [1, -1] : [1]) {   // the others stand on the boat's axis: one way round tells it all
+        const S = camRider(mode, dir), pq = new THREE.Quaternion(); let prev = null;
+        while (S.step()) {
+          const m = camMeasure(), cp = camera.position, rel = [cp.x, cp.y, cp.z - boatZ];
+          F.push({ t: S.t, dir, state: R.state, steer: Math.abs(R.steer), airT: R.airT, bailT: R.bailT, cut: S.cut || !prev,
+            share: m.share, plain: m.plain, stand: m.stand, head: m.head, board: m.board, clear: m.clear, dist: m.dist, near: m.near, fov: camera.fov, camNear: camera.near, hid: cam.hideHead,
+            finite: camera.matrixWorld.elements.every(Number.isFinite) && camera.projectionMatrix.elements.every(Number.isFinite),
+            step: prev ? Math.hypot(rel[0] - prev[0], rel[1] - prev[1], rel[2] - prev[2]) : 0, turn: prev ? 2 * Math.acos(Math.min(1, Math.abs(camera.quaternion.dot(pq)))) / DEG : 0,
+            side: cam.side, blur: cam.blur, drops: lens.n, blurOn: m.blurOn,
+            // the helmet's: how far the middle of the head is behind the lens, along its line of sight
+            behind: id === 'helmet' ? camEyes(eyeP, eyeF, eyeU).sub(cp).dot(camera.getWorldDirection(eyeF)) * -1 : 0 });
+          prev = rel; pq.copy(camera.quaternion);
+        }
+      }
+      // what each frame is part of: a proper air (0.45 s or more; shorter is a hop over a wake), the half second after one
+      // comes down, a cut (the edge well over), plain riding, a bail
+      for (let i = 0; i < F.length; i++) {
+        const f = F[i];
+        if (f.state === 'bail') f.ph = 'bail';
+        else if (f.state === 'air') { let j = i; while (j + 1 < F.length && F[j + 1].state === 'air' && !F[j + 1].cut) j++; const ph = F[j].airT >= 0.45 ? 'air' : 'hop'; for (let q = i; q <= j; q++) F[q].ph = ph; i = j; }
+        else f.ph = f.steer > 0.4 ? 'cut' : 'ride';
+      }
+      for (let i = 1, since = 9; i < F.length; i++) { since = F[i - 1].ph === 'air' && F[i].state === 'riding' ? 0 : since + 1 / 60; if (F[i].state === 'riding' && since < 0.5) F[i].ph = 'land'; }
+      const onWater = f => f.ph === 'ride' || f.ph === 'cut' || f.ph === 'land', flying = f => f.ph === 'air', grace = f => f.ph === 'bail' && f.bailT < SP.bailGrace;
+      const stat = (sel, key) => { const a = F.filter(sel).map(f => f[key]).filter(Number.isFinite).sort((x, y) => x - y); return a.length ? { min: a[0], med: a[a.length >> 1], max: a[a.length - 1] } : { min: NaN, med: NaN, max: NaN }; };
+      const first = sel => { const f = F.find(sel); return f ? ` (first at ${f.t.toFixed(2)} s of the ride going ${f.dir > 0 ? 'left' : 'right'} first, ${f.ph})` : ''; };
+      const count = sel => F.filter(sel).length, all = () => true, moving = f => !f.cut, notBail = f => f.ph !== 'bail';
+      const sw = stat(onWater, 'share'), sa = stat(flying, 'share'), pw = stat(onWater, 'plain'), upright = f => f.ph === 'ride', low = f => f.ph === 'cut' || f.ph === 'land', mm = (sel, key) => { const v = stat(sel, key); return { min: +v.min.toFixed(3), median: +v.med.toFixed(3) }; };
+      const M = modes[id] = { frames: F.length, phases: {}, shareRiding: mm(onWater, 'share'), shareUpright: mm(upright, 'share'), shareCut: mm(low, 'share'), shareStanding: mm(onWater, 'stand'),
+        shareRidingBeforeLens: mm(onWater, 'plain'), ridingUnder35: +(count(f => onWater(f) && f.share < SP.share) / Math.max(1, count(onWater))).toFixed(3), shareAir: mm(flying, 'share'),
+        headOut: count(f => !f.head && !grace(f)), boardOut: count(f => !f.board && !grace(f)), outInBailGrace: count(f => grace(f) && !(f.head && f.board)), outByPhase: {},
+        clear: { min: +stat(all, 'clear').min.toFixed(3), ridingMin: +stat(notBail, 'clear').min.toFixed(3), ridingMax: +stat(notBail, 'clear').max.toFixed(3) },
+        dist: { min: +stat(notBail, 'dist').min.toFixed(3), max: +stat(notBail, 'dist').max.toFixed(3), bailMax: +stat(f => f.ph === 'bail', 'dist').max.toFixed(2) },
+        nearest: +stat(all, 'near').min.toFixed(3), fov: [+stat(all, 'fov').min.toFixed(2), +stat(all, 'fov').max.toFixed(2)],
+        maxStep: +stat(moving, 'step').max.toFixed(3), maxTurn: +stat(moving, 'turn').max.toFixed(2), maxBlur: +stat(all, 'blur').max.toFixed(3),
+        maxBlurOnRider: +stat(notBail, 'blurOn').max.toFixed(3), maxDrops: stat(all, 'drops').max };
+      if (id === 'helmet') {   // it frames nothing: the rider's share and place in the picture mean nothing here
+        for (const k of ['shareRiding', 'shareUpright', 'shareCut', 'shareStanding', 'shareRidingBeforeLens', 'ridingUnder35', 'shareAir', 'headOut', 'boardOut', 'outInBailGrace', 'outByPhase', 'dist', 'nearest', 'maxBlurOnRider']) delete M[k];
+        M.headBehindLens = +stat(notBail, 'behind').min.toFixed(3);
+      }
+      for (const f of F) { M.phases[f.ph] = (M.phases[f.ph] || 0) + 1; if (M.outByPhase && !(f.head && f.board) && !grace(f)) M.outByPhase[f.ph] = (M.outByPhase[f.ph] || 0) + 1; }
+      // held to
+      if (F.some(f => !f.finite)) bad.push(`${id}: camera matrix not finite${first(f => !f.finite)}`);
+      const turnMax = id === 'helmet' ? SP.turnHelmet : SP.turn;
+      if (M.maxStep > SP.step) bad.push(`${id}: the camera jumps ${f2(M.maxStep)} m in a frame${first(f => !f.cut && f.step > SP.step)}`);
+      if (M.maxTurn > turnMax) bad.push(`${id}: the camera turns ${f2(M.maxTurn)} degrees in a frame${first(f => !f.cut && f.turn > turnMax)}`);
+      if (id !== 'helmet') {
+        if (M.headOut) bad.push(`${id}: head out of frame in ${M.headOut} of ${F.length} frames${first(f => !f.head && !grace(f))}`);
+        if (M.boardOut) bad.push(`${id}: board out of frame in ${M.boardOut} of ${F.length} frames${first(f => !f.board && !grace(f))}`);
+      }
+      if (id !== 'tower' && id !== 'helmet' && M.clear.min < SP.clear - 1e-6) bad.push(`${id}: lens ${f2(M.clear.min)} m over the water, want ${SP.clear} at least${first(f => f.clear < SP.clear - 1e-6)}`);
+      if (id === 'filmer') {
+        const su = stat(upright, 'share'), ss = stat(onWater, 'stand');
+        if (!(su.min >= SP.share)) bad.push(`filmer: rider ${pct(su.min)} of the frame's height riding upright, want ${pct(SP.share)} at least${first(f => upright(f) && !(f.share >= SP.share))}`);
+        if (!(ss.min >= SP.share)) bad.push(`filmer: a standing rider would be ${pct(ss.min)} of the frame's height, want ${pct(SP.share)} at least${first(f => onWater(f) && !(f.stand >= SP.share))}`);
+        if (sw.min < SP.share) notes.push(`filmer: squatting in a hard cut or over a landing the rider is ${pct(M.shareCut.min)} of the frame's height at the least (median ${pct(M.shareCut.median)}); ${pct(M.ridingUnder35)} of riding frames are under ${pct(SP.share)}. Standing in the same places they would be ${pct(ss.min)} or more.`);
+        const off = f => f.ph !== 'bail' && (f.clear < SP.band[0] - 0.005 || f.clear > SP.band[1] + 0.005);
+        if (F.some(off)) bad.push(`filmer: lens ${f2(M.clear.ridingMin)}-${f2(M.clear.ridingMax)} m over the water, want ${SP.band[0]}-${SP.band[1]}${first(off)}`);
+        const far = f => f.ph !== 'bail' && (f.dist < SP.dist[0] - 0.005 || f.dist > SP.dist[1] + 0.005);
+        if (F.some(far)) bad.push(`filmer: ${f2(M.dist.min)}-${f2(M.dist.max)} m from the rider, want ${SP.dist[0]}-${SP.dist[1]}${first(far)}`);
+        if (M.nearest < SP.near) bad.push(`filmer: within ${f2(M.nearest)} m of the rider, want ${SP.near} at least${first(f => f.near < SP.near)}`);
+        if (M.fov[0] < SP.fov[0] - 0.01 || M.fov[1] > SP.fov[1] + 0.01) bad.push(`filmer: lens ${M.fov[0]}-${M.fov[1]} degrees, want ${SP.fov[0]}-${SP.fov[1]}`);
+        // the side it films from: swapped only on a real change of line, never back and forth inside a third of a second
+        let flips = 0, last = -99, quick = 0; for (let i = 1; i < F.length; i++) { if (F[i].cut) last = -99; else if (F[i].side !== F[i - 1].side) { flips++; if (i - last < 20) quick++; last = i; } }
+        M.sideSwaps = flips; if (quick) bad.push(`filmer: swaps side ${quick} time(s) within a third of a second of the last swap`);
+        if (!(M.maxDrops > 0)) bad.push('filmer: no spray ever reached the lens over two rides (lensSpray / lensWall not wired?)');
+        if (SHAKE && !(M.maxBlur > 0.3)) bad.push(`filmer: speed blur never above ${f2(M.maxBlur)} on a hard cut`);
+      }
+      if (C.focus && M.maxBlurOnRider > SP.blurOn) bad.push(`${id}: the speed blur reaches the rider (${f2(M.maxBlurOnRider)} of it, want ${SP.blurOn} at most)${first(f => f.ph !== 'bail' && f.blurOn > SP.blurOn)}`);
+      if (!SHAKE && M.maxBlur > 0) bad.push(`${id}: speed blur ${f2(M.maxBlur)} with reduced motion asked for`);
+      if ((id === 'longlens' || id === 'tower') && M.maxDrops > 0) bad.push(`${id}: ${M.maxDrops} drop(s) on a lens that is nowhere near the spray`);
+      if (id === 'helmet') {
+        if (F.some(f => f.ph !== 'bail' && !f.hid)) bad.push(`helmet: the head is not hidden${first(f => f.ph !== 'bail' && !f.hid)}`);
+        if (F.some(f => f.ph !== 'bail' && f.camNear > 0.06)) bad.push('helmet: near plane further than 6 cm, it would cut into the arms');
+        if (!(M.headBehindLens >= 0.1)) bad.push(`helmet: the head is only ${f2(M.headBehindLens)} m behind the lens (it would look back through its own neck)${first(f => f.ph !== 'bail' && !(f.behind >= 0.1))}`);
+      } else if (F.some(f => f.hid || Math.abs(f.camNear - 0.1) > 1e-9)) bad.push(`${id}: the helmet's hidden head or near plane left on`);
+      lap(id);
+    }
+
+    // the helmet hides the head in the main picture only: the reflection (drawn first) keeps it, and it is back after
+    resetRider(); cam.mode = CAMS.findIndex(c => c.id === 'helmet'); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+    const drawn = [], rr = renderer.render, spy = function (s, c) { if (s === scene) drawn.push(camHeadShown()); return rr.call(this, s, c); };
+    renderer.render = spy;
+    try { renderReflection(); renderPost(); } finally { renderer.render = rr; }
+    if (!drawn.length || drawn[drawn.length - 1]) bad.push('helmet: the head is drawn in the main picture');
+    if (drawn.slice(0, -1).some(v => !v)) bad.push('helmet: the head is missing from the reflection');
+    if (!camHeadShown()) bad.push('helmet: the head stays hidden after the frame');
+    if (!(post.uniforms.uFish.value > 0)) bad.push('helmet: no fisheye on its picture');
+    // any other view (the probe's overhead shots, a peek) gets a clean lens and the whole rider
+    camera.position.x += 3; drawn.length = 0; renderer.render = spy;
+    try { renderPost(); } finally { renderer.render = rr; camera.position.x -= 3; }
+    if (post.uniforms.uFish.value !== 0 || post.uniforms.uBlur.value !== 0 || post.uniforms.uDropN.value !== 0 || !drawn[0]) bad.push('a view that is not the game camera\'s gets its lens or loses the head');
+    lap('head');
+  } finally {
+    delete performance.now;
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); lensClear(); cam.mode = keep.mode; cam.snap = true;
+    try { if (stored === null) localStorage.removeItem(CAM_KEY); else localStorage.setItem(CAM_KEY, stored); } catch (_) {}
+    const tag = document.getElementById('camtag'); if (tag) tag.classList.remove('show');
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, modes, notes, took };
+}
+
+// The lens in the final pass. One material per quality tier, all compiled at boot (drawing with each compiles nothing);
+// the lookups each makes, read from its source; no step() or sin() in it; the picture the GPU makes agrees with
+// lensNdc (a white dot drawn through each tier's fisheye lands where the JS says, so nothing is looked up outside the
+// picture and the framing checks above can be trusted); drops land outside the middle third, slide down and are gone
+// in two to three seconds; "Lens effects" off stops them. Returns { bad, tiers, ... }.
+// the final pass's source as the compiler sees it for one tier: its #if NAME > 0 / #else / #endif blocks resolved
+function lensSource(src) {
+  const def = {}, out = [], on = [];
+  for (const line of src.split('\n')) {
+    let m;
+    if ((m = line.match(/^\s*#define (\w+) (\d+)/))) def[m[1]] = +m[2];
+    else if ((m = line.match(/^\s*#if (\w+) > 0/))) on.push(def[m[1]] > 0);
+    else if (/^\s*#else/.test(line)) on[on.length - 1] = !on[on.length - 1];
+    else if (/^\s*#endif/.test(line)) on.pop();
+    else if (on.every(Boolean)) out.push(line);
+  }
+  return out.join('\n');
+}
+export function checkLens() {
+  if (typeof lens === 'undefined' || !post.finalMats) return ['the lens is missing (lens, post.finalMats)'];
+  const bad = [], tiers = {}, gl = renderer.getContext(), u = post.uniforms;
+  const keep = { fx: lens.fx, mat: post.quad.material, tex: u.tDiffuse.value, bloom: u.uBloom.value, tb: u.tBloom.value };
+  const limit = [[0, 0], [4, LENS_DROPS], [8, LENS_DROPS]];
+  if (post.finalMats.length !== QUALITY.length) bad.push(`${post.finalMats.length} final-pass materials for ${QUALITY.length} quality tiers`);
+  post.finalMats.forEach((m, i) => {
+    const name = QUALITY[i].name, taps = +(m.fragmentShader.match(/#define TAPS (\d+)/) || [])[1], drops = +(m.fragmentShader.match(/#define DROPS (\d+)/) || [])[1];
+    const src = lensSource(m.fragmentShader), calls = (src.match(/texture2D\(/g) || []).length;
+    // a pixel takes three lookups for the picture and its colour fringe and one for the bloom; where the blur is on (the
+    // frame's edges at speed, and inside a drop), its taps, one call in a loop, stand in for the three
+    tiers[name] = { taps, drops, lookups: 4, lookupsBlurred: taps ? taps + 1 : 4 };
+    if (calls !== (taps ? 5 : 4)) bad.push(`${name}: ${calls} texture2D calls in the final pass, expected ${taps ? 5 : 4} (the lookup count no longer holds)`);
+    if (!(taps <= limit[i][0]) || !(drops <= limit[i][1])) bad.push(`${name}: ${taps} blur taps and ${drops} drops, over its budget of ${limit[i][0]} and ${limit[i][1]}`);
+    if (/(^|[^a-z])step\(/.test(src)) bad.push(`${name}: step() in the final pass (branch instead)`);
+    if (/(^|[^a-z])sin\(/.test(src)) bad.push(`${name}: sin() in the final pass`);
+  });
+  let worst = 0, clearS = 0;
+  try {
+    // drawing with every tier's material and every kind of lens compiles nothing
+    const progs = renderer.info.programs.length;
+    for (const m of post.finalMats) for (const [fish, blur, n] of [[0, 0, 0], [0.2, 1, 3], [0.26, 0, 0]]) {
+      post.quad.material = m; u.uFish.value = fish; u.uBlur.value = blur; u.uDropN.value = n; renderer.setRenderTarget(null); renderer.render(post.qs, post.cam); }
+    if (renderer.info.programs.length !== progs) bad.push(`drawing the lens variants compiled ${renderer.info.programs.length - progs} shader(s) mid-ride`);
+    // GPU against JS: a white dot at a known place in the picture, drawn through the fisheye, read back
+    const W = 320, H = 180, px = new Uint8Array(W * H * 4), tex = new THREE.DataTexture(px, W, H, THREE.RGBAFormat);
+    tex.minFilter = tex.magFilter = THREE.LinearFilter;
+    const cw = gl.drawingBufferWidth, ch = gl.drawingBufferHeight, buf = new Uint8Array(cw * ch * 4), asp = u.uRes.value.x / u.uRes.value.y;
+    u.tDiffuse.value = tex; u.tBloom.value = post.black; u.uBloom.value = 0; u.uBlur.value = 0; u.uDropN.value = 0;
+    for (const k of [...new Set(CAMS.map(c => c.fish).filter(v => v > 0))]) for (const [tx, ty] of [[176, 100], [250, 40], [300, 165], [14, 12]]) {
+      px.fill(0); for (let y = ty - 2; y <= ty + 2; y++) for (let x = tx - 2; x <= tx + 2; x++) { const o = (y * W + x) * 4; px[o] = px[o + 1] = px[o + 2] = px[o + 3] = 255; }
+      tex.needsUpdate = true;
+      const want = lensNdc((tx + 0.5) / W * 2 - 1, (ty + 0.5) / H * 2 - 1, k, asp, [0, 0]);
+      for (const m of post.finalMats) {
+        post.quad.material = m; u.uFish.value = k; renderer.setRenderTarget(null); renderer.render(post.qs, post.cam);
+        gl.readPixels(0, 0, cw, ch, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        let sx = 0, sy = 0, sw = 0; for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) { const v = buf[(y * cw + x) * 4 + 1]; if (v > 110) { sx += x * v; sy += y * v; sw += v; } }
+        if (!sw) { bad.push(`fisheye ${k}: the dot at ${tx},${ty} is not in the picture at all`); continue; }
+        const got = [(sx / sw + 0.5) / cw * 2 - 1, (sy / sw + 0.5) / ch * 2 - 1], err = Math.hypot((got[0] - want[0]) * asp, got[1] - want[1]); worst = Math.max(worst, err);
+        if (err > 0.012) bad.push(`fisheye ${k}: the GPU puts a dot at ${got.map(fmt)}, lensNdc says ${want.map(fmt)}`);
+      }
+    }
+    tex.dispose();
+    // the shader's formula, and lensNdc undoing it: every pixel of the frame looks up inside the picture
+    let wrong = 0; const lensUv = (ux, uy, k) => { const cx = ux - 0.5, cy = uy - 0.5, s = (1 + k * (cx * cx * asp * asp + cy * cy)) / (1 + k * 0.25 * (asp * asp + 1)); return [0.5 + cx * s, 0.5 + cy * s]; };
+    for (const k of [0.05, 0.2, 0.26]) for (let i = 0; i <= 20; i++) for (let j = 0; j <= 20; j++) { const s = lensUv(i / 20, j / 20, k); if (s[0] < -1e-9 || s[0] > 1 + 1e-9 || s[1] < -1e-9 || s[1] > 1 + 1e-9) wrong++;
+      const back = lensNdc(s[0] * 2 - 1, s[1] * 2 - 1, k, asp, [0, 0]); if (Math.hypot(back[0] - (i / 10 - 1), back[1] - (j / 10 - 1)) > 1e-6) wrong++; }
+    if (wrong) bad.push(`the fisheye looks outside the picture, or lensNdc doesn't undo it, at ${wrong} of 1323 places`);
+
+    // drops: outside the middle third, sliding down, gone in two to three seconds; none with the effects switched off
+    lens.fx = true; lensClear(); for (let i = 0; i < 60; i++) lensSplash(1);
+    const live = () => lens.drops.filter(d => d.life > 0), a = camera.aspect || 1.78;
+    if (live().length !== LENS_DROPS) bad.push(`${live().length} drops after a soaking, want all ${LENS_DROPS}`);
+    for (const d of live()) if (Math.abs(d.x - 0.5) - d.r / a < 1 / 6 - 1e-9) { bad.push(`a drop at x ${fmt(d.x)} (radius ${fmt(d.r)}) reaches into the middle third`); break; }
+    const y0 = lens.drops.map(d => d.y);
+    for (let n = 0; n < 240 && live().length; n++) { lensFrame(lens.fish, lens.blur, 1 / 60); clearS = (n + 1) / 60; if (n === 59 && lens.drops.some((d, i) => d.life > 0 && !(d.y < y0[i]))) bad.push('drops are not sliding down the glass'); }
+    if (clearS > 3.01) bad.push(`drops take ${clearS.toFixed(2)} s to clear, want 3 at most`);
+    if (clearS < 2) bad.push(`drops gone in ${clearS.toFixed(2)} s, want 2 to 3`);
+    if (lens.n !== 0) bad.push('the drop count is not back to zero');
+    lens.fx = false; lensSplash(3); if (live().length) bad.push('drops land with lens effects switched off');
+    lensClear();
+    if (!document.getElementById('set-lens')) bad.push('no "Lens effects" switch in settings (#set-lens)');
+  } finally {
+    lens.fx = keep.fx; post.quad.material = keep.mat; u.tDiffuse.value = keep.tex; u.uBloom.value = keep.bloom; u.tBloom.value = keep.tb; u.uFish.value = 0; u.uBlur.value = 0; u.uDropN.value = 0;
+  }
+  return { bad, tiers, lookupsBefore: 4, gpuVsJs: +worst.toFixed(4), dropsClearS: +clearS.toFixed(2), reducedMotion: !SHAKE };
+}
