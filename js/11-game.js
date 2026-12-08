@@ -7,6 +7,7 @@ const R={
   state:'riding', pos:V3(), vel:V3(0,0,BOAT_SPEED), steer:0, steerIn:0, steerStick:false, flipIn:0, rollIn:0,
   travelYaw:0, boardYaw:0, switchStance:false,
   slide:0, slideVel:0, slideIn:0, heel:0, catchT:0, surf:0, surfT:0, butterT:0, butterSaid:false,
+  press:0, pressIn:0, pressEnd:0, pressWas:0, reach:0, handleIn:0,
   spin:0, spinVel:0, flip:0, flipVel:0, roll:0, rollVel:0,
   load:0, loading:false, popRequest:false, ropeTaut:true, tension:0, overload:0, popArm:0, popT:0,
   vySurf:0, airT:0, bailT:0, maxH:0, takeoffU:0, takeoffWake:false, takeoffYaw:0,
@@ -21,10 +22,19 @@ function clearGrabs(){ for(const k in R.grabs){ R.grabs[k]=0; R.grabTop[k]=0; } 
 const _rr=V3(), _fw=V3();
 // The line is a stiff spring that only pulls: it stretches a little under load, goes slack when the rider runs
 // toward the boat, and snaps tight again with a jolt. R.tension is the pull in newtons.
+// The arms are part of it (R.reach). Pulled in, the line is that much shorter. Let out, the arms have room to give: the
+// first REACH_OUT of stretch comes on soft (the arms being drawn long) before the line itself takes up, so a line
+// snapping tight arrives as a pull, not a jolt. With the handle left alone it is the line alone.
 function applyRope(p,dt){
   _rr.copy(R.pos).sub(p); const dist=_rr.length(); _rr.multiplyScalar(1/dist);
-  const stretch=dist-ROPE_LEN, rate=R.vel.x*_rr.x+R.vel.y*_rr.y+(R.vel.z-BOAT_SPEED)*_rr.z;
-  const T=stretch>0?Math.max(0,ROPE_K*stretch+ROPE_C*rate):0;
+  const rc=R.reach, rate=R.vel.x*_rr.x+R.vel.y*_rr.y+(R.vel.z-BOAT_SPEED)*_rr.z;
+  let stretch=dist-ROPE_LEN, T=0; if(rc>0)stretch+=REACH_IN*rc;
+  if(stretch>0){
+    const give=rc<0?-REACH_OUT*rc:0;
+    if(stretch<give){ const u=stretch/give; T=ROPE_K*REACH_SOFT*stretch+ROPE_C*lerp(ARM_DAMP,1,u*u)*rate; }
+    else T=ROPE_K*(stretch-give*(1-REACH_SOFT))+ROPE_C*rate;
+    if(T<0)T=0;
+  }
   R.vel.addScaledVector(_rr,-T/RIDER_M*dt); R.tension=T; R.ropeTaut=T>0;
   // too much pull and the handle is gone
   R.overload=T>HANDLE_MAX*RIDER_M*G?R.overload+dt:0;
@@ -41,6 +51,29 @@ function edgeStep(dt){
   const rate=lerp(EDGE_FAST,EDGE_SLOW,smoothstep(EDGE_WORK-0.1,EDGE_WORK+0.1,Math.abs(R.steer)/top))*(sw?SWITCH_BUILD:1)*(R.steerStick?EDGE_STICK:1);
   R.steer=moveToward(R.steer,want,rate*dt);
 }
+// The handle, R.reach: -1 let out to 1 pulled in, toward what is asked for (R.handleIn). Pulling in is the arms against
+// the line, on the water (in the air there is nothing to pull against, so there the handle only goes out): at full rate
+// up to ARM_HOLD body weights, fading to nothing at ARM_MAX, and with more than that on the line a pulled-in handle is
+// dragged back out, faster the more there is.
+function reachStep(dt){
+  if(R.handleIn===0&&R.reach===0)return;
+  const was=R.reach, load=R.tension/(RIDER_M*G);
+  let rate=REACH_RATE;
+  if(R.handleIn>was)rate=was<0?REACH_RATE:R.state==='air'?0:REACH_PULL*(1-smoothstep(ARM_HOLD,ARM_MAX,load));
+  let r=moveToward(was,R.handleIn,rate*dt);
+  if(was<0&&r>0)r=0;   // coming back from long, it stops at the line's own length before it pulls
+  if(load>ARM_MAX&&was>0)r=Math.max(0,Math.min(r,was-(load-ARM_MAX)*ARM_YIELD*dt));
+  R.reach=r;
+}
+// A press, R.press: the rider's weight over one end of the board, -1..1, + the end at the rider frame's +z (the nose,
+// riding regular and in line). The input (R.pressIn, + forward) means the end that leads when it goes on, and stays with
+// that end while it is held, so a pressed board can be spun under it.
+function pressStep(dt){
+  const pIn=(!R.loading&&R.popT<=0)?R.pressIn:0, sg=pIn>0?1:pIn<0?-1:0;
+  if(sg===0&&R.press===0){ R.pressWas=0; return; }
+  if(sg!==R.pressWas){ R.pressWas=sg; if(sg!==0)R.pressEnd=sg*(Math.cos(R.slide)>=0?1:-1); }
+  R.press=moveToward(R.press,sg===0?0:Math.abs(pIn)*R.pressEnd,PRESS_RATE*dt);
+}
 // ---------- the board's own heading ----------
 // R.slide is the board's yaw off the carve line (radians, + to the left, the way a + edge turns it), R.slideVel its rate,
 // R.slideIn the input (-1..1, + swings the nose to the right). The rider's frame is the board, so a slide turns the
@@ -54,11 +87,15 @@ function boardStep(dt){
   const free=!R.loading&&R.popT<=0, sIn=free?R.slideIn:0;   // a rider loading the line, or popping, is doing neither
   if(sIn===0&&R.slide===0&&R.slideVel===0)return;
   // home: the nearest way of riding in line. fin: how hard the edge holds the board there, while it is more along than across
-  const a=R.slide, home=Math.abs(a)>HALF_PI?(a>0?Math.PI:-Math.PI):0, fin=Math.abs(R.steer)*Math.max(0,Math.cos(2*a));
-  let acc;
-  if(sIn!==0)acc=SLIDE_W*SLIDE_W*(-sIn*SLIDE_HOLD-a)-2*SLIDE_W*R.slideVel-SLIDE_FIN*SLIDE_FIN*fin*(a-home);
-  else { const w=Math.sqrt(SLIDE_BACK*SLIDE_BACK+SLIDE_FIN*SLIDE_FIN*fin); acc=-w*w*(a-home)-2*w*R.slideVel; }
-  R.slideVel=clamp(R.slideVel+clamp(acc,-SLIDE_ACC,SLIDE_ACC)*dt,-SLIDE_RATE,SLIDE_RATE);
+  // Pressed (pr: how much of a press it is), the board is on one end: the fins are out, it turns freely under a held
+  // input instead of stopping square, quicker, and comes back in line more lazily
+  const ap=Math.abs(R.press), pr=ap===0?0:smoothstep(0.3,0.7,ap);
+  const a=R.slide, home=Math.abs(a)>HALF_PI?(a>0?Math.PI:-Math.PI):0, fin=Math.abs(R.steer)*Math.max(0,Math.cos(2*a))*(1-pr);
+  let acc, top=SLIDE_RATE;
+  if(sIn!==0){ acc=SLIDE_W*SLIDE_W*(-sIn*SLIDE_HOLD-a)-2*SLIDE_W*R.slideVel-SLIDE_FIN*SLIDE_FIN*fin*(a-home);
+    if(pr>0){ top=SLIDE_RATE*lerp(1,PRESS_SPIN,pr); acc=lerp(acc,PRESS_TURN*(-sIn*top-R.slideVel),pr); } }
+  else { const w=Math.sqrt(SLIDE_BACK*SLIDE_BACK*(1-PRESS_LOOSE*pr)+SLIDE_FIN*SLIDE_FIN*fin); acc=-w*w*(a-home)-2*w*R.slideVel; }
+  R.slideVel=clamp(R.slideVel+clamp(acc,-SLIDE_ACC,SLIDE_ACC)*dt,-top,top);
   R.slide=a+R.slideVel*dt;
   if(Math.abs(R.slide)>Math.PI-SLIDE_WRAP){   // nearly backwards: from here it is the other stance, a little short of in line
     const d=R.slide>0?1:-1; R.slide-=d*Math.PI; R.switchStance=!R.switchStance;
@@ -77,11 +114,11 @@ function surfaceTrick(name,pts,sub){
   SESSION.score+=pts; if(pts>SESSION.best){ SESSION.best=pts; SESSION.bestName=name; }
   showTrick(name,`+${pts}`,sub,false); updateSessionHUD();
 }
-function boardClear(){ R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; }
+function boardClear(){ R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; R.press=0; R.pressEnd=0; R.pressWas=0; }
 function resetRider(){
   const p=pylonPos();
   R.state='riding'; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
-  R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0; boardClear();
+  R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0; boardClear(); R.reach=0;
   R.load=0; R.loading=false; R.popRequest=false; R.airT=0; R.vySurf=0; R.bailT=0; R.landComp=0; R.tension=0; R.overload=0; R.popArm=0; R.popT=0;
   clearGrabs();
   R.renderQuat.identity(); R.baseQuat.identity(); RAG.on=false;
@@ -113,18 +150,19 @@ function stepRider(dt){
     edgeStep(dt);
     const vx=R.vel.x,vz=R.vel.z; const sp=Math.hypot(vx,vz);
     if(sp>0.5)R.travelYaw=Math.atan2(vx,vz);
-    boardStep(dt);
+    pressStep(dt); boardStep(dt); reachStep(dt);
     // the board points down the carve line plus its slide; turned across the flow the edge has less to turn it with
     const ss=Math.sin(R.slide), across=ss*ss;
     const yaw=R.travelYaw+R.steer*EDGE_MAX*(1-across)+R.slide; R.boardYaw=yaw;
     const hx=Math.sin(yaw),hz=Math.cos(yaw),nx=Math.cos(yaw),nz=-Math.sin(yaw);
     const vlat=vx*nx+vz*nz;
     const grip=GRIP*(0.3+0.7*Math.abs(R.steer));
-    const aLat=clamp(-grip*vlat,-A_MAX,A_MAX)*(1-(1-SLIDE_GRIP)*across);   // the side force, less of it the further across
+    const ap=Math.abs(R.press);
+    const aLat=clamp(-grip*vlat,-A_MAX,A_MAX)*(1-(1-SLIDE_GRIP)*across)*(1-PRESS_GRIP*ap);   // the side force: less of it the further across, and with half the board out of the water
     R.vel.x+=nx*aLat*dt; R.vel.z+=nz*aLat*dt;
     const along=vx*hx+vz*hz; const dragA=DRAG*along*Math.abs(along)+(0.5+Math.abs(aLat)/EDGE_LD)*clamp(along*4,-1,1);
     R.vel.x-=hx*dragA*dt; R.vel.z-=hz*dragA*dt;
-    const scrub=SCRUB*across, ux=sp>0.5?vx/sp:0, uz=sp>0.5?vz/sp:0;   // and what it lost in grip it scrubs, against the way it is going
+    const scrub=SCRUB*across+PRESS_DRAG*ap, ux=sp>0.5?vx/sp:0, uz=sp>0.5?vz/sp:0;   // and what it lost in grip it scrubs, against the way it is going; a pressed end ploughs a little too
     R.vel.x-=ux*scrub*dt; R.vel.z-=uz*scrub*dt;
     // Which edge the weight is on, toward the board's +x side of the line (R.heel: on the heel edge, 1 all of it): the
     // lean that was built, and sliding, some of it kept on the trailing edge unasked. Too much on the edge that leads,
@@ -162,7 +200,7 @@ function stepRider(dt){
     return;
   }
   if(R.state==='air'){
-    R.airT+=dt; R.vel.y-=G*dt; applyRope(pyl,dt); R.pos.addScaledVector(R.vel,dt);
+    R.airT+=dt; R.vel.y-=G*dt; reachStep(dt); applyRope(pyl,dt); R.pos.addScaledVector(R.vel,dt);
     if(R.overload>0.05){ bail('Lost the handle'); return; }
     const sp=Math.hypot(R.vel.x,R.vel.z); if(sp>0.5)R.travelYaw=Math.atan2(R.vel.x,R.vel.z);
     const hGround=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
@@ -303,7 +341,7 @@ function scoreTrick(t){
 function bail(reason,fall,vel){
   ragStart(fall,vel||R.vel,reason); // the ragdoll takes over from the pose, with the rider's speed and spin
   R.grab.name=null; R.grab.t=0;
-  R.state='bail'; R.bailT=0; R.wet=1; boardClear(); SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
+  R.state='bail'; R.bailT=0; R.wet=1; boardClear(); R.reach=0; SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
   sprayBurst(R.pos,40,1.0); if(AC)playSplash(1.0);
   showTrick(reason,'','No Risk, No Story. The boat\'s coming round.',true);
   updateSessionHUD();
