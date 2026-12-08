@@ -253,7 +253,9 @@ function handleAt(sh,torso,C,reach,shHalf,out){
 }
 // how firmly the left hand holds the bar, by where the rope is (phi: 0 straight ahead of the hips, + to the rider's left):
 // from just right of centre, round the left side, to just past behind the back. The right hand mirrors it.
-function holdWeight(phi){ const a=phi/DEG; return a>-150?smoothstep(-70,-45,a):smoothstep(-150,-168,a); }
+// (back: in a slide with the line behind the back the pass is done close in behind, within ten degrees of straight
+// behind, so that held square with the back to the boat one hand has the handle and the other arm is free to balance)
+function holdWeight(phi,back){ const a=phi/DEG; return a>-150?smoothstep(-70,-45,a):back>0?smoothstep(lerp(-150,-170,back),lerp(-168,-180,back),a):smoothstep(-150,-168,a); }
 // How far round the chest turns for a rope at phi: toward it, as far as a spine turns. Sliding on the water (back, 0..1:
 // how much of a slide it is) the rope can sit behind the rider for as long as they like, so there the chest comes back
 // square as the rope crosses the spine instead of going from one shoulder to the other in a step.
@@ -273,7 +275,7 @@ function placeGrip(p,sh,shF,shB,shHalf,reach,armMax){
       _g3.crossVectors(p.axis,J.ropeH).normalize(); if(_g3.dot(axis)<0)_g3.negate(); // square to the rope, level with the hips: the folded torso tips it otherwise
       J.handle.lerp(_g2,gr); J.handleAxis.lerp(_g3,gr).normalize(); }
   }
-  J.holdF=p.handleFree?0:1-pull*(1-holdWeight(J.phi)); J.holdB=p.handleFree?0:1-pull*(1-holdWeight(-J.phi));
+  J.holdF=p.handleFree?0:1-pull*(1-holdWeight(J.phi,p.back)); J.holdB=p.handleFree?0:1-pull*(1-holdWeight(-J.phi,p.back));
   if(gr>0&&!p.handleFree){ if(front)J.holdB=lerp(J.holdB,1,gr); else J.holdF=lerp(J.holdF,1,gr); }
   // a hand off the bar goes out to the side for balance
   _g1.copy(shF).addScaledVector(axis,0.4).addScaledVector(J.C,0.15).addScaledVector(torso,-0.15);
@@ -543,7 +545,7 @@ function looseUpdate(dt,tl,fresh){
   LS.offT=Math.max(0,LS.offT-dt);
   const offLand=LS.offT>0?smoothstep(0,0.35,LS.offT):0, offToe=smoothstep(0,1,LS.toeW), off=Math.max(offLand,offToe);
   p.off=off; p.offKind=offLand>offToe?LS.offKind:0;
-  SPT[S_HOLDF]=(1-P.pull*(1-holdWeight(phi)))*(lead<0?1-off:1); SPT[S_HOLDB]=(1-P.pull*(1-holdWeight(-phi)))*(lead<0?1:1-off);
+  SPT[S_HOLDF]=(1-P.pull*(1-holdWeight(phi,P.back)))*(lead<0?1-off:1); SPT[S_HOLDB]=(1-P.pull*(1-holdWeight(-phi,P.back)))*(lead<0?1:1-off);
   if(snap){ springSnap(S_HOLDF); springSnap(S_HOLDB); } else { springStep(S_HOLDF); springStep(S_HOLDB); }
   p.holdF=clamp(SPX[S_HOLDF],0,1); p.holdB=clamp(SPX[S_HOLDB],0,1);
   // the head leads a rotation: over the shoulder it is turning toward, until the landing comes round

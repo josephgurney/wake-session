@@ -123,20 +123,22 @@ let foamClock=0; const sprayAcc={};
 // whole length of the board and fanning out past its ends (where a carve's roost goes up and out off one rail). The
 // water squeezed out from under a planing plate leaves forward faster than the plate itself, so the sheet runs out
 // ahead of the board, low, and the board rides on over where it falls. slideFx is this frame's: the board's middle,
-// the way along it (h), the way it is going (d), its speed, and how much of a slide it is at this speed (k).
+// the way along it (h), the way it is going (d), its speed, and how much of a slide it is at this speed (k). fwd is how
+// much faster than the board each kind leaves: the air slows a sheet more than a drop, so it is thrown harder, and the
+// wall of it stands just downstream of the leading edge for half a second before the board leaves it behind.
 const slideFx={x:0,y:0,z:0,hx:0,hz:0,dx:0,dz:0,sp:0,k:0,dt:0};
-function slideThrow(out,up,spread,life,size,kind){ const F=slideFx, r=Math.random, a=(r()-0.5)*1.3, f=r()*F.dt, v=F.sp*(1.02+0.4*r())+out*r(), w=a*2.6+(r()-0.5)*spread;
+function slideThrow(fwd,out,up,spread,life,size,kind){ const F=slideFx, r=Math.random, a=(r()-0.5)*1.3, f=r()*F.dt, v=F.sp*(fwd+0.3*r())+out*r(), w=a*2.6+(r()-0.5)*spread;
   spray.emit(F.x+F.hx*a+F.dx*(0.2+0.1*r())+R.vel.x*f, F.y, F.z+F.hz*a+F.dz*(0.2+0.1*r())+R.vel.z*f, F.dx*v+F.hx*w, up, F.dz*v+F.hz*w, life, size, kind); }
-function slideDrop(){ const k=slideFx.k, r=Math.random; slideThrow(1.5+2.5*k, 0.7+(1.0+2.2*k)*r(), 1.4, 0.4+0.45*r(), 0.009+0.015*r()*r()+0.005*k, SPRAY_DROP); }
-function slideSheet(){ const k=slideFx.k, r=Math.random; slideThrow(1.0+2.0*k, 0.8+(0.7+1.7*k)*r(), 1.0, 0.45+0.4*r(), 0.1+0.24*r()*(0.5+0.5*k), SPRAY_SHEET); }
-function slideMist(){ const r=Math.random; slideThrow(0.5, 0.4+0.6*r(), 0.8, 1.2+1.2*r(), 0.5+0.6*r(), SPRAY_MIST); }
+function slideDrop(){ const k=slideFx.k, r=Math.random; slideThrow(1.15, 1.5+2.5*k, 0.9+(1.2+2.4*k)*r(), 1.6, 0.45+0.45*r(), 0.011+0.017*r()*r()+0.006*k, SPRAY_DROP); }
+function slideSheet(){ const k=slideFx.k, r=Math.random; slideThrow(1.3, 0.6+1.2*k, 1.4+(1.0+2.2*k)*r(), 1.0, 0.45+0.35*r(), 0.26+0.4*r()*(0.5+0.5*k), SPRAY_SHEET); }
+function slideMist(){ const r=Math.random; slideThrow(1.3, 0.5, 0.8+1.0*r(), 0.8, 1.2+1.2*r(), 0.7+0.7*r(), SPRAY_MIST); }
 function updateEffects(dt){
   // the board while riding: foam on the water, and spray off the edge that's biting, thrown out of the turn
   if(R.state==='riding'){
     const sp=Math.hypot(R.vel.x,R.vel.z), ssl=Math.sin(R.slide), across=ssl*ssl, edge=Math.abs(R.steer)*(1-across), spd=sp/BOAT_SPEED;   // a rail only throws a roost while the board runs along it
     if(across>0.02&&sp>1){ const F=slideFx; F.k=across*Math.pow(clamp(spd,0,1.5),1.5); F.dt=dt;
       F.x=R.pos.x; F.y=R.pos.y+0.04; F.z=R.pos.z; F.hx=Math.sin(R.boardYaw); F.hz=Math.cos(R.boardYaw); F.dx=R.vel.x/sp; F.dz=R.vel.z/sp; F.sp=sp;
-      spray.emitRate(sprayAcc,'slideDrop',3200*F.k,dt,slideDrop); spray.emitRate(sprayAcc,'slideSheet',420*F.k,dt,slideSheet); spray.emitRate(sprayAcc,'slideMist',40*F.k,dt,slideMist); }
+      spray.emitRate(sprayAcc,'slideDrop',5200*F.k,dt,slideDrop); spray.emitRate(sprayAcc,'slideSheet',1900*F.k,dt,slideSheet); spray.emitRate(sprayAcc,'slideMist',110*F.k,dt,slideMist); }
     foamClock+=dt; if(foamClock>0.06){foamClock=0;dropFoam(R.pos.x,R.pos.z,0.7+edge*0.8,R.travelYaw);}
     const yaw=R.boardYaw, nx=Math.cos(yaw), nz=-Math.sin(yaw), side=-Math.sign(R.steer||(Math.random()-0.5));
     // the roost: how hard the rail is biting. Next to nothing riding flat; a hard edge at speed throws a wall of
