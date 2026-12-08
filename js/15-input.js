@@ -199,7 +199,7 @@ function flickGrab(dx,dy){
   const k=FLICK.GRAB_KEEP, across=FL.grab===2||(FL.grab===1&&FL.far)?ax*k>=ay:FL.grab>=3?ax>=ay*k:ax>=ay;
   FL.grab=across?(dx<0?2:1):(dy<0?3:4); FL.far=true;
 }
-function flickLetGo(){ FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0; SW.need=0; SW.held=false; SW.out=0; FQ.on=false; FQ.flip=FQ.roll=0; }
+function flickLetGo(){ FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0; SW.need=0; SW.held=false; SW.out=0; FQ.on=false; FQ.flip=FQ.roll=0; PG.loading=PG.stick=PG.wait=false; PG.win=PG.rise=-1; }
 {
   const zone=document.getElementById('flick-pad');
   zone.addEventListener('pointerdown',e=>{
@@ -261,11 +261,67 @@ function flickStep(){
       if(FQ.on){ if(FQ.axis===1)FQ.flip=FQ.sgn*FQ.val; else FQ.roll=FQ.sgn*FQ.val; } }
   }
 }
+// ---------- Flick on a gamepad ----------
+// The same hands on two sticks. Left stick: the board. Right stick: pulled down or pushed up it loads the line, and let
+// go it pops; let go and thrown on through centre to the other side, or out to a side, inside PADF.WINDOW, is a flick
+// (up a front flip, down a tantrum, across a roll that way), harder the further out it gets. Left or right without
+// loading slides the board, and in the air the stick is the free hand: the grab that way. The triggers are the
+// handle, by how far they are squeezed. A still loads, the bumpers still grab, X and B still work the handle.
+const PADF={LOAD:0.5,FLICK:0.6,WINDOW:0.14,RISE:0.05,CENTRE:0.3,GRAB:0.5,TRIG:0.06};
+const PG={steer:0,vert:0,slide:0,handle:0,grab:0,lb:false,rb:false,loading:false,stick:false,from:0,win:-1,rise:-1,wait:false,state:'riding'};
+const padPrev=new Uint8Array(16), gpEl=document.getElementById('gp'), padReset=()=>resetRider();
+function padB(gp,i){ const b=gp.buttons[i]; return !!(b&&b.pressed); }
+function padV(gp,i){ const b=gp.buttons[i]; return b?(b.value>0?b.value:b.pressed?1:0):0; }
+function padDz(v){ return Math.abs(v)<0.15?0:v; }
+function pollPadFlick(){
+  const gps=navigator.getGamepads?navigator.getGamepads():null; let gp=null;
+  if(gps)for(let i=0;i<gps.length;i++){ const g=gps[i]; if(g&&g.connected){gp=g;break;} }
+  const show=gp?'block':'none'; if(gpEl.style.display!==show)gpEl.style.display=show;
+  PG.slide=0; PG.grab=0;
+  if(!gp){ PG.steer=PG.vert=PG.handle=0; PG.lb=PG.rb=false; PG.loading=PG.stick=PG.wait=false; PG.win=PG.rise=-1; return PG; }
+  const lsx=padDz(gp.axes[0]||0), lsy=padDz(gp.axes[1]||0), rsx=padDz(gp.axes[2]||0), rsy=padDz(gp.axes[3]||0), a=padB(gp,0);
+  if(a||padB(gp,1)||padB(gp,2)||padB(gp,3)||padB(gp,9)||Math.abs(lsx)>0.5)begin();
+  const ax=Math.abs(rsx), ay=Math.abs(rsy), mag=Math.hypot(rsx,rsy), now=simTime, st=R.state, riding=st==='riding';
+  // a landing or a takeoff with the stick out (on a grab, on a slide) means nothing new until the stick has been home
+  if(st!==PG.state){ PG.state=st; if(mag>=PADF.CENTRE&&!PG.stick)PG.wait=true; }
+  if(PG.wait&&mag<PADF.CENTRE)PG.wait=false;
+  if(now<PG.win-1)PG.win=PG.rise=-1;   // the clock was put back
+  // the load: the stick up or down (only begun on the water: in the air that is a grab), or A. As Space, down and up.
+  // Not begun in the moment after a pop: the stick going on through centre then is a flick, though the board may still
+  // be on the face waiting for the lip.
+  const stickLoad=!PG.wait&&ay>PADF.LOAD&&ay>=ax&&(PG.stick||(riding&&now>PG.win)), loadNow=stickLoad||a;
+  if(loadNow&&!PG.loading){ if(riding)R.loading=true; PG.from=0; }
+  if(stickLoad)PG.from=rsy>0?1:-1;
+  if(!loadNow&&PG.loading){ if(riding&&R.loading)R.popRequest=true; R.loading=false; PG.win=now+PADF.WINDOW; }
+  PG.loading=loadNow; PG.stick=stickLoad;
+  // the flick: out past PADF.FLICK inside the window, any way but back where it loaded from
+  if(now<=PG.win&&mag>=PADF.FLICK){ const vert=ay>=ax;
+    if(!(vert&&PG.from!==0&&(rsy>0?1:-1)===PG.from)){
+      FQ.on=true; FQ.go=false; FQ.t=now; FQ.val=0; PG.win=-1; PG.rise=now+PADF.RISE; PG.wait=true;
+      if(vert){ FQ.axis=2; FQ.dir=rsy<0?1:-1; } else { FQ.axis=1; FQ.dir=rsx<0?1:-1; } } }
+  if(now<=PG.rise&&FQ.on)FQ.val=Math.max(FQ.val,lerp(FLICK.FLOOR,1,clamp((mag-PADF.FLICK)/(1-PADF.FLICK),0,1)));   // as hard as it got in the next moment
+  else if(!PG.wait&&!stickLoad&&now>PG.win){
+    if(riding){ if(ax>ay)PG.slide=rsx; }
+    else if(st==='air'&&mag>=PADF.GRAB)PG.grab=ax>ay?(rsx<0?2:1):(rsy<0?3:4);
+  }
+  const rt=padV(gp,7), lt=padV(gp,6);
+  PG.handle=(rt>PADF.TRIG?rt:0)-(lt>PADF.TRIG?lt:0)+(padB(gp,2)?1:0)-(padB(gp,1)?1:0);
+  PG.lb=padB(gp,4); PG.rb=padB(gp,5);
+  const y=padB(gp,3), nx=padB(gp,15), pv=padB(gp,14), rs=padB(gp,9);
+  if(y&&!padPrev[3])cycleCam();
+  if(started&&nx&&!padPrev[15])djNext();
+  if(started&&pv&&!padPrev[14])djPrev();
+  if(rs&&!padPrev[9]&&!fade.active)fadeOut(padReset);
+  padPrev[3]=y?1:0; padPrev[15]=nx?1:0; padPrev[14]=pv?1:0; padPrev[9]=rs?1:0;
+  PG.steer=-lsx; PG.vert=-lsy;
+  return PG;
+}
 function gatherFlick(){
-  R.grabHeld.Indy=!!keys.KeyD||FL.grab===1; R.grabHeld.Melon=!!keys.KeyA||FL.grab===2; R.grabHeld.Nose=!!keys.KeyW||FL.grab===3; R.grabHeld.Tail=!!keys.KeyS||FL.grab===4;
-  const g=pollGamepad();
+  const g=pollPadFlick();
   flickStep();
-  const riding=R.state==='riding', sx=g.steer+touch.steer, sv=g.flip+touch.flip;
+  R.grabHeld.Indy=!!keys.KeyD||FL.grab===1||g.grab===1||g.rb; R.grabHeld.Melon=!!keys.KeyA||FL.grab===2||g.grab===2||g.lb;
+  R.grabHeld.Nose=!!keys.KeyW||FL.grab===3||g.grab===3; R.grabHeld.Tail=!!keys.KeyS||FL.grab===4||g.grab===4;
+  const riding=R.state==='riding', sx=g.steer+touch.steer, sv=g.vert+touch.flip;
   const pk=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0), rk=(keys.KeyE?1:0)-(keys.KeyQ?1:0);
   R.steerIn=clamp((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0)+sx,-1,1);
   R.steerStick=!(keys.ArrowLeft||keys.ArrowRight)&&(g.steer!==0||touch.steer!==0);
@@ -274,14 +330,13 @@ function gatherFlick(){
   let tf=0, tr=0;
   if(!riding&&sv!==0){ if(R.charge.flip===2&&R.L.flip!==0)tf=sv*Math.sign(R.L.flip); if(R.charge.roll===2&&R.L.roll!==0)tr=sv*Math.sign(R.L.roll); }
   R.flipIn=clamp(pk+FQ.flip+tf,-1,1);
-  R.rollIn=clamp(rk+g.roll+FQ.roll+tr,-1,1);
+  R.rollIn=clamp(rk+FQ.roll+tr,-1,1);
   // on the water: up and down on the keys or a stick press an end, as in Simple; the board slides for Q and E, the
   // right stick, or a swipe. A key or stick still held from the air means nothing here until it has been let go.
   const pa=Math.abs(sv), press=pk!==0?pk:pa>PRESS_STICK&&pa>Math.abs(sx)?Math.sign(sv)*Math.min(1,(pa-PRESS_STICK)/(0.85-PRESS_STICK)):0;
-  const ask=rk+g.roll;
-  if(!riding){ airHeld.slide=ask!==0; airHeld.press=pk!==0||sv!==0; }
-  else { if(ask===0)airHeld.slide=false; if(pk===0&&sv===0)airHeld.press=false; }
-  R.slideIn=clamp((airHeld.slide?0:ask)+SW.out,-1,1); R.pressIn=airHeld.press?0:press;
+  if(!riding){ airHeld.slide=rk!==0; airHeld.press=pk!==0||sv!==0; }
+  else { if(rk===0)airHeld.slide=false; if(pk===0&&sv===0)airHeld.press=false; }
+  R.slideIn=clamp((airHeld.slide?0:rk)+g.slide+SW.out,-1,1); R.pressIn=airHeld.press?0:press;
   R.handleIn=clamp(((keys.ShiftLeft||keys.ShiftRight||keys.KeyF)?1:0)-(keys.KeyX?1:0)+g.handle+FL.handle,-1,1);
 }
 setScheme(scheme,false);   // the class on the page and the switch in Settings, from what was kept
