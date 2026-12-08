@@ -193,7 +193,7 @@ body.touch .card .grid.tc{display:grid}
 #stick-base{position:absolute;width:104px;height:104px;margin:-52px 0 0 -52px;border-radius:50%;background:rgba(31,27,72,.35);border:1.5px solid rgba(255,255,255,.35);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
 #stick-base[hidden]{display:none}
 #stick-knob{position:absolute;left:50%;top:50%;width:48px;height:48px;margin:-24px 0 0 -24px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 2px 10px rgba(0,0,0,.35)}
-#pad{position:absolute;right:max(14px,var(--safe-r));bottom:calc(14px + var(--safe-b));display:grid;grid-template-columns:auto auto;grid-template-areas:"grabs grabs" "rolls pop";gap:10px;align-items:end;justify-items:end}
+#pad{position:absolute;right:max(14px,var(--safe-r));bottom:calc(14px + var(--safe-b));display:grid;grid-template-columns:auto auto;grid-template-areas:"grabs grabs" "rolls hands" "rolls pop";gap:10px;align-items:end;justify-items:end}
 #touch button{pointer-events:auto;touch-action:none;font-family:var(--display);font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:rgba(31,27,72,.55);border:1.5px solid rgba(255,255,255,.3);border-radius:12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 #touch button.on{background:var(--accent);color:var(--navy);border-color:var(--accent)}
 #touch button:focus-visible{outline:2px solid #fff}
@@ -201,6 +201,8 @@ body.touch .card .grid.tc{display:grid}
 .grabs button{height:46px;font-size:14px}
 .rolls{grid-area:rolls;display:grid;gap:8px}
 .rolls button{width:88px;height:40px;font-size:13px}
+.hands{grid-area:hands;display:grid;grid-template-columns:44px 44px;gap:8px}
+.hands button{height:36px;font-size:12px}
 #b-pop{grid-area:pop;width:96px;height:96px;border-radius:50%;font-size:24px;font-weight:800;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
 #b-pop small{font-family:var(--body);font-weight:500;font-size:10px;letter-spacing:.1em;opacity:.8;margin-top:4px}
 #tapbar{position:absolute;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 152px);display:flex;gap:8px}
@@ -293,6 +295,7 @@ body.touch .card .grid.tc{display:grid}
   <div id="pad">
     <div class="grabs"><button type="button" id="b-indy">Indy</button><button type="button" id="b-melon">Melon</button><button type="button" id="b-nose">Nose</button><button type="button" id="b-tail">Tail</button></div>
     <div class="rolls"><button type="button" id="b-tantrum">Tantrum</button><button type="button" id="b-frontflip">Front flip</button></div>
+    <div class="hands" role="group" aria-label="Handle"><button type="button" id="b-pull" aria-pressed="false" aria-label="Pull the handle in">Pull</button><button type="button" id="b-out" aria-pressed="false" aria-label="Let the handle out">Out</button></div>
     <button type="button" id="b-pop">Pop<small>hold · release</small></button>
   </div>
 </div>
@@ -324,7 +327,8 @@ body.touch .card .grid.tc{display:grid}
   <div class="panel tr">
     <div class="big"><span id="speed">0</span><span class="unit">mph</span></div>
     <div class="small static"><b>65 ft</b> rope · boat <b>21 mph</b></div>
-    <div class="small">line load <b id="line">0.0×</b><span class="long"> body weight</span></div>
+    <div class="small">line <b id="rope">tight</b> <b id="line">0.0×</b><span class="long"> body weight</span></div>
+    <div class="small">edge <b id="edge">flat</b></div>
     <div class="small static" id="quality">quality: high (auto)</div>
     <div id="airline"></div>
   </div>

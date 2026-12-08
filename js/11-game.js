@@ -66,12 +66,13 @@ function reachStep(dt){
   R.reach=r;
 }
 // A press, R.press: the rider's weight over one end of the board, -1..1, + the end at the rider frame's +z (the nose,
-// riding regular and in line). The input (R.pressIn, + forward) means the end that leads when it goes on, and stays with
-// that end while it is held, so a pressed board can be spun under it.
+// riding regular and in line; riding switch that end trails). The input (R.pressIn, + forward) means the end that leads
+// when it goes on, and stays with that end while it is held, so a pressed board can be spun under it.
+const pressLeads=()=>(R.press>0)===((Math.cos(R.slide)>=0)!==R.switchStance);   // is it the leading end that is down
 function pressStep(dt){
   const pIn=(!R.loading&&R.popT<=0)?R.pressIn:0, sg=pIn>0?1:pIn<0?-1:0;
   if(sg===0&&R.press===0){ R.pressWas=0; return; }
-  if(sg!==R.pressWas){ R.pressWas=sg; if(sg!==0)R.pressEnd=sg*(Math.cos(R.slide)>=0?1:-1); }
+  if(sg!==R.pressWas){ R.pressWas=sg; if(sg!==0)R.pressEnd=sg*((Math.cos(R.slide)>=0)!==R.switchStance?1:-1); }
   R.press=moveToward(R.press,sg===0?0:Math.abs(pIn)*R.pressEnd,PRESS_RATE*dt);
 }
 // ---------- the board's own heading ----------

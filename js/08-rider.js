@@ -254,6 +254,10 @@ function handleAt(sh,torso,C,reach,shHalf,out){
 // how firmly the left hand holds the bar, by where the rope is (phi: 0 straight ahead of the hips, + to the rider's left):
 // from just right of centre, round the left side, to just past behind the back. The right hand mirrors it.
 function holdWeight(phi){ const a=phi/DEG; return a>-150?smoothstep(-70,-45,a):smoothstep(-150,-168,a); }
+// How far round the chest turns for a rope at phi: toward it, as far as a spine turns. Sliding on the water (back, 0..1:
+// how much of a slide it is) the rope can sit behind the rider for as long as they like, so there the chest comes back
+// square as the rope crosses the spine instead of going from one shoulder to the other in a step.
+function chestTo(phi,back){ const c=clamp(phi,-Math.PI/2,Math.PI/2), a=Math.abs(phi); return back>0&&a>Math.PI/2?c*lerp(1,Math.sin(a),back):c; }
 // where the bar is and where the hands are; never further from a shoulder than the arm can reach
 function placeGrip(p,sh,shF,shB,shHalf,reach,armMax){
   const torso=J.torsoDir, axis=J.axis, pull=p.pull, gp=p.grab, gr=gp.name?gp.reach:0, front=gr>0&&GRAB_STYLE[gp.name].front;
@@ -297,7 +301,7 @@ function solvePose(p){
   // rotating so the handle can go round the back; the torso follows the body line, folding a little as the knees bend
   J.ropeH.copy(hDir); J.phi=Math.atan2(hDir.z,FACING*hDir.x); // rider's left is +z while the chest faces -x
   const gp=p.grab, gr=gp.name?gp.reach:0;
-  const psi=lerp(clamp(J.phi,-Math.PI/2,Math.PI/2)*p.twist*(1-0.55*p.pull),gr>0?GRAB_STYLE[gp.name].chest*DEG:0,gr);
+  const psi=lerp(chestTo(J.phi,p.back)*p.twist*(1-0.55*p.pull),gr>0?GRAB_STYLE[gp.name].chest*DEG:0,gr);
   const C=J.C.set(FACING*Math.cos(psi),0,Math.sin(psi));
   const torsoDir=J.torsoDir.copy(B).addScaledVector(C,0.08+0.22*c);
   // a grab folds the body at the waist toward the board, as far as the grabbing shoulder needs to reach it and no further
@@ -418,11 +422,11 @@ function springStep(i){ const k=S_TYPE[i], t=SPT[i], e=SPX[i]-t, v=SPV[i]+SCR[k]
   SPX[i]=t+SCA[k]*e+SCB[k]*v; SPV[i]=SCC[k]*e+SCD[k]*v; SPP[i]=t; }
 function springSnap(i){ SPX[i]=SPP[i]=SPT[i]; SPV[i]=0; }
 // what the shown pose is solved from: the body line and the grab's clock are the physics pose's; the rest is its own
-const poseD={crouch:0.3,pull:0,bail:0,dt:1/60,handleFree:false,armReach:0.57*0.96,axis:null,pylon:null,up:null,handle:null,handleAxis:null,look:V3(),
+const poseD={crouch:0.3,pull:0,back:0,press:0,bail:0,dt:1/60,handleFree:false,armReach:0.57*0.96,axis:null,pylon:null,up:null,handle:null,handleAxis:null,look:V3(),
   grab:{name:null,reach:0,tweak:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},
   hipX:0,hipZ:0,hipY:0,tilt:0,poke:0,kneeF:0.3,kneeB:-0.15,pitch:0,psi:0,level:0.6,drop:0,lead:1,aimF:0.33,aimN:0,aimU:0.03,ext:0.94,armOut:0,armUp:0,holdF:1,holdB:1,
   freeF:V3(),freeB:V3(),offKind:0,off:0,tl:9,leadYaw:0,leadPitch:0,leadW:0,idleYaw:0,idlePitch:0,idleSide:0,snap:true};
-const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,toeHeld:0,toeW:0,offT:0,offKind:0,fl:0,headSide:1,ragT:-1,ragW:0};
+const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,toeHeld:0,toeW:0,offT:0,offKind:0,fl:0,press:0,headSide:1,ragT:-1,ragW:0};
 const RAG_JOINTS=['hips','hipF','hipB','kneeF','kneeB','sh','shF','shB','elF','elB','handF','handB','head'], RAG_DIRS=['C','torsoDir','axis','look','headUp','headLeft'];
 const ragOff=RAG_JOINTS.map(()=>V3()), ragDir=RAG_DIRS.map(()=>V3());
 const _l1=V3(),_l2=V3(),_l3=V3(),_l4=V3(),_l5=V3(),_l6=V3(),_ik1=V3(),_ik2=V3();
@@ -439,10 +443,12 @@ function ik2n(root,target,l1,l2,pole,out){
 function looseUpdate(dt,tl,fresh){
   const p=poseD, P=poseParams, st=R.state, riding=st==='riding', air=st==='air';
   if(LOOSE.idle===null)LOOSE.idle=SHAKE;
-  p.axis=P.axis; p.pylon=P.pylon; p.up=P.up; p.handle=P.handle; p.handleAxis=P.handleAxis; p.handleFree=P.handleFree; p.pull=P.pull; p.bail=P.bail; p.dt=dt;
+  p.axis=P.axis; p.pylon=P.pylon; p.up=P.up; p.handle=P.handle; p.handleAxis=P.handleAxis; p.handleFree=P.handleFree; p.pull=P.pull; p.back=P.back; p.bail=P.bail; p.dt=dt;
   p.grab.name=P.grab.name; p.grab.reach=P.grab.reach; p.grab.tweak=P.grab.tweak;
   const snap=fresh||!LS.init||st==='bail'; LS.init=true;
-  const stance=R.switchStance?-1:1, eTop=R.switchStance?SWITCH_EDGE:1, e=riding?stance*R.steer/eTop:0;   // the edge as a share of what this stance can build: all a switch rider has looks like all of it
+  // the edge the weight is on (R.heel: riding in line, the one that was built; sliding, the trailing one too), as a share
+  // of what this stance can build: all a switch rider has looks like all of it
+  const eTop=R.switchStance?SWITCH_EDGE:1, e=riding?clamp(R.heel/eTop,-1,1):0;
   const hl=Math.hypot(P.pylon.x,P.pylon.z)||1, phi=Math.atan2(P.pylon.z,FACING*P.pylon.x), lead=clamp(1.6*P.pylon.z/hl,-1,1);
   const tn=R.tension/(RIDER_M*G), rate=LOOSE.react;
   springPrep(dt);
@@ -491,6 +497,12 @@ function looseUpdate(dt,tl,fresh){
     const base=0.34+0.96*R.shape;
     crouchT=R.grab.name?0.55+0.75*R.shape:base+Math.max(0,FLOAT_TUCK-base)*flT; }
   else crouchT=0.6;
+  // The board's own moves. A press (LS.press, eased after R.press: + the end at the frame's +z) puts the weight over
+  // that end, sat a little lower; a slide is ridden sat down into it.
+  const prT=riding&&R.press!==0?Math.sign(R.press)*smoothstep(0,1,Math.abs(R.press)):0;
+  if(snap)LS.press=prT; else if(prT!==0||LS.press!==0){ LS.press=damp(LS.press,prT,18,dt); if(prT===0&&Math.abs(LS.press)<1e-4)LS.press=0; }
+  const pr=p.press=LS.press;
+  if(riding&&(pr!==0||p.back>0))crouchT+=PRESS_SIT*Math.abs(pr)+SLIDE_SIT*p.back;
   crouchT=lerp(lerp(crouchT,0.14,pop),0.3,reach);
   if(snap)p.crouch=clamp(crouchT,0,1.6); else p.crouch=damp(p.crouch,clamp(crouchT,0,1.6),pop>0?16:riding?9:8,dt);
   // knees: each one's give tips the pelvis and shifts the weight over it; together they are the hips' bounce
@@ -500,6 +512,7 @@ function looseUpdate(dt,tl,fresh){
   p.hipZ=PV[1]*lead+(gF-gB)*0.35-FLOAT_BACK*poke+A*0.016*(Math.sin(1.19*t+0.4)+0.5*Math.sin(1.93*t));
   p.hipY=clamp(SPX[S_HIPY],-0.07,0.17)+(gF+gB)*0.3;
   p.kneeF=lerp(-PV[4],PV[3],(lead+1)/2); p.kneeB=lerp(-PV[3],PV[4],(lead+1)/2);
+  if(pr!==0){ p.hipZ+=PRESS_HIPS*pr; p.tilt+=0.025*pr; }   // over the pressed end, the pelvis tipped with the board
   // chest and arms: under load the handle comes in to the hip; when the line goes soft it drifts out and up
   const pullIn=riding?smoothstep(0.7,2.2,tnS):0, soft=1-smoothstep(0.08,0.3,tnS);
   p.pitch=PV[5]+clamp(SPX[S_CP],-0.2,0.6)-0.06*pop+FLOAT_FOLD*fl+A*0.012*Math.sin(1.76*t);
@@ -508,9 +521,13 @@ function looseUpdate(dt,tl,fresh){
   p.aimN=PV[8]*lead+0.08*fl+A*0.012*Math.sin(2.05*t+0.9);
   p.aimU=PV[9]-0.03*pullIn+0.05*soft-0.05*pop+0.03*fl+A*(0.008*Math.sin(1.76*t+0.5)+0.008*Math.sin(2.7*t+1.3));
   p.ext=PV[10]-0.05*soft-0.1*fl; p.armOut=clamp(SPX[S_ARM],-0.03,0.07); p.armUp=clamp(SPX[S_AU],-0.2,0.08);
+  // the handle as the rider has it (R.reach): pulled in, the elbows fold and the bar comes low to the lead hip; let out,
+  // the arms go long and the chest goes a little way after them
+  if(R.reach!==0){ const rin=Math.max(0,R.reach), rout=Math.max(0,-R.reach);
+    p.ext+=ARMS_OUT*rout-ARMS_IN*rin; p.aimF+=0.05*rout-0.1*rin; p.aimN+=0.08*rin*lead; p.aimU+=0.04*rout-0.03*rin; p.pitch+=0.07*rout-0.03*rin; }
   p.idleYaw=A*(0.05*Math.sin(0.83*t+1)+0.03*Math.sin(2.1*t)); p.idlePitch=A*0.025*Math.sin(0.7*t+2.2);
   // the chest turns to the rope as far as the posture opens it; loading winds the shoulders against the line
-  SPT[S_PSI]=clamp(phi,-Math.PI/2,Math.PI/2)*PV[6]*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
+  SPT[S_PSI]=chestTo(phi,P.back)*PV[6]*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
   if(snap)springSnap(S_PSI); else springStep(S_PSI);
   p.psi=SPX[S_PSI];
   // hands: the pass round the back as before, eased. The trailing hand comes off after a heavy landing or one off axis,
@@ -618,9 +635,14 @@ function ropeOverThigh(Jx,p,hip,knee){
 // board (gr -> 1) every addition fades out, so a grab and its tweak are the pose they were.
 function solveLoose(p){
   const Jx=JD, c=crouchOf(p), B=p.axis, gp=p.grab, gr=gp.name?gp.reach:0, k=1-gr, snap=p.snap;
-  // the board is the physics pose's, but for the float's poke: turned about its middle under the body, tail up and out
-  const pk=p.poke*k; Jx.grabPt.copy(J.grabPt);
-  if(pk>1e-4){ boardShow.quaternion.setFromEuler(_be.set(POKE[0]*pk,POKE[1]*pk,POKE[2]*pk,'YXZ')); boardShow.position.set(0,POKE[3]*pk,0);
+  // the board is the physics pose's, but for the float's poke (turned about its middle under the body, tail up and out)
+  // and a press (pitched onto one end, about a point toward that end, so the other lifts clear of the water)
+  const pk=p.poke*k, pr=p.press; Jx.grabPt.copy(J.grabPt);
+  if(pk>1e-4||pr!==0){
+    if(pk>1e-4){ boardShow.quaternion.setFromEuler(_be.set(POKE[0]*pk,POKE[1]*pk,POKE[2]*pk,'YXZ')); boardShow.position.set(0,POKE[3]*pk,0); }
+    else { boardShow.quaternion.identity(); boardShow.position.set(0,0,0); }
+    if(pr!==0){ const th=PRESS_PITCH*pr, zp=pr>0?PRESS_PIVOT:-PRESS_PIVOT;
+      boardShow.quaternion.premultiply(_bq.setFromAxisAngle(RX,th)); boardShow.position.applyQuaternion(_bq); boardShow.position.y+=zp*Math.sin(th); boardShow.position.z+=zp*(1-Math.cos(th)); }
     Jx.boardQ.copy(J.boardQ).multiply(boardShow.quaternion);
     Jx.footF.copy(BIND.F).applyQuaternion(boardShow.quaternion).add(boardShow.position).applyQuaternion(board.quaternion).add(board.position);
     Jx.footB.copy(BIND.B).applyQuaternion(boardShow.quaternion).add(boardShow.position).applyQuaternion(board.quaternion).add(board.position); }
