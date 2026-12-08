@@ -1000,3 +1000,490 @@ export function checkLook() {
   for (const e of errs) bad.push('console error: ' + e);
   return { bad, looks };
 }
+
+// ======================================================================================================================
+// v0.11 body movement (docs/superpowers/specs/2026-12-08-loose-design.md). One block: keep it at the end of the file.
+// ======================================================================================================================
+/* global poseParams, poseD, BOARD_C, LEG, FACING, GRIP_HALF, GRAB_STYLE, fk, toM, LOOSE, JD, UP, stepRider, resetRider, lensClear */
+// the pose that is shown: JD where the game keeps one apart from the physics pose (v0.11 on), the solver's J before that
+const PJ = () => typeof JD !== 'undefined' ? JD : J;
+
+// Moves for the body to be judged on. Each is a list of legs for poseRider:
+//   ['settle', s] ride straight      ['steer', e, s] hold the edge e (-1..1) for s seconds
+//   ['out', dir, m] edge that way until m metres past the crest on that side      ['coast'] until the swing out is spent
+//   ['center'] steer back behind the boat      ['reset'] the R key      ['pause', s] Settings open      ['hitch', n] n frames of 50 ms
+//   ['jump', dir, {mode, trick, grab}] edge in that way with the line loaded and pop off the near wake's lip (mode
+//     'pop', 'hold' or 'relaxed'); trick {axis, charge, after, dir} and grab {name, from, until} as in jump_bench.py
+// Regular stance: steer +1 is the heelside edge. A bail is followed until the boat comes round.
+const poseJump = (out, o = {}, pre = 0.5) => [['settle', pre], ['out', -1, out], ['coast'], ['jump', 1, o], ['settle', 2.4]];
+export const POSE_MOVES = {
+  cruise: [['settle', 6]],
+  edges: [['settle', 1.5], ['steer', 1, 1.1], ['steer', -1, 1.4], ['steer', 1, 1.4], ['settle', 1.5]],
+  cutHeel: [['settle', 0.5], ['out', -1, 5], ['coast'], ['out', 1, 5], ['coast']],
+  cutToe: [['settle', 0.5], ['out', 1, 5], ['coast'], ['out', -1, 5], ['coast']],
+  pop: poseJump(6),
+  popToe: [['settle', 0.5], ['out', 1, 6], ['coast'], ['jump', -1, {}], ['settle', 2.4]],
+  spin360: poseJump(6, { trick: { axis: 'spin', charge: 0.3, after: 'open' } }),
+  backroll: poseJump(6, { trick: { axis: 'flip', charge: 0.3, after: 'tuck' } }, 1),                           // the bench's own run-in: it comes round
+  melon: poseJump(6, { grab: { name: 'Melon', from: 0.15, until: 0.75 } }),
+  indy: poseJump(6, { grab: { name: 'Indy', from: 0.15, until: 0.75 } }),
+  nose: poseJump(6, { grab: { name: 'Nose', from: 0.15, until: 0.75 } }),
+  tail: poseJump(6, { grab: { name: 'Tail', from: 0.15, until: 0.75 } }),
+  heavy: poseJump(6, { mode: 'hold' }),                                                      // the line held through the lip: short, and down hard (about 6.9 m/s)
+  rough: poseJump(6, { trick: { axis: 'spin', charge: 0.22, after: 'open' } }),              // comes down some 30 degrees off axis and rides it out
+  slam: poseJump(3, { trick: { axis: 'flip', charge: 0.3, after: 'relax' } }),               // a short backroll: the ragdoll, then the boat comes round
+  reset: [['settle', 1.2], ['steer', 1, 0.9], ['reset'], ['settle', 1.5]],
+  switch: [['settle', 0.5], ['out', -1, 6], ['coast'], ['jump', 1, { trick: { axis: 'spin', charge: 0.12, after: 'relax' } }], ['center'], ['settle', 1],
+    ['steer', 1, 1.1], ['steer', -1, 1.4], ['settle', 1.2]],
+  pause: [['settle', 1.2], ['steer', 1, 0.5], ['pause', 1], ['steer', 1, 0.4], ['hitch', 4], ['steer', -1, 1], ['settle', 1.5]],
+  hop: [['settle', 0.5], ['out', -1, 2], ['coast'], ['jump', 1, { mode: 'relaxed' }], ['settle', 2]],            // over the wake with the line slack: half a second off the water
+  toeGlide: [['settle', 1], ['steer', -1, 4], ['settle', 2]],                                                    // a long toeside: the trailing hand comes off, and takes hold again
+};
+// One of those, stepped a frame at a time (S.step() until it returns false). Like camRider: it drives the physics and
+// the pose itself and never draws. cam: a camera mode to film it with (the spray and the camera are stepped too).
+// S.ev holds the frame numbers of each takeoff, landing, bail, reset and leg; S.landings what each landing was.
+export function poseRider(move, { fps = 60, cam: cm = null } = {}) {
+  const legs = typeof move === 'string' ? POSE_MOVES[move] : move;
+  for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false;
+  R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+  boatZ = 0; simTime = 0; resetRider(); cam.snap = true; if (cm != null) { cam.mode = cm; lensClear(); }
+  const S = { t: 0, n: 0, leg: 0, kind: legs[0][0], done: false, cut: true, dt: 1 / fps, fdt: 1 / fps, legs, ev: { takeoff: [], land: [], bail: [], reset: [], leg: [0] }, landings: [] };
+  let legT = 0, off = false, took = false;
+  S.step = () => {
+    if (S.done) return false;
+    const L = legs[S.leg], d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d), o = L[2] || {};
+    let steer = 0, flip = 0, next = legT > 14, dt = S.dt, frozen = false; S.cut = false; R.loading = false;
+    for (const k in R.grabHeld) R.grabHeld[k] = false;
+    if (R.state === 'bail') { if (R.bailT > 2.4) { resetRider(); cam.snap = true; S.cut = true; S.ev.reset.push(S.n); next = true; } }
+    else if (L[0] === 'settle') next = legT >= L[1] - 1e-9;
+    else if (L[0] === 'steer') { steer = L[1]; next = legT >= L[2] - 1e-9; }
+    else if (L[0] === 'out') { steer = L[1]; next = L[1] * R.pos.x > xc + L[2]; }
+    else if (L[0] === 'coast') next = R.state === 'riding' && Math.abs(R.vel.x) < 0.5;
+    else if (L[0] === 'center') { steer = Math.max(-1, Math.min(1, -0.5 * R.pos.x - 0.45 * R.vel.x)); next = Math.abs(R.pos.x) < 0.3 && Math.abs(R.vel.x) < 0.5; }
+    else if (L[0] === 'reset') { resetRider(); cam.snap = true; S.cut = true; S.ev.reset.push(S.n); next = true; }
+    else if (L[0] === 'pause') { frozen = true; next = legT >= L[1] - 1e-9; }
+    else if (L[0] === 'hitch') { dt = 0.05; next = legT >= L[1] * 0.05 - 1e-9; }
+    else if (L[0] === 'jump') {
+      const mode = o.mode || 'pop';
+      if (!off) {   // edging in with the line loaded, to pop off the near wake's lip
+        steer = L[1];
+        if (R.state !== 'riding') off = true;
+        else { R.loading = mode !== 'relaxed'; if (R.vySurf > 1.5 && L[1] * R.pos.x < 0) { if (mode === 'pop') { R.popRequest = true; R.loading = false; } off = true; } }
+      } else if (R.state === 'air') {
+        took = true; const tr = o.trick, gb = o.grab;
+        if (tr) { const inp = (R.airT < tr.charge ? 1 : tr.after === 'tuck' ? 1 : tr.after === 'open' ? -1 : 0) * (tr.dir || 1); if (tr.axis === 'spin') steer = inp; else flip = -inp; }
+        if (gb) R.grabHeld[gb.name] = R.airT >= gb.from && (gb.until == null || R.airT < gb.until);
+      } else { R.loading = mode === 'hold' && !took; next = took || legT > 10; }
+    }
+    R.steerIn = steer; R.flipIn = flip; R.rollIn = 0;
+    if (frozen) { updateBoatVisual(dt); updateRiderVisual(0.0001); }   // what tick() does while Settings is open
+    else {
+      const sub = Math.max(1, Math.ceil(dt * 120 - 1e-9)), h = dt / sub;
+      for (let i = 0; i < sub; i++) {
+        boatZ += BOAT_SPEED * h; simTime += h; const was = R.state; stepRider(h);
+        if (was === 'riding' && R.state === 'air') { R._sst = R.switchStance; S.ev.takeoff.push(S.n); }
+        if (was === 'air' && R.state === 'riding') { S.ev.land.push(S.n); S.landings.push({ n: S.n, airT: R.airT, ...(R.lastLanding || {}), switch: R.switchStance }); }
+        if (was !== 'bail' && R.state === 'bail') S.ev.bail.push(S.n);
+      }
+      updateBoatVisual(dt); updateRiderVisual(dt);
+    }
+    if (cm != null) { if (!frozen) updateEffects(dt); updateCamera(dt, false); }
+    S.t += dt; S.n++; S.fdt = frozen ? 0 : dt; legT += dt; S.kind = L[0];
+    if (next) { S.leg++; legT = 0; off = took = false; S.ev.leg.push(S.n); if (S.leg >= legs.length) { S.done = true; R.steerIn = R.flipIn = 0; R.loading = false; for (const k in R.grabHeld) R.grabHeld[k] = false; } }
+    return true;
+  };
+  return S;
+}
+
+// The pose as numbers a coach would use, from the solver's joints (rider frame: board along z, chest toward FACING x).
+//   hipAcross, hipAlong  the hips' offset from the body line (board to centre of mass), toward the heels / the nose, m
+//   hipH                 the hips' height over the ankles, m          kneeF/B, elbowF/B  flexion in degrees (0 straight)
+//   chestTurn            0 square across the board (facing the toes), 90 facing the nose, degrees
+//   torsoPitch/Side      the chest's lean from the body line, forward / toward the front shoulder, degrees
+//   handleAcross/Along/Up  the handle from the hips, toward the heels / the nose / up, m
+//   handleT              the handle from the middle of the shoulders in the chest's own frame: up the spine, out, left, m
+//   shTilt, headTilt     the shoulder line and the head against the horizon, degrees
+//   headYaw, headPitch   where the head faces against the chest: to the left / up, degrees
+const poseAng = (a, b) => Math.acos(Math.max(-1, Math.min(1, a.dot(b) / (Math.sqrt(a.lengthSq() * b.lengthSq()) || 1)))) / DEG;
+const poseAsin = v => Math.asin(Math.max(-1, Math.min(1, v))) / DEG;
+export function poseDesc() {
+  const J = PJ(), V = v => v.clone(), ax = poseParams.axis, d = V(J.hips).sub(BOARD_C), off = V(d).addScaledVector(ax, -d.dot(ax));
+  const Cp = V(J.C).addScaledVector(ax, -J.C.dot(ax)).normalize(), left0 = new THREE.Vector3().crossVectors(ax, Cp).normalize();
+  const flex = (h, k, f) => poseAng(V(k).sub(h), V(f).sub(k)), hv = V(J.handle).sub(J.hips), sv = V(J.handle).sub(J.sh);
+  const shW = V(J.shF).sub(J.shB).normalize().applyQuaternion(rider.quaternion), upW = V(J.headUp).applyQuaternion(rider.quaternion);
+  const lookP = V(J.look).addScaledVector(J.torsoDir, -J.look.dot(J.torsoDir)).normalize(), CT = V(J.C).addScaledVector(J.torsoDir, -J.C.dot(J.torsoDir)).normalize();
+  return { hipAcross: -FACING * off.x, hipAlong: off.z, hipH: d.y, kneeF: flex(J.hipF, J.kneeF, J.footF), kneeB: flex(J.hipB, J.kneeB, J.footB),
+    elbowF: flex(J.shF, J.elF, J.handF), elbowB: flex(J.shB, J.elB, J.handB), chestTurn: Math.atan2(J.C.z, FACING * J.C.x) / DEG,
+    torsoPitch: poseAsin(J.torsoDir.dot(Cp)), torsoSide: poseAsin(J.torsoDir.dot(left0)),
+    handleAcross: -FACING * hv.x, handleAlong: hv.z, handleUp: hv.y, handleT: [sv.dot(J.torsoDir), sv.dot(J.C), sv.dot(J.axis)], holdF: J.holdF, holdB: J.holdB,
+    shTilt: poseAsin(shW.y), headTilt: poseAng(upW, UP), headYaw: Math.sign(lookP.dot(J.axis) || 1) * poseAng(lookP, CT), headPitch: poseAsin(J.look.dot(J.torsoDir)) };
+}
+const POSE_J = ['hips', 'hipF', 'hipB', 'kneeF', 'kneeB', 'footF', 'footB', 'sh', 'shF', 'shB', 'elF', 'elB', 'handF', 'handB', 'head', 'handle'];
+function poseJoints(out, world) { const J = PJ(); for (let i = 0; i < POSE_J.length; i++) { const v = J[POSE_J[i]]; if (world) { const w = rider.localToWorld(v.clone()); out[i * 3] = w.x; out[i * 3 + 1] = w.y; out[i * 3 + 2] = w.z; } else { out[i * 3] = v.x; out[i * 3 + 1] = v.y; out[i * 3 + 2] = v.z; } } return out; }
+
+// What a body has to keep to, whatever it is doing. Lengths in metres, angles in degrees, speeds per second.
+export const POSE_SPEC = {
+  limb: 0.012,          // thigh, shin, upper arm and forearm keep their length to this (the model's own bones when it is loaded)
+  foot: 0.02,           // the model's ankle from its place in the binding
+  hand: 0.025,          // a holding hand from its place on the handle
+  knee: [2, 165], elbow: [0, 160],   // flexion (the grabs as they stood in v0.10 tuck a knee to 160 and fold an elbow to 154)
+  kneeBack: -0.02,      // a knee's offset toward the toes from the hip-ankle line: never behind it
+  kneesApart: 0.1,
+  neck: 62, neckYaw: 86,   // the head against the chest: nodding or thrown back, and turned
+  waist: 100,           // the chest against the pelvis
+  handBody: 0.1, handleBody: 0.1,    // a hand and the handle from the spine's line (they would be inside the body)
+  ropeSpine: 0.12, ropeHead: 0.13, ropeThigh: 0.06,   // the first metre of rope from the middle of the spine, the head and a thigh
+  jointSpeed: 9, handSpeed: 15, jointSpeedWorld: 16, headTurn: 1500,   // hips, knees, shoulders and head in the rider's frame; elbows, hands and handle; any joint in the world against the rider's own speed; the head in the world
+  // style
+  edge: { hipAcross: 0.08, chestTurn: 20, handleAlong: 0.12 },   // heelside against toeside, the least they differ by
+  mirror: { hipAcross: 0.025, chestTurn: 8, handleAlong: 0.04, knee: 8 },   // switch against regular, the most they differ by once mirrored
+  land: { settle: [0.3, 1.0], rebound: 0.012, armDip: 0.04, chest: 8, heavyDrop: 0.05, wobble: 5 },
+  handOff: 0.8,         // a hand the rider takes off the handle on the water (not the pass round the back) stays off this long at least, s: no flicks
+  idle: [0.003, 0.04],
+  // a straight air with no grab: the knees' mean flexion at the top (tuck), what that is over their least through the pop
+  // (draw) and over the last frame before the water (reach); how much more the back knee is folded than the front (poke);
+  // the chest's fold forward at the top (fold); and how much less a hop tucks than a jump (hop)
+  float: { tuck: 106, draw: 50, reach: 25, poke: 8, fold: 17, hop: 15 },
+  helmet: { aspect: 16 / 9, len: 0.01, frames: 3, max: 0.06 },   // the picture's shape it is judged at; a frame counts as cut past `len` m of cut edge; the most frames a move may have, and the most in any one
+};
+// One move watched frame by frame: the worst of each thing POSE_SPEC holds a body to, and where it happened.
+function poseWatch(move, fps = 60) {
+  const J = PJ(), S = poseRider(move, { fps }), T = { frames: 0 }, N = POSE_J.length * 3, P0 = new Float64Array(N), P1 = new Float64Array(N), W0 = new Float64Array(N), W1 = new Float64Array(N);
+  const look0 = new THREE.Vector3(), look1 = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), qi = new THREE.Quaternion();
+  const rd = new THREE.Vector3(), rp = new THREE.Vector3(), w0 = new THREE.Vector3(), HANDS = new Set(['elF', 'elB', 'handF', 'handB', 'handle']);
+  const worst = (k, v, hi = true) => { if (!Number.isFinite(v)) { T.nonFinite = (T.nonFinite || 0) + 1; return false; } const w = T[k]; if (!w || (hi ? v > w.v : v < w.v)) { T[k] = { v: +v.toFixed(4), t: +S.t.toFixed(2), state: R.state, leg: S.kind }; return true; } return false; };
+  let prev = false, wasBail = false; const offAt = [-1, -1], meant = typeof poseD !== 'undefined' && 'off' in poseD;
+  while (S.step()) {
+    T.frames++;
+    if (R.state === 'bail') { prev = false; wasBail = true; offAt[0] = offAt[1] = -1; continue; }   // the ragdoll's: its own rules
+    // a hand let go on purpose on the water (a landing's balance arm, the trailing hand on a toeside): how long it is off
+    if (meant) for (let i = 0; i < 2; i++) { const hold = i ? J.holdB : J.holdF;
+      if (S.cut || R.state !== 'riding') offAt[i] = -1;
+      else if (hold < 0.5) { if (offAt[i] < 0 && poseD.off > 0.5) offAt[i] = S.t; }
+      else { if (offAt[i] >= 0) worst('handOff', S.t - offAt[i], false); offAt[i] = -1; } }
+    const gp = poseParams.grab, gr = gp.name ? gp.reach : 0, gFront = gr > 0 && GRAB_STYLE[gp.name].front;
+    poseJoints(P1, false); poseJoints(W1, true);
+    for (let i = 0; i < N; i++) if (!Number.isFinite(P1[i])) { T.nonFinite = (T.nonFinite || 0) + 1; break; }
+    // lengths: the solver's own limbs
+    if (RIG.ready) for (const s of ['l', 'r']) { fk('lowerarm_' + s); fk('hand_' + s);   // the model's bones, as posed
+      worst('limb', Math.max(Math.abs(RIG.wp['thigh_' + s].distanceTo(RIG.wp['calf_' + s]) - RIG.leg1), Math.abs(RIG.wp['calf_' + s].distanceTo(RIG.wp['foot_' + s]) - RIG.leg2),
+        Math.abs(RIG.wp['upperarm_' + s].distanceTo(RIG.wp['lowerarm_' + s]) - RIG.arm1), Math.abs(RIG.wp['lowerarm_' + s].distanceTo(RIG.wp['hand_' + s]) - RIG.arm2))); }
+    else for (const [h, k, f, l1, l2] of [['hipF', 'kneeF', 'footF', LEG, LEG], ['hipB', 'kneeB', 'footB', LEG, LEG], ['shF', 'elF', 'handF', 0.29, 0.28], ['shB', 'elB', 'handB', 0.29, 0.28]])
+      worst('limb', Math.max(Math.abs(J[h].distanceTo(J[k]) - l1), Math.abs(J[k].distanceTo(J[f]) - l2)));
+    // hands on the handle, unless one is let go on purpose or on the board
+    for (const [hand, hold, sgn, grabbing] of [['handF', J.holdF, 1, gFront], ['handB', J.holdB, -1, gr > 0 && !gFront]]) {
+      if (hold < 0.98 || (grabbing && gr > 0.02)) continue;
+      // on the bar: its own end of it, or with one hand alone anywhere along it
+      const along = Math.max(0, Math.min(GRIP_HALF, sgn * a.subVectors(J[hand], J.handle).dot(J.handleAxis)));
+      worst('hand', J[hand].distanceTo(a.copy(J.handle).addScaledVector(J.handleAxis, sgn * (Math.min(J.holdF, J.holdB) > 0.5 ? GRIP_HALF : along))));
+    }
+    // the model's own legs and arms: ankles in the bindings, wrists a palm short of the grip, knees and elbows in range
+    const knee = [], elbow = [];
+    if (RIG.ready) for (const [s, foot, hand] of [['l', J.footF, J.handF], ['r', J.footB, J.handB]]) {
+      worst('foot', RIG.wp['foot_' + s].distanceTo(toM(foot, a)));
+      knee.push(poseAng(b.subVectors(RIG.wp['calf_' + s], RIG.wp['thigh_' + s]), c.subVectors(RIG.wp['foot_' + s], RIG.wp['calf_' + s])));
+      fk('lowerarm_' + s); fk('hand_' + s);
+      elbow.push(poseAng(b.subVectors(RIG.wp['lowerarm_' + s], RIG.wp['upperarm_' + s]), c.subVectors(RIG.wp['hand_' + s], RIG.wp['lowerarm_' + s])));
+      const hold = s === 'l' ? J.holdF : J.holdB, grabbing = gr > 0.02 && gFront === (s === 'l');
+      if (hold >= 0.98 && !grabbing) worst('wrist', Math.abs(RIG.wp['hand_' + s].distanceTo(toM(hand, a)) - 0.075));
+    }
+    else for (const [h, k, f, sh, el, hd] of [['hipF', 'kneeF', 'footF', 'shF', 'elF', 'handF'], ['hipB', 'kneeB', 'footB', 'shB', 'elB', 'handB']]) {
+      knee.push(poseAng(b.subVectors(J[k], J[h]), c.subVectors(J[f], J[k]))); elbow.push(poseAng(b.subVectors(J[el], J[sh]), c.subVectors(J[hd], J[el]))); }
+    for (const v of knee) { worst('kneeMax', v); worst('kneeMin', v, false); } for (const v of elbow) worst('elbowMax', v);
+    // knees: toward the toes of the board as it is turned, and not through each other
+    const W = RIG.ready ? RIG.wp : null, toes = a.set(FACING, 0, 0).applyQuaternion(J.boardQ); if (W) toM(toes, toes);
+    for (const [h, k, f] of W ? [[W.thigh_l, W.calf_l, W.foot_l], [W.thigh_r, W.calf_r, W.foot_r]] : [[J.hipF, J.kneeF, J.footF], [J.hipB, J.kneeB, J.footB]]) { b.addVectors(h, f).multiplyScalar(0.5); worst('kneeBack', c.subVectors(k, b).dot(toes), false); }
+    worst('kneesApart', W ? W.calf_l.distanceTo(W.calf_r) : J.kneeF.distanceTo(J.kneeB), false);
+    // head and chest
+    worst('neck', poseAng(J.headUp, J.torsoDir));
+    b.copy(J.look).addScaledVector(J.torsoDir, -J.look.dot(J.torsoDir)); c.copy(J.C).addScaledVector(J.torsoDir, -J.C.dot(J.torsoDir)); worst('neckYaw', poseAng(b, c));
+    worst('waist', poseAng(poseParams.axis, J.torsoDir));
+    // hands and handle clear of the body: their distance from the line of the spine, hips to shoulders
+    const spine = pt => { b.subVectors(J.sh, J.hips); const t = Math.max(0, Math.min(1, c.subVectors(pt, J.hips).dot(b) / b.lengthSq())); return c.copy(J.hips).addScaledVector(b, t).distanceTo(pt); };
+    worst('handBody', Math.min(spine(J.handF), spine(J.handB)), false); if (!poseParams.handleFree) worst('handleBody', spine(J.handle), false);
+    // the rope's first metre clear of the body: the spine from the waist up, the head, the thighs
+    if (!poseParams.handleFree) {
+      const seg = (pt, p0, p1) => { b.subVectors(p1, p0); const t = Math.max(0, Math.min(1, c.subVectors(pt, p0).dot(b) / b.lengthSq())); return c.copy(p0).addScaledVector(b, t).distanceTo(pt); };
+      rd.subVectors(poseParams.pylon, J.handle).normalize(); w0.copy(J.hips).lerp(J.sh, 0.3);
+      let ds = 9, dh = 9, dth = 9;
+      for (let i = 1; i <= 12; i++) { rp.copy(J.handle).addScaledVector(rd, 0.04 + i * 0.08);
+        ds = Math.min(ds, seg(rp, w0, J.sh)); dh = Math.min(dh, rp.distanceTo(J.head)); dth = Math.min(dth, seg(rp, J.hipF, J.kneeF), seg(rp, J.hipB, J.kneeB)); }
+      worst('ropeSpine', ds, false); worst('ropeHead', dh, false); if (gr < 0.02) worst('ropeThigh', dth, false);   // a grab tucks a knee up past the handle, as it always has
+    }
+    // a hand inside the board (a grabbing hand closes on its rail, so not that one)
+    qi.copy(board.quaternion).invert();
+    for (const [hand, grabbing] of [[J.handF, gFront], [J.handB, gr > 0 && !gFront]]) { if (grabbing) continue;
+      a.copy(hand).sub(board.position).applyQuaternion(qi);
+      if (Math.abs(a.x) < BOARD.halfW - 0.02 && Math.abs(a.z) < BOARD.halfL - 0.02 && a.y < 0.03) T.handInBoard = (T.handInBoard || 0) + 1; }
+    // nothing jumps: joints in the rider's frame, and in the world against the rider's own travel; the head's turn
+    if (prev && !S.cut && S.fdt > 0) {
+      let m = 0, mh = 0, mw = 0, mi = 0, hi = 0;
+      for (let i = 0; i < POSE_J.length; i++) {
+        const dd = Math.hypot(P1[i * 3] - P0[i * 3], P1[i * 3 + 1] - P0[i * 3 + 1], P1[i * 3 + 2] - P0[i * 3 + 2]);
+        if (HANDS.has(POSE_J[i])) { if (dd > mh) { mh = dd; hi = i; } } else if (dd > m) { m = dd; mi = i; }
+        mw = Math.max(mw, Math.hypot(W1[i * 3] - W0[i * 3] - R.vel.x * S.fdt, W1[i * 3 + 1] - W0[i * 3 + 1] - R.vel.y * S.fdt, W1[i * 3 + 2] - W0[i * 3 + 2] - R.vel.z * S.fdt));
+      }
+      if (worst('jointSpeed', m / S.fdt)) T.jointSpeed.joint = POSE_J[mi];
+      if (worst('handSpeed', mh / S.fdt)) T.handSpeed.joint = POSE_J[hi];
+      if (!wasBail) worst('jointSpeedWorld', mw / S.fdt);
+      worst('headTurn', poseAng(look1.copy(J.look).applyQuaternion(rider.quaternion), look0) / S.fdt);
+    }
+    P0.set(P1); W0.set(W1); look0.copy(J.look).applyQuaternion(rider.quaternion); prev = !S.cut; wasBail = false;
+  }
+  T.landings = S.landings; T.ev = S.ev;
+  return T;
+}
+// How a landing reads in the body. The landing is ridden twice, once with the body's reaction to it and once without
+// (LOOSE.react), and the two are compared frame for frame from touchdown to 2.2 s after: what differs is the
+// follow-through, apart from whatever the water and the lean do to the pose after any landing. dip: how far the hips
+// drop; rebound: how far they then come back up past where they would have been; chest: how far the chest comes
+// forward; armDip: how far the handle drops in the chest's own frame; wobble: the chest's side-to-side swing; handOff:
+// the least either hand holds, and how low and how far out that hand gets; settle: when the two are within a whisker of
+// each other for good. A build with no reaction to switch has no follow-through: every one of these reads zero, and
+// abs holds what its pose does from touchdown on its own (the hips' drop below where they end up, and when it settles).
+function poseLandingRows(move, react) {
+  const J = PJ(), has = typeof LOOSE !== 'undefined' && 'react' in LOOSE, was = has ? LOOSE.react : 1, rows = []; let t0 = -1, S;
+  if (has) LOOSE.react = react;
+  try {
+    S = poseRider(move);
+    while (S.step()) {
+      if (t0 < 0 && S.landings.length && S.landings[S.landings.length - 1].airT > 0.5) t0 = S.t - S.dt;
+      if (R.state === 'bail') break;
+      if (t0 < 0 || R.state !== 'riding') continue;
+      if (S.t - t0 > 2.2) break;
+      const d = poseDesc(), free = J.holdF < J.holdB ? J.handF : J.handB, sh = J.holdF < J.holdB ? J.shF : J.shB;
+      rows.push({ t: S.t - t0, hipH: d.hipH, pitch: d.torsoPitch, side: d.torsoSide, arm: d.handleT[0], hold: Math.min(d.holdF, d.holdB), handY: free.y - J.hips.y, handOut: free.distanceTo(sh), headTilt: d.headTilt });
+    }
+  } finally { if (has) LOOSE.react = was; }
+  return { rows, L: S.landings.find(l => l.airT > 0.5) || null, result: R.state, has };
+}
+function poseLanding(move) {
+  const on = poseLandingRows(move, 1), L = on.L, f3 = v => +v.toFixed(3);
+  if (!L || on.rows.length < 100) return { landed: false, result: on.result, landing: L };
+  const off = on.has ? poseLandingRows(move, 0) : on, n = Math.min(on.rows.length, off.rows.length);
+  const D = []; for (let i = 0; i < n; i++) { const a = on.rows[i], b = off.rows[i]; D.push({ t: a.t, hipH: a.hipH - b.hipH, pitch: a.pitch - b.pitch, side: a.side - b.side, arm: a.arm - b.arm, hold: a.hold, handY: a.handY, handOut: a.handOut }); }
+  const first = D.filter(r => r.t < 1.2), lowest = first.reduce((m, r) => r.hipH < m.hipH ? r : m), after = first.filter(r => r.t > lowest.t);
+  let settle = 0; for (const r of D) if (Math.abs(r.hipH) > 0.01 || Math.abs(r.pitch) > 1.5 || Math.abs(r.arm) > 0.01 || Math.abs(r.side) > 1.5 || r.hold < 0.98) settle = r.t;
+  const offR = D.reduce((m, r) => r.hold < m.hold ? r : m);
+  // on its own: the shown pose from touchdown against where it ends up
+  const med = k => { const a = on.rows.filter(r => r.t > 1.5).map(r => r[k]).sort((x, y) => x - y); return a[a.length >> 1]; }, end = { hipH: med('hipH'), pitch: med('pitch'), side: med('side'), arm: med('arm') };
+  const low = on.rows.filter(r => r.t < 1.2).reduce((m, r) => r.hipH < m.hipH ? r : m); let absSettle = 0;
+  for (const r of on.rows) if (Math.abs(r.hipH - end.hipH) > 0.02 || Math.abs(r.pitch - end.pitch) > 2.5 || Math.abs(r.arm - end.arm) > 0.02 || Math.abs(r.side - end.side) > 2.5) absSettle = r.t;
+  return { landed: true, reaction: on.has, vn: f3(L.vn), err: f3(Math.max(L.spinErr, L.flipErr, L.rollErr)), dip: f3(Math.max(0, -lowest.hipH)), dipAt: f3(lowest.t),
+    rebound: f3(Math.max(0, ...after.map(r => r.hipH))), chest: f3(Math.max(...first.map(r => r.pitch))), armDip: f3(Math.max(...first.map(r => -r.arm))),
+    wobble: f3(Math.max(...first.map(r => r.side)) - Math.min(...first.map(r => r.side))), handOff: { hold: f3(offR.hold), y: f3(Math.min(...first.map(r => r.hold < 0.5 ? r.handY : 9))), out: f3(Math.max(...first.map(r => r.hold < 0.5 ? r.handOut : 0))) },
+    headTilt: f3(Math.max(...on.rows.filter(r => r.t < 1.2).map(r => r.headTilt))), settle: f3(settle),
+    abs: { dip: f3(end.hipH - low.hipH), dipAt: f3(low.t), settle: f3(absSettle) } };
+}
+// The float: the first air of a move, frame by frame. knees is the two knees' mean flexion: pop, the least of it in the
+// first 0.3 s off the water; top, at the top of the jump (with poke: the back knee's flexion over the front's; fold: the
+// chest's lean forward; handle: the handle's distance from the lead hip); land, on the last frame before the water.
+function poseFloat(move) {
+  const S = poseRider(move), J = PJ(), f2 = v => +v.toFixed(2); let pop = 999, top = null, land = 0, vyTop = 99, T = 0;
+  while (S.step()) {
+    if (R.state !== 'air') { if (top) break; continue; }
+    const d = poseDesc(), knees = (d.kneeF + d.kneeB) / 2; T = R.airT; land = knees;
+    if (R.airT < 0.3) pop = Math.min(pop, knees);
+    if (Math.abs(R.vel.y) < vyTop) { vyTop = Math.abs(R.vel.y); top = { knees: f2(knees), poke: f2(d.kneeB - d.kneeF), fold: f2(d.torsoPitch), hipH: +d.hipH.toFixed(3), handle: +J.handle.distanceTo(J.hipF).toFixed(3), headPitch: f2(d.headPitch) }; }
+  }
+  return top ? { airT: +T.toFixed(3), pop: f2(pop), top, land: f2(land), result: R.state } : null;
+}
+// The spring channels over a move, a row a frame: [t, state, ...values] with the names in .names, and what each was
+// heading for in .targets (null on a build without the spring layer). For printing or plotting how they settle at a
+// given frame rate.
+export function poseTrace(move, fps = 60, every = 1) {
+  if (typeof LOOSE === 'undefined' || !LOOSE.names) return null;
+  const S = poseRider(move, { fps }), rows = [], targets = [];
+  while (S.step()) if (S.n % every === 0) { rows.push([+S.t.toFixed(3), R.state[0], ...Array.from(LOOSE.x, v => +v.toFixed(4))]); if (LOOSE.tg) targets.push([+S.t.toFixed(3), R.state[0], ...Array.from(LOOSE.tg, v => +v.toFixed(4))]); }
+  return { names: LOOSE.names, rows, targets, ev: S.ev };
+}
+// From the helmet (js/13-camera.js) the lens rides just ahead of the eyes, and whatever of the body crosses its near
+// plane inside the picture is cut open: the inside of a shoulder or of the vest fills a corner of the screen. One move
+// filmed from the helmet, every third frame: the rider's skinned meshes as posed (the head shrunk away, as that camera's
+// picture has it) are taken into the camera's frame, every triangle that straddles the near plane is cut by it, and
+// what of each cut falls inside the picture's window on that plane (at POSE_SPEC.helmet.aspect) is added up, in metres.
+// Returns { frames, cut, max, at }: frames looked at, those with more than POSE_SPEC.helmet.len of cut edge, the most in
+// one frame and where; null without a skinned rider or a helmet camera.
+function poseHelmetCut(move) {
+  const hm = CAMS.findIndex(c => c.id === 'helmet'), hb = RIG.ready && RIG.bones.head; if (hm < 0 || !hb) return null;
+  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.geometry.index) meshes.push(o); });
+  const bufs = meshes.map(m => new Float32Array(m.geometry.attributes.position.count * 3)), v = new THREE.Vector3(), inv = new THREE.Matrix4(), SPH = POSE_SPEC.helmet, keep = hb.scale.x;
+  const fx = lens.fx; lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand, which checkLens plays on from
+  let frames = 0, cut = 0, max = 0, at = null;
+  try {
+    const S = poseRider(move, { cam: hm });
+    while (S.step()) {
+      if (S.n % 3 || R.state === 'bail') continue;   // (in a bail the camera lets go of the head)
+      hb.scale.setScalar(1e-4); rider.updateMatrixWorld(true); camera.updateMatrixWorld(); inv.copy(camera.matrixWorld).invert();
+      const near = camera.near, hh = near * Math.tan(camera.fov * DEG / 2), hw = hh * SPH.aspect; let len = 0;
+      meshes.forEach((m, k) => {
+        const P = bufs[k], n = P.length / 3, ix = m.geometry.index.array;
+        for (let i = 0; i < n; i++) { m.getVertexPosition(i, v); v.applyMatrix4(m.matrixWorld).applyMatrix4(inv); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = -v.z - near; }
+        for (let t = 0; t < ix.length; t += 3) {
+          const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3, da = P[a + 2], db = P[b + 2], dc = P[c + 2];
+          if ((da > 0) === (db > 0) && (db > 0) === (dc > 0)) continue;
+          // the two points where its edges cross the plane, and the piece of the line between them inside the window
+          let x0 = 0, y0 = 0, x1 = 0, y1 = 0, got = 0;
+          for (let e = 0; e < 3; e++) { const p = e === 0 ? a : e === 1 ? b : c, q = e === 0 ? b : e === 1 ? c : a, dp = P[p + 2], dq = P[q + 2]; if ((dp > 0) === (dq > 0)) continue;
+            const s = dp / (dp - dq), x = P[p] + (P[q] - P[p]) * s, y = P[p + 1] + (P[q + 1] - P[p + 1]) * s; if (got++) { x1 = x; y1 = y; } else { x0 = x; y0 = y; } }
+          if (got < 2) continue;
+          const dx = x1 - x0, dy = y1 - y0; let t0 = 0, t1 = 1, ok = true;
+          for (let e = 0; e < 4 && ok; e++) { const pp = e === 0 ? -dx : e === 1 ? dx : e === 2 ? -dy : dy, qq = e === 0 ? x0 + hw : e === 1 ? hw - x0 : e === 2 ? y0 + hh : hh - y0;
+            if (pp === 0) { if (qq < 0) ok = false; } else { const r = qq / pp; if (pp < 0) { if (r > t1) ok = false; else if (r > t0) t0 = r; } else if (r < t0) ok = false; else if (r < t1) t1 = r; } }
+          if (ok && t1 > t0) len += Math.hypot(dx, dy) * (t1 - t0);
+        }
+      });
+      hb.scale.setScalar(keep); rider.updateMatrixWorld(true);
+      frames++; if (len > SPH.len) cut++; if (len > max) { max = len; at = { v: +len.toFixed(3), t: +S.t.toFixed(2), state: R.state, leg: S.kind }; }
+    }
+  } finally { hb.scale.setScalar(keep); lens.fx = fx; }
+  return { frames, cut, max: +max.toFixed(3), at };
+}
+// The body, checked (the spec's goal 7). Integrity, over every move in POSE_MOVES at 60 frames a second and a few at
+// 20 and 30, a pause and a hitch included: limbs keep their length, the model's ankles stay in the bindings and its
+// hands on the handle (unless one is let go or on the board), knees and elbows stay in human ranges and the knees ahead
+// of the shins, the head stays on the neck, hands and handle stay out of the body and the board, and nothing jumps from
+// one frame to the next. Style: heelside and toeside differ by a margin and switch mirrors regular; a landing has a
+// follow-through that settles, deeper when it is heavy and wobbling when it is off axis; a hand taken off the handle
+// stays off a while (no flicks); a straight air draws the knees
+// up to the top of the jump, back knee more than front, with the chest folded over the board, and lets them out for
+// the water, where a hop hardly tucks (poseFloat); and the idle motion is there,
+// small, and follows prefers-reduced-motion. And filmed from the helmet, the lens does not cut the body open
+// (poseHelmetCut). Returns { bad, notes, ... }: what's wrong, and the numbers.
+const POSE_IDLE0 = typeof LOOSE !== 'undefined' ? LOOSE.idle : undefined;
+export function checkPose() {
+  if (typeof poseParams === 'undefined' || typeof J === 'undefined' || typeof updateRiderVisual !== 'function') return ['the pose is missing (poseParams, J, updateRiderVisual)'];
+  const bad = [], notes = [], SP = POSE_SPEC, f2 = v => (+v).toFixed(2), f3 = v => (+v).toFixed(3), at = w => w ? ` (${w.leg}, ${w.state}, ${w.t} s)` : '';
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className };
+  const res = { integrity: {} };
+  try {
+    // integrity
+    const runs = [...Object.keys(POSE_MOVES).map(m => [m, 60]), ['edges', 20], ['pop', 20], ['spin360', 20], ['rough', 20], ['pause', 20], ['melon', 30]];
+    for (const [m, fps] of runs) {
+      const T = poseWatch(m, fps), id = fps === 60 ? m : `${m}@${fps}`, w = (k, test, say) => { const v = T[k]; if (v && test(v.v)) bad.push(`${id}: ${say(v.v)}${at(v)}`); };
+      res.integrity[id] = Object.fromEntries(Object.entries(T).filter(([k]) => k !== 'ev' && k !== 'landings').map(([k, v]) => [k, v && typeof v === 'object' ? v.v : v]));
+      if (T.nonFinite) bad.push(`${id}: ${T.nonFinite} frame(s) with a joint that is not a finite number`);
+      w('limb', v => v > SP.limb, v => `a limb is ${f3(v)} m off its length`);
+      w('hand', v => v > SP.hand, v => `a holding hand is ${f3(v)} m off the handle`);
+      w('wrist', v => v > SP.hand, v => `the model's holding hand is ${f3(v)} m off its grip`);
+      w('foot', v => v > SP.foot, v => `the model's ankle is ${f3(v)} m out of its binding`);
+      w('kneeMax', v => v > SP.knee[1], v => `a knee is folded ${f2(v)} degrees`); w('kneeMin', v => v < SP.knee[0], v => `a knee is locked straight (${f2(v)} degrees)`);
+      w('elbowMax', v => v > SP.elbow[1], v => `an elbow is folded ${f2(v)} degrees`);
+      w('kneeBack', v => v < SP.kneeBack, v => `a knee is ${f3(-v)} m behind its shin's line (bent backward)`);
+      w('kneesApart', v => v < SP.kneesApart, v => `the knees are ${f3(v)} m apart`);
+      w('neck', v => v > SP.neck, v => `the head is tipped ${f2(v)} degrees against the chest`);
+      w('neckYaw', v => v > SP.neckYaw, v => `the head is turned ${f2(v)} degrees from the chest`);
+      w('waist', v => v > SP.waist, v => `the waist is folded ${f2(v)} degrees`);
+      w('handBody', v => v < SP.handBody, v => `a hand is ${f3(v)} m from the spine's line (inside the body)`);
+      w('handleBody', v => v < SP.handleBody, v => `the handle is ${f3(v)} m from the spine's line (inside the body)`);
+      w('ropeSpine', v => v < SP.ropeSpine, v => `the rope passes ${f3(v)} m from the spine (through the chest)`);
+      w('ropeHead', v => v < SP.ropeHead, v => `the rope passes ${f3(v)} m from the middle of the head`);
+      w('ropeThigh', v => v < SP.ropeThigh, v => `the rope passes ${f3(v)} m from a thigh's line (through the leg)`);
+      if (T.handInBoard) bad.push(`${id}: a hand is inside the board in ${T.handInBoard} frame(s)`);
+      w('jointSpeed', v => v > SP.jointSpeed, v => `the ${T.jointSpeed.joint || 'body'} moves at ${f2(v)} m/s in the rider's frame (a jump)`);
+      w('handSpeed', v => v > SP.handSpeed, v => `the ${T.handSpeed.joint || 'hand'} moves at ${f2(v)} m/s in the rider's frame (a jump)`);
+      w('jointSpeedWorld', v => v > SP.jointSpeedWorld, v => `a joint moves at ${f2(v)} m/s against the rider's travel (a jump)`);
+      w('headTurn', v => v > SP.headTurn, v => `the head turns at ${Math.round(v)} degrees a second in the world (a snap)`);
+      w('handOff', v => v < SP.handOff, v => `a hand comes off the handle for only ${f2(v)} s (a flick)`);
+      if ((m === 'heavy' || m === 'rough' || m === 'pop') && fps === 60 && !(T.landings.some(l => l.airT > 0.5) && !T.ev.bail.length)) bad.push(`${id}: the scripted jump did not ride away (the script, not the body)`);
+    }
+    // heelside against toeside, from the same place behind the boat; and switch against regular, mirrored
+    const edge = (s, pre = [['settle', 2]]) => { const S = poseRider([...pre, ['steer', s, 1.2]]); while (S.step()); return poseDesc(); };
+    const heel = edge(1), toe = edge(-1), knees = d => (d.kneeF + d.kneeB) / 2, E = SP.edge;
+    res.edges = { heel, toe, differ: { hipAcross: +f3(heel.hipAcross - toe.hipAcross), chestTurn: +f2(heel.chestTurn - toe.chestTurn), handleAlong: +f3(heel.handleAlong - toe.handleAlong),
+      knees: +f2(knees(heel) - knees(toe)), torsoPitch: +f2(heel.torsoPitch - toe.torsoPitch), backHand: +f2(heel.holdB - toe.holdB) } };
+    const D = res.edges.differ;
+    if (!(D.hipAcross >= E.hipAcross)) bad.push(`heelside against toeside: the hips sit ${f3(D.hipAcross)} m further over the heels, want ${E.hipAcross} at least`);
+    if (!(D.chestTurn >= E.chestTurn)) bad.push(`heelside against toeside: the chest is ${f2(D.chestTurn)} degrees more open to the boat, want ${E.chestTurn} at least`);
+    if (!(D.handleAlong >= E.handleAlong)) bad.push(`heelside against toeside: the handle sits ${f3(D.handleAlong)} m nearer the lead hip, want ${E.handleAlong} at least`);
+    const sw = [['settle', 0.5], ['out', -1, 6], ['coast'], ['jump', 1, { trick: { axis: 'spin', charge: 0.12, after: 'relax' } }], ['center'], ['settle', 1]],
+      rg = [['settle', 0.5], ['out', -1, 6], ['coast'], ['jump', 1, {}], ['center'], ['settle', 1]];
+    const rH = edge(1, rg), rT = edge(-1, rg), sH = edge(-1, sw), wasSwitch = R.switchStance, sT = edge(1, sw), M = SP.mirror;   // switch: the heels are the other way
+    res.switch = { rode: wasSwitch, heel: sH, toe: sT, regularHeel: rH, regularToe: rT };
+    if (!wasSwitch) bad.push('switch: the scripted 180 did not land switch (the script, not the body)');
+    else for (const [what, p, q] of [['heelside', rH, sH], ['toeside', rT, sT]]) {
+      const miss = [];
+      if (Math.abs(p.hipAcross - q.hipAcross) > M.hipAcross) miss.push(`hips across ${f3(p.hipAcross)} / ${f3(q.hipAcross)} m`);
+      if (Math.abs(p.chestTurn + q.chestTurn) > M.chestTurn) miss.push(`chest turn ${f2(p.chestTurn)} / ${f2(q.chestTurn)} degrees`);
+      if (Math.abs(p.handleAlong + q.handleAlong) > M.handleAlong) miss.push(`handle along ${f3(p.handleAlong)} / ${f3(q.handleAlong)} m`);
+      if (Math.abs(p.kneeF - q.kneeB) > M.knee || Math.abs(p.kneeB - q.kneeF) > M.knee) miss.push(`knees ${f2(p.kneeF)}, ${f2(p.kneeB)} / ${f2(q.kneeF)}, ${f2(q.kneeB)} degrees`);
+      if (miss.length) bad.push(`switch ${what} is not regular ${what} mirrored: ${miss.join('; ')} (regular / switch)`);
+    }
+    // landings: a clean one, a heavy one, one well off axis
+    const LD = SP.land, clean = poseLanding('pop'), heavy = poseLanding('heavy'), rough = poseLanding('rough');
+    res.landings = { clean, heavy, rough };
+    for (const [k, l] of Object.entries(res.landings)) if (!l.landed) bad.push(`${k} landing: the scripted jump did not ride away (${l.result})`);
+    if (clean.landed && !clean.reaction) bad.push(`landings: the body has no reaction to a landing to switch (LOOSE.react), so no follow-through to measure: on its own the pose drops ${f3(clean.abs.dip)} m at touchdown and is still moving ${f2(clean.abs.settle)} s later`);
+    if (clean.landed) {
+      if (!(clean.rebound >= LD.rebound)) bad.push(`clean landing: the hips come back up ${f3(clean.rebound)} m past where they would be without it, want ${LD.rebound} at least (no follow-through)`);
+      if (!(clean.armDip >= LD.armDip)) bad.push(`clean landing: the arms dip ${f3(clean.armDip)} m, want ${LD.armDip} at least`);
+      if (!(clean.chest >= LD.chest)) bad.push(`clean landing: the chest comes forward ${f2(clean.chest)} degrees, want ${LD.chest} at least`);
+      if (!(clean.settle >= LD.settle[0] && clean.settle <= LD.settle[1])) bad.push(`clean landing: settles in ${f2(clean.settle)} s, want ${LD.settle[0]} to ${LD.settle[1]}`);
+    }
+    if (heavy.landed && clean.landed) {
+      if (!(heavy.vn > 5)) notes.push(`the heavy landing came down at ${f2(heavy.vn)} m/s, under the 5 the game calls heavy`);
+      if (!(heavy.dip >= clean.dip + LD.heavyDrop)) bad.push(`heavy landing: the hips drop ${f3(heavy.dip)} m against ${f3(clean.dip)} m for a clean one, want ${LD.heavyDrop} more`);
+      if (!(heavy.handOff.hold < 0.5 && heavy.handOff.y < 0.15 && heavy.handOff.out > 0.4)) bad.push(`heavy landing: no arm goes out low, toward the water (least hold ${f2(heavy.handOff.hold)}, that hand ${heavy.handOff.y > 8 ? 'never off' : f2(heavy.handOff.y) + ' m above the hips, ' + f2(heavy.handOff.out) + ' m from its shoulder'})`);
+      if (!(heavy.settle <= 1.3)) bad.push(`heavy landing: settles in ${f2(heavy.settle)} s, want 1.3 at most`);
+    }
+    if (rough.landed && clean.landed) {
+      if (!(rough.err > 14)) notes.push(`the off-axis landing came down ${f2(rough.err)} degrees off, inside the 14 the game calls clean`);
+      if (!(rough.wobble >= clean.wobble + LD.wobble)) bad.push(`off-axis landing: the chest swings ${f2(rough.wobble)} degrees side to side against ${f2(clean.wobble)} for a clean one, want ${LD.wobble} more`);
+      if (!(rough.handOff.hold < 0.5 && rough.handOff.out > 0.4)) bad.push(`off-axis landing: no arm goes out (least hold ${f2(rough.handOff.hold)}, reach ${f2(rough.handOff.out)} m)`);
+      if (!(rough.settle <= 1.3)) bad.push(`off-axis landing: settles in ${f2(rough.settle)} s, want 1.3 at most`);
+    }
+    // the float: a straight air off the wake, and a hop over it with the line slack
+    const FL = SP.float, big = poseFloat('pop'), hop = poseFloat('hop');
+    res.float = { jump: big, hop };
+    if (!big || !(big.airT > 0.9) || big.result !== 'riding') bad.push(`the float: the scripted jump was not a ridden air of 0.9 s or more (the script, not the body)`);
+    else {
+      const t = big.top, T = f2(big.airT);
+      if (!(t.knees >= FL.tuck)) bad.push(`the float: at the top of a ${T} s air the knees are folded ${f2(t.knees)} degrees, want ${FL.tuck} at least (the board does not come up to the body)`);
+      if (!(t.knees - big.pop >= FL.draw)) bad.push(`the float: the knees draw up ${f2(t.knees - big.pop)} degrees from the pop (${f2(big.pop)}) to the top (${f2(t.knees)}), want ${FL.draw} at least`);
+      if (!(t.knees - big.land >= FL.reach)) bad.push(`the float: the legs let out ${f2(t.knees - big.land)} degrees from the top (${f2(t.knees)}) to the water (${f2(big.land)}), want ${FL.reach} at least`);
+      if (!(t.poke >= FL.poke)) bad.push(`the float: at the top the back knee is folded ${f2(t.poke)} degrees more than the front, want ${FL.poke} at least (the board sits level under the body)`);
+      if (!(t.fold >= FL.fold)) bad.push(`the float: at the top the chest is folded ${f2(t.fold)} degrees forward, want ${FL.fold} at least (bolt upright)`);
+      if (!hop || !(hop.airT < 0.7)) notes.push('the float: the scripted hop was not a short air, so not compared');
+      else if (!(t.knees - hop.top.knees >= FL.hop)) bad.push(`the float: a hop of ${f2(hop.airT)} s folds the knees ${f2(hop.top.knees)} degrees against ${f2(t.knees)} for a jump of ${T} s, want ${FL.hop} less (it should hardly tuck)`);
+    }
+    // idle: the same ride with the idle motion on and off; what differs is the idle motion
+    const hasIdle = typeof LOOSE !== 'undefined' && 'idle' in LOOSE, ride = on => { if (hasIdle) LOOSE.idle = on; const S = poseRider('cruise'), a = [], P = new Float64Array(POSE_J.length * 3); while (S.step()) if (S.t > 2) a.push(poseJoints(P, false).slice()); return a; };
+    let idle = 0, still = 0;
+    if (hasIdle) { const on = ride(1), offA = ride(0), offB = ride(0); for (let i = 0; i < on.length; i++) for (let k = 0; k < on[i].length; k++) { idle = Math.max(idle, Math.abs(on[i][k] - offA[i][k])); still = Math.max(still, Math.abs(offA[i][k] - offB[i][k])); } LOOSE.idle = POSE_IDLE0; }
+    res.idle = { amplitude: +idle.toFixed(4), switchedOff: +still.toFixed(6), follows: hasIdle ? POSE_IDLE0 === SHAKE : null, reducedMotion: !SHAKE };
+    if (!hasIdle) bad.push('idle: no idle motion to switch (LOOSE.idle): cruising, nothing moves of its own accord');
+    else {
+      if (!(idle >= SP.idle[0] && idle <= SP.idle[1])) bad.push(`idle: joints move ${f3(idle)} m at the most, want ${SP.idle[0]} to ${SP.idle[1]}`);
+      if (still > 1e-9) bad.push(`idle: switched off, two rides still differ by ${still} m`);   // (the pose's own eases carry a last bit or two over from the ride before)
+      if (POSE_IDLE0 !== SHAKE) bad.push(`idle: it starts ${POSE_IDLE0 ? 'on' : 'off'} with prefers-reduced-motion ${SHAKE ? 'not ' : ''}asked for`);
+    }
+    // the springs, where there are any: finite, bounded, and back on what they follow by the end of every move (the two
+    // knees never rest: the water keeps at them, so they are only held to their bounds)
+    if (typeof LOOSE !== 'undefined' && LOOSE.names) {
+      res.springs = {};
+      for (const [m, fps] of [['pop', 60], ['pop', 20], ['edges', 60], ['edges', 20], ['heavy', 60], ['rough', 60], ['pause', 60], ['pause', 20], ['reset', 60]]) {
+        const tr = poseTrace(m, fps), last = tr.rows[tr.rows.length - 1].slice(2), tg = tr.targets[tr.targets.length - 1].slice(2), tg0 = tr.targets[tr.targets.length - 1 - Math.round(fps / 4)].slice(2);
+        let peak = 0, pk = '', rest = 0, rk = '', ok = true;
+        for (const r of tr.rows) for (let i = 2; i < r.length; i++) { if (!Number.isFinite(r[i])) ok = false; if (Math.abs(r[i]) > peak) { peak = Math.abs(r[i]); pk = tr.names[i - 2]; } }
+        for (let i = 0; i < last.length; i++) { if (/^knee[FB]$/.test(tr.names[i])) continue; const d = Math.abs(last[i] - tg[i]) - 0.8 * Math.abs(tg[i] - tg0[i]); if (d > rest) { rest = d; rk = tr.names[i]; } }   // less what it trails a target that is itself still moving (0.2 s of it)
+        res.springs[`${m}@${fps}`] = { peak: +peak.toFixed(3), peakIn: pk, offTargetAtEnd: +rest.toFixed(4), in: rk };
+        if (!ok) bad.push(`springs: not finite over ${m} at ${fps} fps`);
+        if (peak > 4) bad.push(`springs: ${pk} reaches ${f2(peak)} over ${m} at ${fps} fps (blown up)`);
+        if (rest > 0.05) bad.push(`springs: ${rk} is still ${f3(rest)} off what it follows at the end of ${m} at ${fps} fps (ringing)`);
+      }
+    }
+    // the helmet camera: both edges from behind the boat, a cut out and back across the wakes, and riding switch
+    res.helmet = {};
+    for (const m of ['edges', 'cutToe', 'switch']) {
+      const h = poseHelmetCut(m); if (!h) { notes.push('helmet camera: no skinned rider (or no helmet camera) to film from, so not looked at'); break; }
+      res.helmet[m] = h;
+      if (h.cut > SP.helmet.frames || h.max > SP.helmet.max) bad.push(`helmet camera, ${m}: the lens cuts the body open in ${h.cut} of the ${h.frames} frames looked at, up to ${f3(h.max)} m of cut edge across the picture${at(h.at)}`);
+    }
+  } finally {
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false; R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, ...res };
+}

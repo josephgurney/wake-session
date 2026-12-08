@@ -7,6 +7,7 @@ const handleW=V3(),handleAxisW=V3(),_v=V3(),_v2=V3(),_invQ=new THREE.Quaternion(
 const poseParams={rag:false,crouch:0.3,twist:0.85,pull:0,axis:V3(0,1,0),axisVel:V3(),armReach:0.57*0.96,pylon:V3(),up:V3(0,1,0),look:V3(),handle:V3(),handleAxis:V3(0,0,1),handleFree:false,grab:{name:null,reach:0,reachV:0,tweak:0,tweakV:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},bail:0,dt:1/60};
 const LEAN_MAX=55*DEG, BODY_W=9, BODY_Z=0.75; // how far a rider can hang off the board, and how quickly the body follows the forces
 function updateRiderVisual(dt){
+  const fresh=poseParams.axis.y===1&&poseParams.axisVel.x===0&&poseParams.axisVel.y===0&&poseParams.axisVel.z===0; // resetRider has just stood the rider up
   rider.position.copy(R.pos);
   const stance=R.switchStance?Math.PI:0;
   if(R.state==='riding'){
@@ -39,9 +40,13 @@ function updateRiderVisual(dt){
   av.addScaledVector(_v2,dt); ax.addScaledVector(av,dt).normalize();
   rider.worldToLocal(poseParams.pylon.copy(pyl)); poseParams.up.copy(UP).applyQuaternion(_invQ);
   // what the rider watches: the line ahead and the boat on the water, the landing in the air
-  if(R.state==='air'){ const vy=R.vel.y, h=Math.max(0,R.pos.y-waterAt(R.pos.x,R.pos.z,boatZ,simTime)), tl=(vy+Math.sqrt(vy*vy+2*G*h))/G;
-    _v.set(R.pos.x+R.vel.x*tl,R.pos.y-h,R.pos.z+R.vel.z*tl); }
-  else { _v.set(Math.sin(R.travelYaw),0,Math.cos(R.travelYaw)).multiplyScalar(15).add(R.pos).lerp(pyl,0.35); _v.y=1.3; }
+  let tl=9;
+  if(R.state==='air'){ const vy=R.vel.y, h=Math.max(0,R.pos.y-waterAt(R.pos.x,R.pos.z,boatZ,simTime)); tl=(vy+Math.sqrt(vy*vy+2*G*h))/G;
+    _v.set(R.pos.x+R.vel.x*tl,R.pos.y-h,R.pos.z+R.vel.z*tl);
+    // as shown: up the line of flight off the lip, and the landing by the top of the jump
+    _v2.set(Math.sin(R.travelYaw),0,Math.cos(R.travelYaw)).multiplyScalar(15).add(R.pos).lerp(pyl,0.2); _v2.y=R.pos.y+0.6;
+    rider.worldToLocal(poseD.look.copy(_v2).lerp(_v,smoothstep(3,-0.5,vy))); }
+  else { _v.set(Math.sin(R.travelYaw),0,Math.cos(R.travelYaw)).multiplyScalar(15).add(R.pos).lerp(pyl,0.35); _v.y=1.3; rider.worldToLocal(poseD.look.copy(_v)); }
   rider.worldToLocal(poseParams.look.copy(_v));
   // a bail lets go of the handle, which floats where it fell
   poseParams.handleFree=R.state==='bail';
@@ -74,12 +79,18 @@ function updateRiderVisual(dt){
   poseParams.bail=R.state==='bail'?R.bailT:0;
   poseParams.rag=R.state==='bail'&&RAG.on;
   poseParams.dt=dt; placeBoard(poseParams); // the board turns against the body for a grab's tweak, and the feet go with it
-  if(poseParams.rag)ragToPose(); else solvePose(poseParams);
+  if(poseParams.rag)ragToPose(); else { solvePose(poseParams); if(RIG.ready)rigPhysicsPose(); }
+  // That was the physics pose (J): the board, the feet, and what a bail would start its ragdoll from. What is shown is
+  // the pose on top of it (JD, js/08-rider.js): a posture for each edge, springs, the beats of a jump, an idle.
+  looseUpdate(dt,tl,fresh);
+  if(poseParams.rag)looseFromRag(dt); else solveLoose(poseD);
   // wet: drying off toward the damp the spray keeps a rider at
   if(R.state!=='bail')R.wet=moveToward(R.wet,R.state==='riding'?0.15:0,dt/14);
-  if(RIG.ready){ driveRig(dt); wetRider(); }
+  if(RIG.ready){ driveRig(dt); wetRider(); } else placeParts();
+  if(!poseParams.rag)looseKeep();
+  J.look.copy(JD.look); J.headUp.copy(JD.headUp); J.headLeft.copy(JD.headLeft);   // the cameras look through the head as shown
   // handle and rope follow the hands
-  rider.localToWorld(handleW.copy(J.handle)); handleAxisW.copy(J.handleAxis).applyQuaternion(rider.quaternion).normalize();
+  rider.localToWorld(handleW.copy(JD.handle)); handleAxisW.copy(JD.handleAxis).applyQuaternion(rider.quaternion).normalize();
   handle.position.copy(handleW); handle.quaternion.setFromUnitVectors(V3(1,0,0),handleAxisW);
   // rope segments with sag when slack
   _v.copy(handleW).sub(pyl); const dist=_v.length(); const ropeL=ROPE_LEN-0.5;
