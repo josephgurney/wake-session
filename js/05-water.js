@@ -102,7 +102,7 @@ function waterMaterial(near){
         vec2 ws=wd>0.0 ? wakeSlope(wu,wd,wk,dist) : vec2(0.0);
         // whitewater: how much foam covers this pixel, and how aerated the water under it is. Worked out in branches,
         // the derivatives for its lumps outside them (they're undefined inside a branch)
-        vec2 fdx=dFdx(xz), fdy=dFdy(xz); fwDx=fdx; fwDy=fdy;
+        vec2 fdx=dFdx(xz), fdy=dFdy(xz); fwDx=fdx; fwDy=fdy; fwNear=1.0-smoothstep(5.0,13.0,dist);
         vec2 fa=vec2(0.0);
         if(wd>0.0 && wd<170.0 && abs(wu)-wk.xc<1.0) fa=whitewater(xz,wu,wd,wk);
         float foam=fa.x, aer=fa.y;
@@ -179,7 +179,7 @@ const waterFar=new THREE.Mesh(gridGeometry(9000,9000,1500),waterMaterial(0)); wa
 const QUALITY=[
   {name:'low',sp:1.4,fine:0.45,pr:1,detail:0,refl:0,bloom:false,shadow:1024,trees:0.3,treeFar:-1e9,treeHide:900,reflTrees:0,spray:0.25,sprayN:4096,props:false},
   {name:'medium',sp:1.0,fine:0.3,pr:1.25,detail:1,refl:0.35,bloom:true,shadow:1024,trees:0.55,treeFar:180,treeHide:1200,reflTrees:550,spray:0.6,sprayN:8192,props:true},
-  {name:'high',sp:0.7,fine:0.2,pr:1.75,detail:1,refl:0.5,bloom:true,shadow:2048,trees:1,treeFar:350,treeHide:1550,reflTrees:1550,spray:1,sprayN:16384,props:true}];
+  {name:'high',sp:0.7,fine:0.2,pr:1.75,detail:2,refl:0.5,bloom:true,shadow:2048,trees:1,treeFar:350,treeHide:1550,reflTrees:1550,spray:1,sprayN:16384,props:true}];
 const waterGeos={}; let quality=2, qualityAuto=true, frameEMA=1/60, qualityTimer=0;
 function setQuality(q){
   q=clamp(q,0,QUALITY.length-1); quality=q; const Q=QUALITY[q];
