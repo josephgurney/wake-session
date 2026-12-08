@@ -422,7 +422,7 @@ const poseD={crouch:0.3,pull:0,bail:0,dt:1/60,handleFree:false,armReach:0.57*0.9
   grab:{name:null,reach:0,tweak:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},
   hipX:0,hipZ:0,hipY:0,tilt:0,poke:0,kneeF:0.3,kneeB:-0.15,pitch:0,psi:0,level:0.6,drop:0,lead:1,aimF:0.33,aimN:0,aimU:0.03,ext:0.94,armOut:0,armUp:0,holdF:1,holdB:1,
   freeF:V3(),freeB:V3(),offKind:0,off:0,tl:9,leadYaw:0,leadPitch:0,leadW:0,idleYaw:0,idlePitch:0,idleSide:0,snap:true};
-const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,offT:0,offKind:0,fl:0,headSide:1,ragT:-1,ragW:0};
+const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,toeHeld:0,toeW:0,offT:0,offKind:0,fl:0,headSide:1,ragT:-1,ragW:0};
 const RAG_JOINTS=['hips','hipF','hipB','kneeF','kneeB','sh','shF','shB','elF','elB','handF','handB','head'], RAG_DIRS=['C','torsoDir','axis','look','headUp','headLeft'];
 const ragOff=RAG_JOINTS.map(()=>V3()), ragDir=RAG_DIRS.map(()=>V3());
 const _l1=V3(),_l2=V3(),_l3=V3(),_l4=V3(),_l5=V3(),_l6=V3(),_ik1=V3(),_ik2=V3();
@@ -453,7 +453,7 @@ function looseUpdate(dt,tl,fresh){
       const res=R.spin-180*Math.round(R.spin/180), sgn=(res||R.flip||R.roll)<0?-1:1;
       SPV[S_HIPY]+=rate*(0.25*vn+1.1*heavy); SPV[S_CP]+=rate*(0.6*vn+2.2*heavy); SPV[S_AU]-=rate*0.36*vn;
       SPV[S_WOB]+=rate*sgn*(3.3*off+0.5*heavy);
-      if(Math.max(off,heavy)>0.35){ LS.offT=heavy>off?0.62:0.5; LS.offKind=heavy>off?1:2; }
+      if(Math.max(off,heavy)>0.35){ LS.offT=OFF_LAND; LS.offKind=heavy>off?1:2; }
     }
     if(LS.state==='riding'&&air)LS.takeLoad=SPX[S_LD];
     // the water under each foot: a shove up bends that knee, more where the two differ
@@ -468,7 +468,7 @@ function looseUpdate(dt,tl,fresh){
   // ---- targets ----
   SPT[S_EK]=e; SPT[S_ES]=e; SPT[S_LD]=riding?R.load:0; SPT[S_TN]=tn; SPT[S_AIR]=air?1:0;
   SPT[S_HIPY]=SPT[S_CP]=SPT[S_AU]=SPT[S_WOB]=SPT[S_KF]=SPT[S_KB]=SPT[S_ARM]=0;
-  if(snap){ for(let i=0;i<=S_ARM;i++)springSnap(i); LS.toeT=LS.offT=0; LS.toeOff=false; LS.feet=false; LS.takeLoad=0; }
+  if(snap){ for(let i=0;i<=S_ARM;i++)springSnap(i); LS.toeT=LS.offT=LS.toeW=LS.toeHeld=0; LS.toeOff=false; LS.feet=false; LS.takeLoad=0; }
   else for(let i=0;i<=S_ARM;i++)if(i!==S_PSI&&i!==S_SIDE)springStep(i);
   const eK=SPX[S_EK], eS=SPX[S_ES], l=clamp(SPX[S_LD],0,1), airW=clamp(SPX[S_AIR],0,1), tnS=SPX[S_TN];
   postureBlend(eK,eS,l,airW);
@@ -513,14 +513,18 @@ function looseUpdate(dt,tl,fresh){
   SPT[S_PSI]=clamp(phi,-Math.PI/2,Math.PI/2)*PV[6]*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
   if(snap)springSnap(S_PSI); else springStep(S_PSI);
   p.psi=SPX[S_PSI];
-  // hands: the pass round the back as before, eased; the trailing hand comes off on a relaxed toeside, and after a
-  // heavy landing (toward the water) or one off axis (out, for balance)
-  // (relaxed: not loading, the line not hauling, and not cutting hard across, which is when both hands are wanted)
+  // hands: the pass round the back as before, eased. The trailing hand comes off after a heavy landing or one off axis,
+  // and on a long, relaxed toeside glide (TOE_DWELL s of it: not loading, the line not hauling, not cutting hard across,
+  // which is when both hands are wanted). A hand that has come off stays off a good second and takes hold again
+  // unhurried: never a flick. Only the line wanting both hands at once brings a trailing hand back sooner.
   const easy=riding&&l<0.15&&!R.loading&&R.landComp<0.05, across=Math.abs(R.vel.x);
-  if(easy&&eS<-0.55&&tnS<1.2&&across<3.4)LS.toeT=Math.min(1,LS.toeT+dt); else LS.toeT=Math.max(0,LS.toeT-4*dt);
-  if(LS.toeT>=0.8)LS.toeOff=true; else if(!(easy&&eS<-0.35&&tnS<1.9&&across<4.3))LS.toeOff=false;
+  if(easy&&eS<-0.55&&tnS<1.2&&across<3.4)LS.toeT=Math.min(TOE_DWELL,LS.toeT+dt); else LS.toeT=Math.max(0,LS.toeT-4*dt);
+  if(!LS.toeOff){ if(LS.toeT>=TOE_DWELL){ LS.toeOff=true; LS.toeHeld=0; } }
+  else{ LS.toeHeld+=dt;
+    if(!riding||R.loading||l>0.35||tnS>2.2||(LS.toeHeld>=TOE_MIN&&!(easy&&eS<-0.35&&tnS<1.9&&across<4.3)))LS.toeOff=false; }
+  LS.toeW=clamp(LS.toeW+(LS.toeOff?dt/0.3:-dt/0.5),0,1);
   LS.offT=Math.max(0,LS.offT-dt);
-  const offLand=LS.offT>0?smoothstep(0,0.1,LS.offT):0, offToe=LS.toeOff?1:0, off=Math.max(offLand,offToe);
+  const offLand=LS.offT>0?smoothstep(0,0.35,LS.offT):0, offToe=smoothstep(0,1,LS.toeW), off=Math.max(offLand,offToe);
   p.off=off; p.offKind=offLand>offToe?LS.offKind:0;
   SPT[S_HOLDF]=(1-P.pull*(1-holdWeight(phi)))*(lead<0?1-off:1); SPT[S_HOLDB]=(1-P.pull*(1-holdWeight(-phi)))*(lead<0?1:1-off);
   if(snap){ springSnap(S_HOLDF); springSnap(S_HOLDB); } else { springStep(S_HOLDF); springStep(S_HOLDB); }
@@ -592,6 +596,9 @@ const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG;
 // and the pelvis tipped that way (m); the chest's fold; and the poke, the board turned under the body (pitch: tail up,
 // yaw: tail toward the heels, roll, rad, and lifted, m), which with the hips back is the back knee folded more than
 // the front
+// hands off: how long a relaxed toeside glide lasts before the trailing hand comes off, and the least it then stays off
+// (s); how long a landing's balance arm is out, its unhurried return included (s)
+const TOE_DWELL=1.5, TOE_MIN=1.1, OFF_LAND=1.0;
 // a free hand from its shoulder: toward that side, ahead of the chest and up the spine, m. Rows: any arm off the handle;
 // the trailing hand on a relaxed toeside; after a heavy landing; after a landing off axis. FREE_WOB: how far it rides
 // against the chest's swing, m for each unit of lean. FREE_CURL: how much of a grip an open hand keeps.

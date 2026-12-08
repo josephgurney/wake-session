@@ -1004,7 +1004,7 @@ export function checkLook() {
 // ======================================================================================================================
 // v0.11 body movement (docs/superpowers/specs/2026-12-08-loose-design.md). One block: keep it at the end of the file.
 // ======================================================================================================================
-/* global poseParams, BOARD_C, LEG, FACING, GRIP_HALF, GRAB_STYLE, fk, toM, LOOSE, JD, UP, stepRider, resetRider, lensClear */
+/* global poseParams, poseD, BOARD_C, LEG, FACING, GRIP_HALF, GRAB_STYLE, fk, toM, LOOSE, JD, UP, stepRider, resetRider, lensClear */
 // the pose that is shown: JD where the game keeps one apart from the physics pose (v0.11 on), the solver's J before that
 const PJ = () => typeof JD !== 'undefined' ? JD : J;
 
@@ -1037,6 +1037,7 @@ export const POSE_MOVES = {
     ['steer', 1, 1.1], ['steer', -1, 1.4], ['settle', 1.2]],
   pause: [['settle', 1.2], ['steer', 1, 0.5], ['pause', 1], ['steer', 1, 0.4], ['hitch', 4], ['steer', -1, 1], ['settle', 1.5]],
   hop: [['settle', 0.5], ['out', -1, 2], ['coast'], ['jump', 1, { mode: 'relaxed' }], ['settle', 2]],            // over the wake with the line slack: half a second off the water
+  toeGlide: [['settle', 1], ['steer', -1, 4], ['settle', 2]],                                                    // a long toeside: the trailing hand comes off, and takes hold again
 };
 // One of those, stepped a frame at a time (S.step() until it returns false). Like camRider: it drives the physics and
 // the pose itself and never draws. cam: a camera mode to film it with (the spray and the camera are stepped too).
@@ -1137,6 +1138,7 @@ export const POSE_SPEC = {
   edge: { hipAcross: 0.08, chestTurn: 20, handleAlong: 0.12 },   // heelside against toeside, the least they differ by
   mirror: { hipAcross: 0.025, chestTurn: 8, handleAlong: 0.04, knee: 8 },   // switch against regular, the most they differ by once mirrored
   land: { settle: [0.3, 1.0], rebound: 0.012, armDip: 0.04, chest: 8, heavyDrop: 0.05, wobble: 5 },
+  handOff: 0.8,         // a hand the rider takes off the handle on the water (not the pass round the back) stays off this long at least, s: no flicks
   idle: [0.003, 0.04],
   // a straight air with no grab: the knees' mean flexion at the top (tuck), what that is over their least through the pop
   // (draw) and over the last frame before the water (reach); how much more the back knee is folded than the front (poke);
@@ -1150,10 +1152,15 @@ function poseWatch(move, fps = 60) {
   const look0 = new THREE.Vector3(), look1 = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), qi = new THREE.Quaternion();
   const rd = new THREE.Vector3(), rp = new THREE.Vector3(), w0 = new THREE.Vector3(), HANDS = new Set(['elF', 'elB', 'handF', 'handB', 'handle']);
   const worst = (k, v, hi = true) => { if (!Number.isFinite(v)) { T.nonFinite = (T.nonFinite || 0) + 1; return false; } const w = T[k]; if (!w || (hi ? v > w.v : v < w.v)) { T[k] = { v: +v.toFixed(4), t: +S.t.toFixed(2), state: R.state, leg: S.kind }; return true; } return false; };
-  let prev = false, wasBail = false;
+  let prev = false, wasBail = false; const offAt = [-1, -1], meant = typeof poseD !== 'undefined' && 'off' in poseD;
   while (S.step()) {
     T.frames++;
-    if (R.state === 'bail') { prev = false; wasBail = true; continue; }   // the ragdoll's: its own rules
+    if (R.state === 'bail') { prev = false; wasBail = true; offAt[0] = offAt[1] = -1; continue; }   // the ragdoll's: its own rules
+    // a hand let go on purpose on the water (a landing's balance arm, the trailing hand on a toeside): how long it is off
+    if (meant) for (let i = 0; i < 2; i++) { const hold = i ? J.holdB : J.holdF;
+      if (S.cut || R.state !== 'riding') offAt[i] = -1;
+      else if (hold < 0.5) { if (offAt[i] < 0 && poseD.off > 0.5) offAt[i] = S.t; }
+      else { if (offAt[i] >= 0) worst('handOff', S.t - offAt[i], false); offAt[i] = -1; } }
     const gp = poseParams.grab, gr = gp.name ? gp.reach : 0, gFront = gr > 0 && GRAB_STYLE[gp.name].front;
     poseJoints(P1, false); poseJoints(W1, true);
     for (let i = 0; i < N; i++) if (!Number.isFinite(P1[i])) { T.nonFinite = (T.nonFinite || 0) + 1; break; }
@@ -1337,7 +1344,8 @@ function poseHelmetCut(move) {
 // hands on the handle (unless one is let go or on the board), knees and elbows stay in human ranges and the knees ahead
 // of the shins, the head stays on the neck, hands and handle stay out of the body and the board, and nothing jumps from
 // one frame to the next. Style: heelside and toeside differ by a margin and switch mirrors regular; a landing has a
-// follow-through that settles, deeper when it is heavy and wobbling when it is off axis; a straight air draws the knees
+// follow-through that settles, deeper when it is heavy and wobbling when it is off axis; a hand taken off the handle
+// stays off a while (no flicks); a straight air draws the knees
 // up to the top of the jump, back knee more than front, with the chest folded over the board, and lets them out for
 // the water, where a hop hardly tucks (poseFloat); and the idle motion is there,
 // small, and follows prefers-reduced-motion. And filmed from the helmet, the lens does not cut the body open
@@ -1376,6 +1384,7 @@ export function checkPose() {
       w('handSpeed', v => v > SP.handSpeed, v => `the ${T.handSpeed.joint || 'hand'} moves at ${f2(v)} m/s in the rider's frame (a jump)`);
       w('jointSpeedWorld', v => v > SP.jointSpeedWorld, v => `a joint moves at ${f2(v)} m/s against the rider's travel (a jump)`);
       w('headTurn', v => v > SP.headTurn, v => `the head turns at ${Math.round(v)} degrees a second in the world (a snap)`);
+      w('handOff', v => v < SP.handOff, v => `a hand comes off the handle for only ${f2(v)} s (a flick)`);
       if ((m === 'heavy' || m === 'rough' || m === 'pop') && fps === 60 && !(T.landings.some(l => l.airT > 0.5) && !T.ev.bail.length)) bad.push(`${id}: the scripted jump did not ride away (the script, not the body)`);
     }
     // heelside against toeside, from the same place behind the boat; and switch against regular, mirrored
@@ -1414,7 +1423,7 @@ export function checkPose() {
     if (heavy.landed && clean.landed) {
       if (!(heavy.vn > 5)) notes.push(`the heavy landing came down at ${f2(heavy.vn)} m/s, under the 5 the game calls heavy`);
       if (!(heavy.dip >= clean.dip + LD.heavyDrop)) bad.push(`heavy landing: the hips drop ${f3(heavy.dip)} m against ${f3(clean.dip)} m for a clean one, want ${LD.heavyDrop} more`);
-      if (!(heavy.handOff.hold < 0.5 && heavy.handOff.y < -0.1)) bad.push(`heavy landing: no hand goes toward the water (least hold ${f2(heavy.handOff.hold)}, that hand ${heavy.handOff.y > 8 ? 'never off' : f2(heavy.handOff.y) + ' m from the hips'})`);
+      if (!(heavy.handOff.hold < 0.5 && heavy.handOff.y < 0.15 && heavy.handOff.out > 0.4)) bad.push(`heavy landing: no arm goes out low, toward the water (least hold ${f2(heavy.handOff.hold)}, that hand ${heavy.handOff.y > 8 ? 'never off' : f2(heavy.handOff.y) + ' m above the hips, ' + f2(heavy.handOff.out) + ' m from its shoulder'})`);
       if (!(heavy.settle <= 1.3)) bad.push(`heavy landing: settles in ${f2(heavy.settle)} s, want 1.3 at most`);
     }
     if (rough.landed && clean.landed) {
