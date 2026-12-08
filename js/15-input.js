@@ -9,7 +9,7 @@ function begin(){ if(!booted)return false; if(started)return true; started=true;
 function onDown(code){
   if(code==='Space'){ if(R.state==='riding'){R.loading=true;} }
   if(GRAB_KEYS[code])R.grabHeld[GRAB_KEYS[code]]=true;
-  if(code==='KeyV')cycleCam();
+  if(code==='KeyV'||code==='KeyC')cycleCam();
   if(code==='KeyR' && !fade.active)fadeOut(()=>resetRider());
   if(code==='KeyM')setMuted(!muted);
   if(code==='KeyN')djNext();
