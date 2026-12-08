@@ -87,7 +87,7 @@ function updateRiderVisual(dt){
   const n=ropeSegs.length; let prev=V3().copy(pyl);
   for(let i=0;i<n;i++){const t=(i+1)/n;const p=V3().copy(pyl).lerp(handleW,t);p.y-=sag*Math.sin(t*Math.PI);const wy=waterAt(p.x,p.z,boatZ,simTime)+0.06;if(p.y<wy)p.y=wy;placeLimb(ropeSegs[i],prev,p);prev=p;}
   // the shadow camera straddles rider and boat
-  _v.set(R.pos.x*0.5,0,(R.pos.z+boatZ)*0.5);
+  shadowSnap(_v.set(R.pos.x*0.5,0,(R.pos.z+boatZ)*0.5));   // moved by whole texels, so the shadows don't crawl
   sun.position.copy(_v).addScaledVector(SUN,80); sun.target.position.copy(_v);
 }
 let foamClock=0; const sprayAcc={};

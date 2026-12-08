@@ -439,15 +439,18 @@ function makeRidge(radius,n,baseH,varH,haze,seed){
   const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('aRow',new THREE.Float32BufferAttribute(row,1)); g.setIndex(idx); g.computeVertexNormals();
   const m=new THREE.MeshStandardMaterial({color:new THREE.Color(0.032,0.055,0.03),roughness:1,side:THREE.DoubleSide,fog:false});
   m.onBeforeCompile=sh=>{
-    sh.uniforms.uHaze={value:FOG_COLOR}; sh.uniforms.uHazeK={value:haze};
+    sh.uniforms.uHaze={value:FOG_COLOR}; sh.uniforms.uHazeK={value:haze}; Object.assign(sh.uniforms,skyUniforms);   // skyHaze: the horizon behind it
     sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nattribute float aRow; varying float vRow; varying vec3 vLoc;')
       .replace('#include <begin_vertex>','#include <begin_vertex>\nvRow=aRow; vLoc=position;');
-    sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>\nuniform vec3 uHaze; uniform float uHazeK; varying float vRow; varying vec3 vLoc;\n${NOISE_GLSL}`)
+    sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>\nuniform vec3 uHaze; uniform float uHazeK; uniform float uHillHaze; uniform float uHillLift; varying float vRow; varying vec3 vLoc;\n${NOISE_GLSL}\n${SKY_GLSL}`)
       .replace('#include <color_fragment>',`#include <color_fragment>
         { float a=atan(vLoc.z,vLoc.x)*${radius.toFixed(1)}; vec2 p=vec2(a,vLoc.y);
           float t=vnoise(p*0.09)*0.6+vnoise(p*0.31)*0.4; diffuseColor.rgb*=0.55+0.8*t;
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.06,0.065,0.035),smoothstep(0.62,0.8,vnoise(p*0.012))*0.6); }`)
-      .replace('#include <opaque_fragment>','outgoingLight=mix(outgoingLight,uHaze,clamp(uHazeK*(1.0+0.35*(1.0-vRow)),0.0,0.97));\n#include <opaque_fragment>');
+      // in the evening a ridge fades to the sky a little above the horizon behind it, cooler than the glowing band itself
+      .replace('#include <opaque_fragment>',
+        'vec3 hz=uHaze; if(uEve>0.5){ vec2 a=normalize(vLoc.xz); hz=skyBase(normalize(vec3(a.x,uHillLift,a.y))); }\n'+
+        'outgoingLight=mix(outgoingLight,hz,clamp(uHazeK*uHillHaze*(1.0+0.35*(1.0-vRow)),0.0,0.97));\n#include <opaque_fragment>');
   };
   return new THREE.Mesh(g,m);
 }
