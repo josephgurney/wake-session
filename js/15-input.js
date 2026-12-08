@@ -54,6 +54,7 @@ function gatherInput(){
   for(const k in R.grabHeld)R.grabHeld[k]=!!keys[Object.keys(GRAB_KEYS).find(c=>GRAB_KEYS[c]===k)]||touch.grab[k];
   const g=pollGamepad();
   R.steerIn=clamp((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0)+g.steer+touch.steer,-1,1);
+  R.steerStick=!(keys.ArrowLeft||keys.ArrowRight)&&(g.steer!==0||touch.steer!==0);   // a stick builds an edge quicker than a key (js/11-game.js edgeStep)
   R.flipIn=clamp((keys.ArrowUp?1:0)-(keys.ArrowDown?1:0)+g.flip+touch.flip,-1,1);
   R.rollIn=clamp((keys.KeyE?1:0)-(keys.KeyQ?1:0)+g.roll+touch.roll,-1,1);
 }

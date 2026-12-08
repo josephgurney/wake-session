@@ -1496,9 +1496,9 @@ export function checkPose() {
 // the move began at unless said. Every range here was set from what the move should be before the board could do any of
 // it; where one has moved since, the reason is beside it.
 export const BOARD_SPEC = {
-  // the edge, on a held key from flat: to 60 percent, to full; the most a 0.1 s tap builds; full back to flat; and switch:
+  // the edge, on a held key from flat: to 60 percent, to full; the most a 0.15 s tap builds; full back to flat; and switch:
   // how much longer it takes than regular (a ratio, at the least) and how much edge it gets to
-  edge: { t60: [0.15, 0.32], full: [0.75, 1.3], tap: 0.33, release: 0.3, switchSlower: 1.08, switchTop: [0.85, 0.97] },
+  edge: { t60: [0.15, 0.32], full: [0.75, 1.3], tap: 0.5, release: 0.3, switchSlower: 1.08, switchTop: [0.85, 0.97] },
   // surface spins from riding straight: speed lost at the worst of it, how long from the input to riding in line again,
   // and the most the line may load
   s180: { loss: [0.02, 0.25], time: [0.5, 1.6], load: 1.6 },
@@ -1583,7 +1583,7 @@ function boardEdge(fps) {
   };
   const reg = hold(false), sw = hold(true);
   const S = boardSim(fps); S.run(1, B_NONE); let peak = 0;
-  S.run(0.1, { steer: 1 }, () => { peak = Math.max(peak, Math.abs(R.steer)); }); S.run(0.5, B_NONE, () => { peak = Math.max(peak, Math.abs(R.steer)); });
+  S.pre = () => { R.steerIn = simTime < 1.15 - 1e-9 ? 1 : 0; }; S.post = () => { peak = Math.max(peak, Math.abs(R.steer)); }; S.run(0.7, B_NONE); S.pre = S.post = null;   // 0.15 s to the physics step, whatever the frame rate
   return { t60: r3(reg.t60), full: r3(reg.full), top: r3(reg.top), release: r3(reg.release), tap: r3(peak), switchT60: r3(sw.t60), switchFull: r3(sw.full), switchTop: r3(sw.top) };
 }
 // The bench's jump (tools/jump_bench.py RUN_JS: out past the wake, settle, edge in loaded, pop at the lip). The run is
@@ -1778,7 +1778,7 @@ export async function checkBoard() {
       // the edge
       if (!inR(E.t60, SE.t60)) bad.push(`edge${at}: flat to 60 percent in ${f2(E.t60)} s on a held key, want ${SE.t60[0]} to ${SE.t60[1]}`);
       if (!inR(E.full, SE.full)) bad.push(`edge${at}: flat to full in ${f2(E.full)} s on a held key, want ${SE.full[0]} to ${SE.full[1]} (an edge is built, not switched on)`);
-      if (!(E.tap < SE.tap)) bad.push(`edge${at}: a 0.1 s tap builds ${f2(E.tap)} of the edge, want under ${SE.tap}`);
+      if (!(E.tap < SE.tap)) bad.push(`edge${at}: a 0.15 s tap builds ${f2(E.tap)} of the edge, want under ${SE.tap}`);
       if (!(E.release != null && E.release < SE.release)) bad.push(`edge${at}: full edge lets go in ${f2(E.release)} s, want under ${SE.release}`);
       if (!(E.switchT60 >= E.t60 * SE.switchSlower && E.switchFull >= E.full * SE.switchSlower)) bad.push(`edge${at}: riding switch it builds in ${f2(E.switchT60)} s to 60 percent and ${f2(E.switchFull)} s to its most, against ${f2(E.t60)} and ${f2(E.full)} regular: want ${SE.switchSlower} times as long at least (switch costs nothing)`);
       if (!inR(E.switchTop, SE.switchTop)) bad.push(`edge${at}: riding switch a held key builds ${f2(E.switchTop)} of the edge, want ${SE.switchTop[0]} to ${SE.switchTop[1]}`);

@@ -34,6 +34,13 @@ const PYLON_H=2.35, PYLON_Z=-0.4, STERN_OFF=3.3;
 const EDGE_MAX=30*DEG;       // max board yaw relative to travel
 const EDGE_ROLL=40*DEG;      // visual edge angle at full input
 const GRIP=8.5, A_MAX=8.5, DRAG=0.03, EDGE_LD=3.0; // the edge's side force comes with drag, like a keel: lift/drag ratio
+// An edge is built, not switched on: quick to a working angle (EDGE_WORK of full, at EDGE_FAST a second), then the rest
+// comes as the rider leans further out against the line, at EDGE_SLOW; it lets go at EDGE_RELEASE. So a tap is a small
+// edge and a full one takes most of a second of commitment (0.22 s to 60 percent, 0.84 s to full, 0.17 s to let go).
+// A stick, which is already proportional, builds EDGE_STICK times as fast as a key. Riding switch it builds slower and
+// never gets to quite as much. These four set what a cut reaches: tools/jump_bench.py holds them to its ranges.
+const EDGE_FAST=3.0, EDGE_SLOW=0.6, EDGE_WORK=0.55, EDGE_RELEASE=6, EDGE_STICK=1.25;
+const SWITCH_BUILD=0.8, SWITCH_EDGE=0.95;
 // Rotation in the air. Angular momentum is set at the lip and then conserved: rotation inputs in the takeoff window turn
 // the body (charge L, harder off a bigger pop); after that the same inputs only change body shape. Holding the rotation
 // tucks (spins about 1.7x faster, inverts nearly 3x), letting go relaxes, pushing the other way opens up to slow it for

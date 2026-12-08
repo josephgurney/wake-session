@@ -4,7 +4,7 @@
 // ---------- game state ----------
 let boatZ=0, simTime=0, started=false, booted=false, muted=false; // booted: the loading screen has finished
 const R={
-  state:'riding', pos:V3(), vel:V3(0,0,BOAT_SPEED), steer:0, steerIn:0, flipIn:0, rollIn:0,
+  state:'riding', pos:V3(), vel:V3(0,0,BOAT_SPEED), steer:0, steerIn:0, steerStick:false, flipIn:0, rollIn:0,
   travelYaw:0, boardYaw:0, switchStance:false,
   spin:0, spinVel:0, flip:0, flipVel:0, roll:0, rollVel:0,
   load:0, loading:false, popRequest:false, ropeTaut:true, tension:0, overload:0, popArm:0, popT:0,
@@ -27,6 +27,18 @@ function applyRope(p,dt){
   R.vel.addScaledVector(_rr,-T/RIDER_M*dt); R.tension=T; R.ropeTaut=T>0;
   // too much pull and the handle is gone
   R.overload=T>HANDLE_MAX*RIDER_M*G?R.overload+dt:0;
+}
+// The edge the rider has built, -1..1 (R.steer; regular stance: +1 is the heelside edge), toward what is asked for
+// (R.steerIn; R.steerStick: it comes from a stick, not a key).
+function edgeStep(dt){
+  const sw=R.switchStance, top=sw?SWITCH_EDGE:1, want=R.steerIn*top, e=R.steer;
+  if(want*e<0 || Math.abs(want)<Math.abs(e)){   // coming off it, or going over to the other edge: quick, and through flat first
+    const to=want*e<0?0:want, d=Math.abs(e-to), m=EDGE_RELEASE*dt;
+    if(d>m){ R.steer=e+Math.sign(to-e)*m; return; }
+    R.steer=to; if(to===want)return; dt-=d/EDGE_RELEASE;
+  }
+  const rate=lerp(EDGE_FAST,EDGE_SLOW,smoothstep(EDGE_WORK-0.1,EDGE_WORK+0.1,Math.abs(R.steer)/top))*(sw?SWITCH_BUILD:1)*(R.steerStick?EDGE_STICK:1);
+  R.steer=moveToward(R.steer,want,rate*dt);
 }
 function resetRider(){
   const p=pylonPos();
@@ -55,7 +67,7 @@ function stepRider(dt){
     return;
   }
   if(R.state==='riding'){
-    R.steer=moveToward(R.steer,R.steerIn,3.6*dt);
+    edgeStep(dt);
     const vx=R.vel.x,vz=R.vel.z; const sp=Math.hypot(vx,vz);
     if(sp>0.5)R.travelYaw=Math.atan2(vx,vz);
     const yaw=R.travelYaw+R.steer*EDGE_MAX; R.boardYaw=yaw;

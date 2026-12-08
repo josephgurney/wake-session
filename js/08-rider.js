@@ -442,7 +442,7 @@ function looseUpdate(dt,tl,fresh){
   p.axis=P.axis; p.pylon=P.pylon; p.up=P.up; p.handle=P.handle; p.handleAxis=P.handleAxis; p.handleFree=P.handleFree; p.pull=P.pull; p.bail=P.bail; p.dt=dt;
   p.grab.name=P.grab.name; p.grab.reach=P.grab.reach; p.grab.tweak=P.grab.tweak;
   const snap=fresh||!LS.init||st==='bail'; LS.init=true;
-  const stance=R.switchStance?-1:1, e=riding?stance*R.steer:0;
+  const stance=R.switchStance?-1:1, eTop=R.switchStance?SWITCH_EDGE:1, e=riding?stance*R.steer/eTop:0;   // the edge as a share of what this stance can build: all a switch rider has looks like all of it
   const hl=Math.hypot(P.pylon.x,P.pylon.z)||1, phi=Math.atan2(P.pylon.z,FACING*P.pylon.x), lead=clamp(1.6*P.pylon.z/hl,-1,1);
   const tn=R.tension/(RIDER_M*G), rate=LOOSE.react;
   springPrep(dt);
@@ -485,7 +485,7 @@ function looseUpdate(dt,tl,fresh){
   // idle: weight shifting, breath, the hands and shoulders working. Small, and smaller on an edge or under load
   const A=LOOSE.idle*(riding?1-0.5*Math.min(1,Math.abs(eK))-0.3*l:air?0.3:0), t=simTime;
   let crouchT;
-  if(riding)crouchT=0.42+0.4*R.load+0.55*R.landComp+0.12*Math.abs(R.steer)+clamp((R.fw.y/G-1)*0.25,-0.12,0.3)+PV[2]
+  if(riding)crouchT=0.42+0.4*R.load+0.55*R.landComp+0.12*Math.abs(R.steer)/eTop+clamp((R.fw.y/G-1)*0.25,-0.12,0.3)+PV[2]
     +A*0.022*(Math.sin(2.3*t)+0.6*Math.sin(3.37*t+1.1));
   else if(air){ // long out of the pop, up for the float, more by the stick, and all the way for a grab
     const base=0.34+0.96*R.shape;
