@@ -116,8 +116,10 @@ vec3 foamMasks(float u, float d, WakeK k){
   float mid = (1.0 - smoothstep(0.45*hw, hw, au))*smoothstep(0.0, 1.2, d)*(0.4 + 0.6*exp(-d/11.0))*(1.0 - smoothstep(90.0, 170.0, d));
   return vec3(cap, lc, mid);
 }
-// the pixel's footprint on the lake (dFdx, dFdy of the lake position), set by the water shader before whitewater()
-vec2 fwDx, fwDy;
+// the pixel's footprint on the lake (dFdx, dFdy of the lake position), set by the water shader before whitewater(), and
+// how close the lens is: 1 within about 5 m, 0 from 13 m out (fwNear). Near the lens the foam gets finer structure
+// and crisper edges; from 13 m out (every overhead view the foam checks take, and the far wake) it is drawn as before
+vec2 fwDx, fwDy; float fwNear; float fwFloor;
 // cycles of a pattern with frequencies f (per metre, across and along the course) over one pixel: the larger of its sides
 float cyc(vec2 f){ return max(length(f*fwDx), length(f*fwDy)); }
 // how much of such a pattern a pixel can show: 1 while it's coarse against the pixel, 0 by the time a cycle is under two
@@ -128,7 +130,8 @@ float vnF(vec2 xz, vec2 f, vec2 off){ float w = detail(f); return w < 0.01 ? 0.5
 // m is how strong a layer is, n its pattern (roughly 0 to 1): strong is solid white, weak only the pattern's peaks. aa is
 // about how much n changes across one pixel: the edge is never sharper than that, so it slides smoothly as the foam
 // streams past instead of crawling a pixel at a time
-float cover(float m, float n, float aa){ if (m < 0.02) return 0.0; float w = max(0.2, aa), c = 1.1 - m; return smoothstep(c - 0.5*w, c + 0.5*w, n); }
+// (fwFloor, the softest an edge may be: 0.2 of the pattern from 13 m out, crisper near the lens where a pixel is small)
+float cover(float m, float n, float aa){ if (m < 0.02) return 0.0; float w = max(fwFloor, aa), c = 1.1 - m; return smoothstep(c - 0.5*w, c + 0.5*w, n); }
 // the share a layer of strength m covers on average: what it settles to as its pattern fades
 float coverAvg(float m){ return smoothstep(0.25, 0.95, m); }
 // ridged noise: bright where the noise crosses its middle, so raised to a power it draws veins (0.29 on average)
@@ -153,6 +156,22 @@ vec2 whitewater(vec2 xz, float u, float d, WakeK k){
   float aer = clamp(0.8*m.x + 1.1*m.y + 0.9*m.z, 0.0, 1.0), mm = max(m.x, max(m.y, m.z));
   if (mm < 0.02) return vec2(0.0, aer);
   bool hi = uDetail > 0.5;
+  // near the lens: lace. Smooth noise fine across the course and no finer than 2 cycles a metre along it (the lake
+  // slides 16 cm a frame under the cameras; ridged noise's creases are finer than that and boil), warped so it wanders:
+  // its lows punch holes in the foam and fray its edges into threads, and a finer octave on high breaks them up again. Faded by the pixel's footprint
+  // like every octave, and by distance, so it is all gone by 13 m. nd is added to each layer's pattern (about zero on
+  // average, so the share the foam covers stays put), ndA to how fast it changes across the pixel
+  fwFloor = 0.2; float nd = 0.0, ndA = 0.0;
+  if (fwNear > 0.01) {
+    fwFloor = mix(0.2, 0.09, fwNear);
+    vec2 g1 = vec2(12.0, 1.6); float w1 = hi ? detail(g1)*fwNear : 0.0;
+    if (w1 > 0.01) {
+      vec2 q = xz + vec2(0.22*vnoise(xz*vec2(2.3, 0.9) + 7.0), 0.0);
+      nd = 0.8*w1*(vnoise(q*g1 + 11.0) - 0.5); ndA = 0.75*w1*2.0*cyc(g1);
+      vec2 g2 = vec2(28.0, 2.0); float w2 = uDetail > 1.5 ? detail(g2)*fwNear : 0.0;
+      if (w2 > 0.01) { nd += 0.45*w2*(vnoise(q*g2 + 5.0) - 0.5); ndA += 0.45*w2*cyc(g2); }
+    }
+  }
   // fine bubbles, warped so they don't line up
   float wb = hi ? detail(vec2(9.0, 1.8)) : 0.0, bub = 0.5, bubA = 0.0;
   if (wb > 0.01) { vec2 bp = xz*vec2(9.0, 1.8) + 1.5*vec2(vnoise(xz*vec2(1.9, 0.9)), vnoise(xz*vec2(1.9, 0.9) + 5.0));
@@ -160,16 +179,16 @@ vec2 whitewater(vec2 xz, float u, float d, WakeK k){
   float f = 0.0;
   // the cap: clumps with bubbly holes
   if (m.x > 0.02) { vec2 f1 = vec2(2.4, 0.9); float w = detail(f1), w5 = hi ? detail(vec2(5.0, 1.4)) : 0.0;
-    float n = 0.55*vnF(xz, f1, vec2(0.0, uTime*0.1)) + 0.3*(hi ? vnF(xz, vec2(5.0, 1.4), vec2(-uTime*0.08)) : 0.5) + 0.22*bub;
-    float aa = 1.5*(0.55*cyc(f1)*w + 0.3*cyc(vec2(5.0, 1.4))*w5 + 0.22*bubA);
+    float n = 0.55*vnF(xz, f1, vec2(0.0, uTime*0.1)) + 0.3*(hi ? vnF(xz, vec2(5.0, 1.4), vec2(-uTime*0.08)) : 0.5) + 0.22*bub + nd;
+    float aa = 1.5*(0.55*cyc(f1)*w + 0.3*cyc(vec2(5.0, 1.4))*w5 + 0.22*bubA + ndA);
     f = max(f, mix(cover(m.x, n, aa), coverAvg(m.x), 1.0 - w)); }
   // lace: streaks, in patches
   if (m.y > 0.02) { vec3 s = streaks(xz + 3.7, uTime); float pt = hi ? vnF(xz, vec2(0.6, 0.2), vec2(5.3)) : 0.5;
-    float aa = (s.z + 0.4*bubA)*(0.45 + 0.7*pt);
-    f = max(f, mix(cover(m.y, s.x*(0.45 + 0.7*pt)*(0.6 + 0.6*bub), aa), 0.4*coverAvg(m.y), 1.0 - s.y)); }
+    float aa = (s.z + 0.4*bubA)*(0.45 + 0.7*pt) + 0.5*ndA;
+    f = max(f, mix(cover(m.y, s.x*(0.45 + 0.7*pt)*(0.6 + 0.6*bub) + 0.5*nd, aa), 0.4*coverAvg(m.y), 1.0 - s.y)); }
   // the middle: churn streaked along the track
   if (m.z > 0.02) { vec2 f1 = vec2(2.0, 0.4), f2 = vec2(4.6, 0.92); float w = detail(f1);
-    float n = 0.4*vnF(xz, f1, vec2(0.0, uTime*0.2)) + 0.12*bub, aa = 1.5*(0.4*cyc(f1)*w + 0.12*bubA);
+    float n = 0.4*vnF(xz, f1, vec2(0.0, uTime*0.2)) + 0.12*bub + nd, aa = 1.5*(0.4*cyc(f1)*w + 0.12*bubA + ndA);
     if (hi) { vec3 s = streaks(xz + 9.1, uTime); n += 0.25*vnF(xz, f2, vec2(-uTime*0.1, 0.0)) + 0.38*s.x; aa += 1.5*0.25*cyc(f2)*detail(f2) + 0.38*s.z; }
     else n += 0.25*0.5 + 0.38*0.29;
     f = max(f, mix(cover(m.z, n, aa), 0.8*coverAvg(m.z), 1.0 - w)); }
