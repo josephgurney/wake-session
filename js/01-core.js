@@ -50,6 +50,16 @@ const SWITCH_BUILD=0.8, SWITCH_EDGE=0.95;
 // SLIDE_RATE and SLIDE_ACC the most it turns at; SLIDE_BACK brings a flat board back in line, and an edge that is
 // biting holds it there much harder (SLIDE_FIN), so a slide input on a hard edge is a slash, not a slide.
 const SLIDE_HOLD=100*DEG, SLIDE_W=9, SLIDE_RATE=6.3, SLIDE_ACC=60, SLIDE_BACK=8, SLIDE_FIN=24, SLIDE_WRAP=10*DEG;
+// A board already past SLIDE_ON on its way round to backwards is not pulled back by the same input pressed again: the
+// press aims at the next square ahead, through the change of stance. So press, let go, press again is a 360 however
+// early the second press comes, and a press held from the start is still a butter.
+const SLIDE_ON=135*DEG;
+// Committed to the wake: a rider on an edge of COMMIT_EDGE or more (or loading the line, or popping) and less than
+// WAKE_COMMIT seconds from a crest at the speed they are closing on it. While that lasts, and from there on up the
+// wake's face (the last WAKE_FACE m to the crest) whatever the edge does, slide and press inputs wait: held through the
+// lip they are the flip or roll they always were, and the jump is the one it would have been. A rider who lets the edge
+// go before the face has the board back, and can slide it off the lip.
+const WAKE_COMMIT=1.0, COMMIT_EDGE=0.3, WAKE_FACE=1.5;
 const SLIDE_GRIP=0.15, SCRUB=5.5;
 // Catching an edge. Sliding, the rider keeps SLIDE_TRAIL of their weight on the trailing edge unasked. Lean the other
 // way, onto the edge that leads, by more than CATCH_LEAN while the board is more across than along and moving sideways

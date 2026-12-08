@@ -7,7 +7,7 @@ const R={
   state:'riding', pos:V3(), vel:V3(0,0,BOAT_SPEED), steer:0, steerIn:0, steerStick:false, flipIn:0, rollIn:0,
   travelYaw:0, boardYaw:0, switchStance:false,
   slide:0, slideVel:0, slideIn:0, heel:0, catchT:0, surf:0, surfT:0, butterT:0, butterSaid:false,
-  press:0, pressIn:0, pressEnd:0, pressWas:0, reach:0, handleIn:0,
+  press:0, pressIn:0, pressEnd:0, pressWas:0, reach:0, handleIn:0, commit:false,
   spin:0, spinVel:0, flip:0, flipVel:0, roll:0, rollVel:0,
   load:0, loading:false, popRequest:false, ropeTaut:true, tension:0, overload:0, popArm:0, popT:0,
   vySurf:0, airT:0, bailT:0, maxH:0, takeoffU:0, takeoffWake:false, takeoffYaw:0,
@@ -70,7 +70,7 @@ function reachStep(dt){
 // when it goes on, and stays with that end while it is held, so a pressed board can be spun under it.
 const pressLeads=()=>(R.press>0)===((Math.cos(R.slide)>=0)!==R.switchStance);   // is it the leading end that is down
 function pressStep(dt){
-  const pIn=(!R.loading&&R.popT<=0)?R.pressIn:0, sg=pIn>0?1:pIn<0?-1:0;
+  const pIn=(!R.loading&&R.popT<=0&&!R.commit)?R.pressIn:0, sg=pIn>0?1:pIn<0?-1:0;
   if(sg===0&&R.press===0){ R.pressWas=0; return; }
   if(sg!==R.pressWas){ R.pressWas=sg; if(sg!==0)R.pressEnd=sg*((Math.cos(R.slide)>=0)!==R.switchStance?1:-1); }
   R.press=moveToward(R.press,sg===0?0:Math.abs(pIn)*R.pressEnd,PRESS_RATE*dt);
@@ -84,8 +84,16 @@ const HALF_PI=Math.PI/2;
 // How much of a lean still falls on the edge it fell on in line, as the board comes round: all of it as far as square,
 // then over to the other edge by the time the stance changes hands, so that changing hands changes nothing.
 function slideLean(a){ const x=Math.abs(a); return x<=HALF_PI?1:Math.cos(Math.PI*clamp((x-HALF_PI)/(HALF_PI-SLIDE_WRAP),0,1)); }
+// Committed to the wake (see WAKE_COMMIT): on an edge, loading or popping, with the next crest ahead less than
+// WAKE_COMMIT seconds away. Let go of all three before the face and it is off again; on the face it stays as it was.
+function wakeCommit(){
+  const vx=R.vel.x, sx=vx>0?R.pos.x:-R.pos.x, xc=crestX(boatZ-STERN_OFF-R.pos.z), ahead=sx<-xc?-xc-sx:sx<xc?xc-sx:-1;
+  if(!(ahead>=0&&ahead<Math.abs(vx)*WAKE_COMMIT))R.commit=false;
+  else if(Math.abs(R.steer)>=COMMIT_EDGE||R.loading||R.popT>0)R.commit=true;
+  else if(ahead>WAKE_FACE)R.commit=false;
+}
 function boardStep(dt){
-  const free=!R.loading&&R.popT<=0, sIn=free?R.slideIn:0;   // a rider loading the line, or popping, is doing neither
+  const free=!R.loading&&R.popT<=0&&!R.commit, sIn=free?R.slideIn:0;   // a rider loading the line, popping, or committed to the wake, is doing neither
   if(sIn===0&&R.slide===0&&R.slideVel===0)return;
   // home: the nearest way of riding in line. fin: how hard the edge holds the board there, while it is more along than across
   // Pressed (pr: how much of a press it is), the board is on one end: the fins are out, it turns freely under a held
@@ -93,7 +101,8 @@ function boardStep(dt){
   const ap=Math.abs(R.press), pr=ap===0?0:smoothstep(0.3,0.7,ap);
   const a=R.slide, home=Math.abs(a)>HALF_PI?(a>0?Math.PI:-Math.PI):0, fin=Math.abs(R.steer)*Math.max(0,Math.cos(2*a))*(1-pr);
   let acc, top=SLIDE_RATE;
-  if(sIn!==0){ acc=SLIDE_W*SLIDE_W*(-sIn*SLIDE_HOLD-a)-2*SLIDE_W*R.slideVel-SLIDE_FIN*SLIDE_FIN*fin*(a-home);
+  if(sIn!==0){ const way=sIn<0?1:-1, tgt=a*way>SLIDE_ON?way*(Math.PI+SLIDE_HOLD):-sIn*SLIDE_HOLD;   // past SLIDE_ON and going on round: on to the next square
+    acc=SLIDE_W*SLIDE_W*(tgt-a)-2*SLIDE_W*R.slideVel-SLIDE_FIN*SLIDE_FIN*fin*(a-home);
     if(pr>0){ top=SLIDE_RATE*lerp(1,PRESS_SPIN,pr); acc=lerp(acc,PRESS_TURN*(-sIn*top-R.slideVel),pr); } }
   else { const w=Math.sqrt(SLIDE_BACK*SLIDE_BACK*(1-PRESS_LOOSE*pr)+SLIDE_FIN*SLIDE_FIN*fin); acc=-w*w*(a-home)-2*w*R.slideVel; }
   R.slideVel=clamp(R.slideVel+clamp(acc,-SLIDE_ACC,SLIDE_ACC)*dt,-top,top);
@@ -115,7 +124,7 @@ function surfaceTrick(name,pts,sub){
   SESSION.score+=pts; if(pts>SESSION.best){ SESSION.best=pts; SESSION.bestName=name; }
   showTrick(name,`+${pts}`,sub,false); updateSessionHUD();
 }
-function boardClear(){ R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; R.press=0; R.pressEnd=0; R.pressWas=0; }
+function boardClear(){ R.commit=false; R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; R.press=0; R.pressEnd=0; R.pressWas=0; }
 function resetRider(){
   const p=pylonPos();
   R.state='riding'; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
@@ -151,7 +160,7 @@ function stepRider(dt){
     edgeStep(dt);
     const vx=R.vel.x,vz=R.vel.z; const sp=Math.hypot(vx,vz);
     if(sp>0.5)R.travelYaw=Math.atan2(vx,vz);
-    pressStep(dt); boardStep(dt); reachStep(dt);
+    wakeCommit(); pressStep(dt); boardStep(dt); reachStep(dt);
     // the board points down the carve line plus its slide; turned across the flow the edge has less to turn it with
     const ss=Math.sin(R.slide), across=ss*ss;
     const yaw=R.travelYaw+R.steer*EDGE_MAX*(1-across)+R.slide; R.boardYaw=yaw;
