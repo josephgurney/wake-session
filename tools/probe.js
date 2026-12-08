@@ -682,7 +682,8 @@ export function camMeasure(edge = CAM_SPEC.edge) {
 //              the middle of the frame; and where they will come down is in the picture all the way down
 //   Filmer, Classic, Long lens   the speed blur stays off the rider wherever they are in the frame
 //   Helmet     the head hidden in the main picture only, and always behind the lens; no framing (it looks where the
-//              rider looks)
+//              rider looks). The reflection keeps the head, and so does the shadow, also when the main picture's
+//              render is the one that draws the shadow map (Low: no reflection goes before it)
 //   all        finite, no jump of the camera except at a cut (a change of camera, the reset after a bail)
 // In a bail the first bailGrace seconds may lose the head or the board (the body is thrown; the camera is easing back).
 // Returns { bad, modes, notes }: bad is what's wrong, modes the numbers per camera.
@@ -809,19 +810,44 @@ export function checkCamera() {
       lap(id);
     }
 
-    // the helmet hides the head in the main picture only: the reflection (drawn first) keeps it, and it is back after
+    // the helmet hides the head in the main picture only: the reflection keeps it, the shadow keeps it, and it is back
+    // after. What each draw was given is read where it is made: for the skinned rider the size of the head's bone in the
+    // matrices a mesh is drawn with (shadow pass, reflection, picture); for the primitive one whether the head is
+    // switched on as each render is called.
     resetRider(); cam.mode = CAMS.findIndex(c => c.id === 'helmet'); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
-    const drawn = [], rr = renderer.render, spy = function (s, c) { if (s === scene) drawn.push(camHeadShown()); return rr.call(this, s, c); };
-    renderer.render = spy;
-    try { renderReflection(); renderPost(); } finally { renderer.render = rr; }
-    if (!drawn.length || drawn[drawn.length - 1]) bad.push('helmet: the head is drawn in the main picture');
-    if (drawn.slice(0, -1).some(v => !v)) bad.push('helmet: the head is missing from the reflection');
+    const hb = RIG.ready && RIG.bones.head, rr = renderer.render, rb = renderer.renderBufferDirect;
+    const watch = fn => {
+      const seen = { shadow: [], refl: [], picture: [] };
+      if (hb) renderer.renderBufferDirect = function (c, sc, g, m, o, gr) {
+        if (o && o.isSkinnedMesh && o.skeleton) { const i = o.skeleton.bones.indexOf(hb), bm = o.skeleton.boneMatrices;
+          if (i >= 0) (sc === null ? seen.shadow : c === camera ? seen.picture : seen.refl).push(Math.hypot(bm[i * 16], bm[i * 16 + 1], bm[i * 16 + 2]) > 0.5); }
+        return rb.call(this, c, sc, g, m, o, gr);
+      };
+      else renderer.render = function (s, c) { if (s === scene) (c === camera ? seen.picture : seen.refl).push(camHeadShown()); return rr.call(this, s, c); };
+      try { fn(); } finally { renderer.render = rr; renderer.renderBufferDirect = rb; }
+      return seen;
+    };
+    const whole = a => a.every(v => v), none = a => a.length > 0 && a.every(v => !v), MH = modes.helmet;
+    // a frame as the game draws it: the reflection first where there is one, and the shadow map in whichever comes first
+    const fr = watch(() => { renderer.shadowMap.needsUpdate = true; renderReflection(); renderPost(); });
+    if (!none(fr.picture)) bad.push('helmet: the head is drawn in the main picture');
+    if (!whole(fr.refl)) bad.push('helmet: the head is missing from the reflection');
+    if (!whole(fr.shadow)) bad.push('helmet: the shadow is drawn without the head');
     if (!camHeadShown()) bad.push('helmet: the head stays hidden after the frame');
     if (!(post.uniforms.uFish.value > 0)) bad.push('helmet: no fisheye on its picture');
+    // ... and with nothing drawn before the main picture (Low has no reflection): that render draws the shadow map itself,
+    // so the head has to come off between its shadow pass and its picture
+    const lo = watch(() => { renderer.shadowMap.needsUpdate = true; renderPost(); });
+    if (MH) MH.shadow = { draws: lo.shadow.length, withHead: lo.shadow.filter(v => v).length, pictureDraws: lo.picture.length, pictureWithHead: lo.picture.filter(v => v).length, reflectionDraws: fr.refl.length };
+    if (!none(lo.picture)) bad.push('helmet: the head is drawn in the main picture when that render also draws the shadow map');
+    if (hb && !lo.shadow.length) notes.push('helmet: no shadow pass in the main render here, the shadow\'s head not checked');
+    else if (hb && !whole(lo.shadow)) bad.push(`helmet: the shadow is drawn without the head when the main picture's render draws the shadow map (${lo.shadow.filter(v => !v).length} of ${lo.shadow.length} draws)`);
+    else if (!hb) notes.push('helmet: the primitive rider\'s head is switched off for the whole of a render, so on Low its shadow has no head (the skinned rider\'s keeps it)');
+    if (!camHeadShown()) bad.push('helmet: the head stays hidden after a frame that drew its own shadow map');
     // any other view (the probe's overhead shots, a peek) gets a clean lens and the whole rider
-    camera.position.x += 3; drawn.length = 0; renderer.render = spy;
-    try { renderPost(); } finally { renderer.render = rr; camera.position.x -= 3; }
-    if (post.uniforms.uFish.value !== 0 || post.uniforms.uBlur.value !== 0 || post.uniforms.uDropN.value !== 0 || !drawn[0]) bad.push('a view that is not the game camera\'s gets its lens or loses the head');
+    camera.position.x += 3;
+    let other; try { other = watch(() => renderPost()); } finally { camera.position.x -= 3; }
+    if (post.uniforms.uFish.value !== 0 || post.uniforms.uBlur.value !== 0 || post.uniforms.uDropN.value !== 0 || !other.picture.length || !whole(other.picture)) bad.push('a view that is not the game camera\'s gets its lens or loses the head');
     lap('head');
   } finally {
     delete performance.now;

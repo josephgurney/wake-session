@@ -237,6 +237,24 @@ function riderHead(show){
   if(RIG.ready&&RIG.bones.head)RIG.bones.head.scale.setScalar(show?1:1e-4);
   else if(P.head)P.head.visible=show&&!RIG.ready;
 }
+// For the skinned rider that has to happen inside the main picture's render, not before it. three writes a skeleton's
+// matrices once per render (and not again in a render that follows one with a shadow pass), then reads them at each
+// draw. So a bone shrunk before the render is either too early or too late: on Low, where no reflection is drawn first,
+// that render draws the shadow map too and the shadow on the water loses its head; on Medium and High the reflection's
+// render has already written the matrices, whole, and the picture keeps the head. riderHeadLate(true) arms the rider's
+// own meshes instead: as the first of them comes up to be drawn in the picture (the shadow pass is over by then) the
+// bone is shrunk and the matrices written again. riderHeadLate(false), then riderHead(true), after the render. Returns
+// false if there is no skinned head to do it to (the primitive rider: riderHead(false) before the render, as before).
+const HEADS={meshes:null,late:false,stamp:0};
+function riderHeadLate(on){
+  const b=RIG.ready&&RIG.bones.head; if(!b)return false;
+  if(!HEADS.meshes){ HEADS.meshes=[];
+    rider.traverse(o=>{ if(!(o.isSkinnedMesh&&o.skeleton&&o.skeleton.bones.includes(b)))return; HEADS.meshes.push(o);
+      o.onBeforeRender=function(){ if(!HEADS.late)return;
+        if(b.scale.x>0.5){ b.scale.setScalar(1e-4); b.updateMatrixWorld(true); HEADS.stamp++; }
+        const sk=this.skeleton; if(sk.headStamp!==HEADS.stamp){ sk.headStamp=HEADS.stamp; sk.update(); } }; }); }
+  HEADS.late=on&&HEADS.meshes.length>0; return HEADS.late;
+}
 
 function updateCamera(dt,snap){
   snap=snap||cam.snap; cam.snap=false;
