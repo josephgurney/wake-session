@@ -122,6 +122,7 @@ if (boot === 'ok') {
   await run('checkTrough', () => PRB.checkTrough());
   await page.evaluate(() => { [window.physics, window.gatherInput] = window.__phys; });
   await run('checkCamera', () => PRB.checkCamera());
+  await run('checkPose', () => PRB.checkPose());
   await run('checkLens', () => PRB.checkLens());
   await run('checkLook', () => PRB.checkLook());
 
