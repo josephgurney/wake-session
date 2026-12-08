@@ -2072,7 +2072,7 @@ function flickDevs(F) {
     grab(name, on) { F.key({ Melon: 'KeyA', Indy: 'KeyD', Nose: 'KeyW', Tail: 'KeyS' }[name], on); },
     slide(dir) { F.key('KeyE', dir > 0); F.key('KeyQ', dir < 0); }, press(dir) { this.vert(dir); },
     handle(v) { F.key('ShiftLeft', v > 0); F.key('KeyX', v < 0); } };
-  const thumbs = { name: 'touch', settle: 56, fl: null,
+  const thumbs = { name: 'touch', settle: 56, flicks: true, popAt: null, fl: null,
     steer(v) { stick(-60 * v, 0); }, vert(v) { stick(0, -60 * v); },
     load(on) { if (on) { if (!F.ptr[2]) F.down(2, F.pad0[0], F.pad0[1]); } else { F.up(2); this.fl = null; } },
     frame() { if (this.fl && F.ptr[2]) F.move(2, F.ptr[2].x + this.fl[0], F.ptr[2].y + this.fl[1]); },
@@ -2104,8 +2104,10 @@ function flickDevs(F) {
 // { charge, after }; o.grab is held from 0.15 to 0.75 s; o.each(phase) runs every frame. Returns how it ended, what was
 // called, and what was wound in as a share of what the takeoff allows.
 function flickCut(F, dev, o = {}) {
+  // a flick starts a tenth of a second before the thumb lifts: when that will be is found by riding the same cut plainly first
+  if (o.rot && dev.flicks && dev.popAt == null) dev.popAt = flickCut(F, dev, {}).inN;
   F.reset(); if (dev.name === 'pad') F.padOn(true);
-  let phase = 'settle', n = 0, off = 0, res = 'no jump', airT = 0, popped = null, wake = null, began = false, tuck = false, gone = false, power = 1; const L = { spin: 0, flip: 0, roll: 0 }, grabs = {};
+  let phase = 'settle', n = 0, inN = 0, off = 0, res = 'no jump', airT = 0, popped = null, wake = null, began = false, tuck = false, gone = false, power = 1; const L = { spin: 0, flip: 0, roll: 0 }, grabs = {};
   // which way a roll is thrown: the bench cuts in toward the left of the screen riding regular, so the tail (a backroll) is to the right
   const way = o.rot === 'backroll' ? 1 : o.rot === 'frontRoll' ? -1 : 0;
   for (let i = 0; i < 60 * 30; i++) {
@@ -2114,7 +2116,7 @@ function flickCut(F, dev, o = {}) {
     if (phase === 'out') { dev.steer(-1); if (R.pos.x < -(xc + 6)) { phase = 'coast'; dev.steer(0); } }
     else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; dev.steer(1); dev.load(true, o.rot); } }
     else if (phase === 'in') {
-      if (o.rot && (-xc - R.pos.x) / Math.max(R.vel.x, 0.1) < 0.12) dev.lipSoon(o.rot, way);   // an eighth of a second from the crest
+      inN++; if (o.rot && dev.flicks && inN >= dev.popAt - 5) dev.lipSoon(o.rot, way);
       if (R.state === 'air') { dev.load(false); dev.steer(0); phase = 'air'; }
       else if (R.vySurf > 1.5 && R.pos.x < 0) { dev.lipNow(o.rot, way); dev.load(false); dev.steer(0); phase = 'off'; }
     }
@@ -2135,7 +2137,7 @@ function flickCut(F, dev, o = {}) {
   }
   const reason = F.shown.filter(s => s[3]).map(s => s[0]).join(' | '), called = F.shown.filter(s => !s[3]).map(s => s[0]).join(' | ');
   F.release(); F.tick(10); if (dev.name === 'pad') F.padOn(false);
-  return { res, called, reason, airT: r3(airT), popped, wake, spin: r3(L.spin / (ROT.spin.Lmax * power)), flip: r3(L.flip / (ROT.flip.Lmax * power)), roll: r3(L.roll / (ROT.roll.Lmax * power)), grabs };
+  return { res, called, reason, inN, airT: r3(airT), popped, wake, spin: r3(L.spin / (ROT.spin.Lmax * power)), flip: r3(L.flip / (ROT.flip.Lmax * power)), roll: r3(L.roll / (ROT.roll.Lmax * power)), grabs };
 }
 
 // Simple, frame for frame: three scripted rides (keys, the v0.12 touch buttons, a v0.12 gamepad), every frame's R inputs

@@ -151,17 +151,21 @@ const FLICK={
   DEAD:0.035, DEAD_PX:18,        // the handle: a slow drag this far down or up is nothing yet,
   RANGE:0.13, RANGE_PX:60,       // and this far is all of it
   HANDLE_V:0.6,                  // of MIN: a thumb moving faster than this is flicking, not hauling on the handle
+  GRAB:0.04, GRAB_PX:20,         // in the air: the thumb dragged this far from where it landed picks a grab by which way,
+  GRAB_KEEP:1.3,                 // and the pick stands until another way leads it by this much
 };
-const FV={min:0,full:0,swipe:0,dead:0,range:0,hv:0};   // the same, in px for this screen
+const FV={min:0,full:0,swipe:0,dead:0,range:0,hv:0,grab:0};   // the same, in px for this screen
 function flickSize(){
   const u=clamp(Math.min(innerWidth,innerHeight),320,800);
   FV.min=Math.max(FLICK.MIN*u,FLICK.MIN_PX); FV.full=FV.min*FLICK.FULL; FV.hv=FV.min*FLICK.HANDLE_V;
   FV.swipe=Math.max(FLICK.SWIPE_DIST*u,FLICK.SWIPE_PX); FV.dead=Math.max(FLICK.DEAD*u,FLICK.DEAD_PX); FV.range=Math.max(FLICK.RANGE*u,FLICK.RANGE_PX);
+  FV.grab=Math.max(FLICK.GRAB*u,FLICK.GRAB_PX);
 }
 flickSize(); addEventListener('resize',flickSize);
-// The right thumb. mode: 0 up, 1 down on the water (load), 2 swiped (slide), 4 down and meaning nothing. st, sx, sy are
-// its last sixteen samples, a ring written in place: nothing here is made new while a thumb is down.
-const FL={id:null,mode:0,x0:0,y0:0,x:0,y:0,t0:0,load0:0,commit0:false,handle:0,fx:0,fy:0,ft:0,grab:0,n:0,
+// The right thumb. mode: 0 up, 1 down on the water (load), 2 swiped (slide), 3 down in the air (a grab), 4 down and
+// meaning nothing. grab: 0 none, 1 indy, 2 melon, 3 nose, 4 tail. st, sx, sy are its last sixteen samples, a ring
+// written in place: nothing here is made new while a thumb is down.
+const FL={id:null,mode:0,x0:0,y0:0,x:0,y:0,t0:0,load0:0,commit0:false,handle:0,fx:0,fy:0,ft:0,grab:0,far:false,n:0,
   st:new Float64Array(16),sx:new Float32Array(16),sy:new Float32Array(16)};
 const SW={dir:0,need:0,held:false,prev:0,t:0,out:0};                    // a swipe: which way, how many half turns are still owed, the slide input it makes
 const FQ={on:false,go:false,axis:0,dir:0,sgn:0,val:0,t:0,flip:0,roll:0};   // a flick thrown and waiting for the air: axis 1 a roll (R.flipIn), 2 a flip (R.rollIn)
@@ -187,6 +191,14 @@ function flickRead(e){
   if(Math.abs(dy)>=Math.abs(dx)){ FQ.axis=2; FQ.dir=dy<0?1:-1; }   // up the glass a front flip, down it a tantrum
   else { FQ.axis=1; FQ.dir=dx<0?1:-1; }                            // across it a roll that way, + to the left
 }
+// In the air the thumb is the free hand: down is a grab, an indy where it lands, and dragged it is the grab that way
+// (up the nose, down the tail, left a melon, right an indy). One at a time, as the hand is one hand.
+function flickGrab(dx,dy){
+  const ax=Math.abs(dx), ay=Math.abs(dy);
+  if(Math.max(ax,ay)<FV.grab)return;   // not far enough to say: whatever it was, it still is
+  const k=FLICK.GRAB_KEEP, across=FL.grab===2||(FL.grab===1&&FL.far)?ax*k>=ay:FL.grab>=3?ax>=ay*k:ax>=ay;
+  FL.grab=across?(dx<0?2:1):(dy<0?3:4); FL.far=true;
+}
 function flickLetGo(){ FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0; SW.need=0; SW.held=false; SW.out=0; FQ.on=false; FQ.flip=FQ.roll=0; }
 {
   const zone=document.getElementById('flick-pad');
@@ -195,12 +207,14 @@ function flickLetGo(){ FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0; SW.need=0;
     begin(); e.preventDefault();
     FL.n=0; flickSample(e); FL.x0=FL.fx=e.clientX; FL.y0=FL.fy=e.clientY; FL.t0=e.timeStamp; FL.handle=0; FL.grab=0;
     if(R.state==='riding'){ FL.mode=1; FL.load0=R.load; FL.commit0=R.commit; R.loading=true; }   // as Space going down
+    else if(R.state==='air'){ FL.mode=3; FL.grab=1; FL.far=false; }
     else FL.mode=4;
   });
   zone.addEventListener('pointermove',e=>{
     if(e.pointerId!==FL.id)return; flickSample(e);
     // a swipe, while it can still be one: not into a wake the rider was already committed to when the thumb landed
     if(FL.mode===1&&e.timeStamp-FL.t0<=FLICK.SWIPE&&R.state==='riding'&&!FL.commit0&&flickAcross(FL.x-FL.x0,FL.y-FL.y0)){ FL.mode=2; flickSwipe(FL.x-FL.x0); }
+    else if(FL.mode===3)flickGrab(FL.x-FL.x0,FL.y-FL.y0);
   });
   const end=(e,lost)=>{
     if(e.pointerId!==FL.id)return; const mode=FL.mode; FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0;
@@ -223,6 +237,7 @@ function flickStep(){
     else if(dt>0&&Math.hypot(FL.x-FL.fx,FL.y-FL.fy)<FV.hv*dt){ const dy=FL.y-FL.y0, a=Math.abs(dy); FL.handle=a<=FV.dead?0:(dy>0?1:-1)*Math.min(1,(a-FV.dead)/(FV.range-FV.dead)); }
   }
   FL.fx=FL.x; FL.fy=FL.y; FL.ft=now;
+  if(FL.mode===3&&R.state!=='air'){ FL.mode=4; FL.grab=0; }   // the grab is over when the air is: a thumb still down means nothing until it lifts
   if(!riding||now<SW.t){ SW.need=0; SW.held=false; if(FL.mode===2)FL.mode=4; }
   else if(SW.need>0){ const a=Math.abs(R.slide);
     if(SW.prev<FLICK.SQUARE&&a>=FLICK.SQUARE)SW.need--; else if(!SW.held&&now-SW.t>FLICK.SWIPE_LIFE)SW.need=0;
@@ -254,8 +269,12 @@ function gatherFlick(){
   const pk=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0), rk=(keys.KeyE?1:0)-(keys.KeyQ?1:0);
   R.steerIn=clamp((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0)+sx,-1,1);
   R.steerStick=!(keys.ArrowLeft||keys.ArrowRight)&&(g.steer!==0||touch.steer!==0);
-  R.flipIn=clamp(pk+sv+FQ.flip,-1,1);
-  R.rollIn=clamp(rk+g.roll+FQ.roll,-1,1);
+  // in the air the left stick's up and down starts nothing: up tucks and down opens whichever flip or roll is turning
+  // (to the game, an input the way it turns is a tuck and one against it opens: js/11-game.js)
+  let tf=0, tr=0;
+  if(!riding&&sv!==0){ if(R.charge.flip===2&&R.L.flip!==0)tf=sv*Math.sign(R.L.flip); if(R.charge.roll===2&&R.L.roll!==0)tr=sv*Math.sign(R.L.roll); }
+  R.flipIn=clamp(pk+FQ.flip+tf,-1,1);
+  R.rollIn=clamp(rk+g.roll+FQ.roll+tr,-1,1);
   // on the water: up and down on the keys or a stick press an end, as in Simple; the board slides for Q and E, the
   // right stick, or a swipe. A key or stick still held from the air means nothing here until it has been let go.
   const pa=Math.abs(sv), press=pk!==0?pk:pa>PRESS_STICK&&pa>Math.abs(sx)?Math.sign(sv)*Math.min(1,(pa-PRESS_STICK)/(0.85-PRESS_STICK)):0;
