@@ -506,9 +506,10 @@ function looseUpdate(dt,tl,fresh){
   p.psi=SPX[S_PSI];
   // hands: the pass round the back as before, eased; the trailing hand comes off on a relaxed toeside, and after a
   // heavy landing (toward the water) or one off axis (out, for balance)
-  const easy=riding&&l<0.15&&!R.loading&&R.landComp<0.05;
-  if(easy&&eS<-0.55&&tnS<1.2)LS.toeT=Math.min(1,LS.toeT+dt); else LS.toeT=Math.max(0,LS.toeT-4*dt);
-  if(LS.toeT>=0.6)LS.toeOff=true; else if(!(easy&&eS<-0.35&&tnS<1.9))LS.toeOff=false;
+  // (relaxed: not loading, the line not hauling, and not cutting hard across, which is when both hands are wanted)
+  const easy=riding&&l<0.15&&!R.loading&&R.landComp<0.05, across=Math.abs(R.vel.x);
+  if(easy&&eS<-0.55&&tnS<1.2&&across<3.4)LS.toeT=Math.min(1,LS.toeT+dt); else LS.toeT=Math.max(0,LS.toeT-4*dt);
+  if(LS.toeT>=0.8)LS.toeOff=true; else if(!(easy&&eS<-0.35&&tnS<1.9&&across<4.3))LS.toeOff=false;
   LS.offT=Math.max(0,LS.offT-dt);
   const offLand=LS.offT>0?smoothstep(0,0.1,LS.offT):0, offToe=LS.toeOff?1:0, off=Math.max(offLand,offToe);
   p.off=off; p.offKind=offLand>offToe?LS.offKind:0;
@@ -657,8 +658,10 @@ function solveLoose(p){
   // Whatever way an elbow is told to point, there is a place for the hand (in line with it) where that says nothing
   // and the elbow would flip; so each elbow follows its bidding only as fast as the bidding is clear, and otherwise
   // stays where it was.
-  const poleF=_l2.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,0.45).addScaledVector(C,-0.2*k);
-  const poleB=_l3.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,-0.45).addScaledVector(C,-0.2*k);
+  // On a toeside, with the handle held in at the hip, they tuck in by the ribs and point back.
+  const tuck=clamp(-SPX[S_ES],0,1), pa=0.45-0.3*tuck, pc=-(0.2+0.5*tuck)*k;
+  const poleF=_l2.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,pa).addScaledVector(C,pc);
+  const poleB=_l3.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,-pa).addScaledVector(C,pc);
   if(gr>0){ const front=GRAB_STYLE[gp.name].front; _pt.copy(axis).multiplyScalar(front?1:-1).addScaledVector(C,-0.6).addScaledVector(torsoDir,-0.2).normalize();
     (front?poleF:poleB).lerp(_pt,gr); }
   elbowPole(Jx.poleF,poleF,Jx.shF,Jx.handF,Jx.elF,p.dt,snap); elbowPole(Jx.poleB,poleB,Jx.shB,Jx.handB,Jx.elB,p.dt,snap);
