@@ -157,7 +157,7 @@ const handle=new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.018,0.36,8),mat(0
 const ropeSegs=[]; {const m=mat(0xe8e4d8,{roughness:0.9});for(let i=0;i<16;i++){const s=new THREE.Mesh(new THREE.CylinderGeometry(0.011,0.011,1,5),m);scene.add(s);ropeSegs.push(s);}}
 
 // joints, all in rider space: board along z (nose +z), chest facing -x, feet locked in the bindings
-const makeJoints=()=>({hips:V3(),hipF:V3(),hipB:V3(),kneeF:V3(),kneeB:V3(),footF:V3(0,0.07,0.26),footB:V3(0,0.07,-0.26),sh:V3(),shF:V3(),shB:V3(),elF:V3(),elB:V3(),handF:V3(),handB:V3(),head:V3(),C:V3(),torsoDir:V3(),axis:V3(),handle:V3(),handleAxis:V3(),look:V3(),headUp:V3(0,1,0),headLeft:V3(0,0,1),poleF:V3(),poleB:V3(),kneePoleF:V3(),kneePoleB:V3(),ropeH:V3(0,0,1),phi:0,holdF:1,holdB:1,gripS:1,boardQ:new THREE.Quaternion(),grabPt:V3()});
+const makeJoints=()=>({hips:V3(),hipF:V3(),hipB:V3(),kneeF:V3(),kneeB:V3(),footF:V3(0,0.07,0.26),footB:V3(0,0.07,-0.26),sh:V3(),shF:V3(),shB:V3(),elF:V3(),elB:V3(),handF:V3(),handB:V3(),head:V3(),C:V3(),torsoDir:V3(),axis:V3(),handle:V3(),handleAxis:V3(),look:V3(),headUp:V3(0,1,0),headLeft:V3(0,0,1),poleF:V3(),poleB:V3(),kneePoleF:V3(),kneePoleB:V3(),ropeH:V3(0,0,1),phi:0,holdF:1,holdB:1,gripS:1,crane:V3(),boardQ:new THREE.Quaternion(),grabPt:V3()});
 const J=makeJoints();   // the physics pose (see JD below for the pose that is shown)
 const FACING=-1; // regular stance: chest faces local -x
 const COM_H=0.9;  // the centre of mass, this far above the board standing: in the air the body turns about it, not the feet
@@ -366,8 +366,8 @@ const POSE_N=13, POSTURES=new Float32Array([
   /* heelside loaded */  0.08,-0.04, 0.14, 0.34,-0.10,   0.05, 1.00, 0.34, 0.05,-0.05, 1.03, 0.8,  0,
   /* flat riding     */  0.00, 0.00,-0.08, 0.30,-0.15,  -0.02, 0.70, 0.33, 0.00, 0.03, 0.94, 0.6,  0,
   /* flat loaded     */  0.03,-0.02, 0.20, 0.36,-0.26,   0.06, 0.72, 0.30, 0.03,-0.03, 0.98, 0.6,  0,
-  /* toeside riding  */ -0.09, 0.01, 0.00, 0.24, 0.10,  -0.15, 0.22, 0.22,-0.05, 0.02, 0.90, 0.5, -0.05,
-  /* toeside loaded  */ -0.11,-0.01, 0.14, 0.28, 0.06,  -0.09, 0.25, 0.20,-0.06,-0.02, 0.93, 0.5, -0.05,
+  /* toeside riding  */ -0.10, 0.01,-0.10, 0.24, 0.10,  -0.15, 0.22, 0.22,-0.05, 0.02, 0.90, 0.5, -0.10,
+  /* toeside loaded  */ -0.12,-0.01, 0.06, 0.28, 0.06,  -0.09, 0.25, 0.20,-0.06,-0.02, 0.93, 0.5, -0.10,
   /* in the air      */ -0.02, 0.03, 0.00, 0.30,-0.15,   0.00, 0.80, 0.26, 0.06, 0.02, 0.90, 0.35, 0]);
 const PV=new Float64Array(POSE_N);
 // the blend: eK and eS are the edge (-1 toeside .. +1 heelside) as the knees and as the shoulders have it, l the load
@@ -501,7 +501,10 @@ function looseUpdate(dt,tl,fresh){
   p.ext=PV[10]-0.05*soft; p.armOut=clamp(SPX[S_ARM],-0.03,0.07); p.armUp=clamp(SPX[S_AU],-0.2,0.08);
   p.idleYaw=A*(0.05*Math.sin(0.83*t+1)+0.03*Math.sin(2.1*t)); p.idlePitch=A*0.025*Math.sin(0.7*t+2.2);
   // the chest turns to the rope as far as the posture opens it; loading winds the shoulders against the line
-  SPT[S_PSI]=clamp(phi,-Math.PI/2,Math.PI/2)*PV[6]*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
+  // (Seen from the helmet, the lens rides a hand's width ahead of the eyes, which on a toeside with the chest across
+  // the board is inside the lead shoulder: for that camera alone the chest stays more open, as it was before v0.11.)
+  const open=Math.max(PV[6],CAMS[cam.mode].id==='helmet'&&st!=='bail'?HELMET_OPEN:0);
+  SPT[S_PSI]=clamp(phi,-Math.PI/2,Math.PI/2)*open*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
   if(snap)springSnap(S_PSI); else springStep(S_PSI);
   p.psi=SPX[S_PSI];
   // hands: the pass round the back as before, eased; the trailing hand comes off on a relaxed toeside, and after a
@@ -578,7 +581,7 @@ function outOfBody(Jx,v,r,w){
 }
 // Lifts the handle until the first metre of rope is a thigh's thickness clear of this thigh (hip to knee): the nearest
 // points of the two segments, and up the body line by what is missing.
-const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG;
+const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG, HELMET_OPEN=0.7;
 function ropeOverThigh(Jx,p,hip,knee){
   const d1=_l5.subVectors(p.pylon,Jx.handle).normalize(), d2=_l6.subVectors(knee,hip), r=_g2.subVectors(Jx.handle,hip);
   const e=d2.lengthSq(), f=d2.dot(r), c=d1.dot(r), b=d1.dot(d2), den=e-b*b; if(e<1e-6)return;
@@ -682,6 +685,11 @@ function solveLoose(p){
   const lev=0.8*smoothstep(0.1,0.6,torsoDir.dot(p.up)), u1=_l3.copy(torsoDir).lerp(p.up,lev); u1.addScaledVector(look,-u1.dot(look));
   if(u1.lengthSq()>1e-4){ u1.normalize(); const ang=Math.acos(clamp(u0.dot(u1),-1,1)), lim=30*DEG; u0.lerp(u1,ang>lim?lim/ang:1).normalize(); }
   Jx.headUp.copy(u0); Jx.headLeft.crossVectors(u0,look);
+  // looking right over a shoulder, the neck cranes: the head comes forward of the chest and a little off that shoulder
+  // (which also keeps the eyes, and the helmet camera with them, out of the shoulder they are looking over)
+  const cw=smoothstep(40*DEG,75*DEG,Math.abs(yaw))*k, cs=yaw<0?-1:1;
+  Jx.crane.copy(C).multiplyScalar(0.6*cw).addScaledVector(axis,-0.3*cs*cw);
+  Jx.head.addScaledVector(Jx.crane,0.1);
 }
 // out: the way this elbow points this frame. want: the way it is told to; el: where the elbow was last frame.
 function elbowPole(out,want,sh,hand,el,dt,snap){
@@ -715,7 +723,7 @@ function looseFromRag(dt){
 const RIG={ready:false,bones:{},rest:{},rd:{},wq:{},wp:{},curl:{},grip:1,wetMats:[]};
 const RX=V3(1,0,0), RY=V3(0,1,0), RZ=V3(0,0,1);
 const _fa=V3(),_fb=V3(),_fc=V3(),_ga=V3(),_gb=V3(),_gc=V3(),_fm1=new THREE.Matrix4(),_fm2=new THREE.Matrix4(),_rq=new THREE.Quaternion(),_rq2=new THREE.Quaternion();
-const _r1=V3(),_r2=V3(),_r3=V3(),_r4=V3(),_r5=V3(),_r6=V3(),_r7=V3(),_r8=V3(),_r9=V3(),_rbu=V3();
+const _r1=V3(),_r2=V3(),_r3=V3(),_r4=V3(),_r5=V3(),_r6=V3(),_r7=V3(),_r8=V3(),_r9=V3(),_r10=V3(),_rbu=V3();
 // rotation carrying the frame (main axis a1, second axis b1) onto (a2, b2)
 function frameQuat(a1,b1,a2,b2,out){
   _fa.copy(a1).normalize(); _fb.copy(b1).addScaledVector(_fa,-b1.dot(_fa)).normalize(); _fc.crossVectors(_fa,_fb);
@@ -821,7 +829,7 @@ function rigSpine(Jx){
   frameQuat(R.rd.spine_02,RX,_r5.copy(axis).lerp(torso,0.9).normalize(),_r6.copy(hipL).lerp(shL,0.85).normalize(),q); setWorld('spine_02',q);
   frameQuat(R.rd.spine_03,RX,torso,shL,q); setWorld('spine_03',q);
   const look=toM(Jx.look,_r7), hUp=toM(Jx.headUp,_r8);
-  frameQuat(R.rd.neck_01,RX,_r5.copy(torso).multiplyScalar(0.7).addScaledVector(hUp,0.3),_r6.copy(shL).lerp(toM(Jx.headLeft,_r9),0.5),q); setWorld('neck_01',q);
+  frameQuat(R.rd.neck_01,RX,_r5.copy(torso).multiplyScalar(0.7).addScaledVector(hUp,0.3).add(toM(Jx.crane,_r10)),_r6.copy(shL).lerp(toM(Jx.headLeft,_r9),0.5),q); setWorld('neck_01',q);
   frameQuat(RZ,RY,look,hUp,q); setWorld('head',q);
   setWorld('clavicle_l',R.wq.spine_03); setWorld('clavicle_r',R.wq.spine_03);
   fk('spine_01'); fk('spine_02'); fk('spine_03'); fk('clavicle_l'); fk('clavicle_r'); fk('upperarm_l'); fk('upperarm_r'); fk('thigh_l'); fk('thigh_r');
