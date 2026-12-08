@@ -42,12 +42,12 @@ function setScheme(v,save){
     // nothing held carries over from one scheme to the other
     R.loading=false; R.popRequest=false; for(const k in R.grabHeld)R.grabHeld[k]=false;
     touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; touch.setHandle(0);
-    gpLoading=false; airHeld.slide=airHeld.press=false; }
+    gpLoading=false; airHeld.slide=airHeld.press=false; flickLetGo(); }
   document.body.classList.toggle('flick',scheme==='flick'); document.body.classList.toggle('simple',scheme==='simple');
   for(const el of document.querySelectorAll('input[name="set-controls"]'))el.checked=el.value===scheme;
   if(save){ try{ localStorage.setItem(SCHEME_KEY,scheme); }catch(_){} }
 }
-function gatherInput(){ gatherSimple(); }
+function gatherInput(){ if(scheme==='simple')gatherSimple(); else gatherFlick(); }
 
 // ---------- Simple: v0.12, as it was ----------
 let gpLoading=false, gpPrevButtons=[]; const GP={steer:0,flip:0,roll:0,handle:0};
@@ -126,5 +126,143 @@ function enableTouch(){ if(touch.active)return; touch.active=true; document.body
   if(isTouchDevice)enableTouch();
   window.addEventListener('pointerdown',e=>{ if(e.pointerType==='touch')enableTouch(); },{passive:true});
   window.addEventListener('blur',()=>{ touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; });
+}
+
+// ---------- Flick ----------
+// The left thumb is the board, on the same floating stick as ever. The right thumb has the right half of the glass
+// (#flick-pad) and four things to say on the water, told apart by how the thumb moves and never by a clock or a second
+// finger: down and up again is load and pop; dragged slowly down or up while it is down hauls the handle in or lets it
+// out; lifted while it is still moving is a flick, a pop with a rotation thrown on it; and a quick stroke straight
+// across as it lands is a swipe, a slide and no load at all.
+//
+// The numbers a thumb is read by. Lengths are shares of the screen's short side (kept between 320 and 800 px, so a big
+// tablet does not ask for a bigger thumb), with a floor in px where a phone would make them too fine to hit.
+const FLICK={
+  WINDOW:100,                    // ms: the thumb's speed as it lifts is how far it went in its last tenth of a second
+  MIN:0.7, MIN_PX:340,           // short sides a second: lifted slower than this, it is a plain pop
+  FULL:2.5,                      // times that: from there up, the flick is all the rotation the takeoff allows
+  FLOOR:0.93,                    // and one only just fast enough is this much of it: a soft flick still gets round
+  WAIT:0.5,                      // s: a flick waits this long for the board to leave the water (a pop has 0.35 s to find the lip)
+  SWIPE:167,                     // ms: a swipe is travel across in the first sixth of a second of a touch,
+  SWIPE_DIST:0.06, SWIPE_PX:24,  // this far, and at least twice as far across as up or down
+  SWIPE_TAP:300,                 // ms: a touch that went that far across and is over inside this is a swipe too, never a pop with a roll on it
+  SQUARE:95*DEG,                 // a swipe keeps the board turning until it is past square, so lifted early it still comes round to a 180
+  SWIPE_LIFE:2,                  // s: and lets go if the board has not got there by then
+  DEAD:0.035, DEAD_PX:18,        // the handle: a slow drag this far down or up is nothing yet,
+  RANGE:0.13, RANGE_PX:60,       // and this far is all of it
+  HANDLE_V:0.6,                  // of MIN: a thumb moving faster than this is flicking, not hauling on the handle
+};
+const FV={min:0,full:0,swipe:0,dead:0,range:0,hv:0};   // the same, in px for this screen
+function flickSize(){
+  const u=clamp(Math.min(innerWidth,innerHeight),320,800);
+  FV.min=Math.max(FLICK.MIN*u,FLICK.MIN_PX); FV.full=FV.min*FLICK.FULL; FV.hv=FV.min*FLICK.HANDLE_V;
+  FV.swipe=Math.max(FLICK.SWIPE_DIST*u,FLICK.SWIPE_PX); FV.dead=Math.max(FLICK.DEAD*u,FLICK.DEAD_PX); FV.range=Math.max(FLICK.RANGE*u,FLICK.RANGE_PX);
+}
+flickSize(); addEventListener('resize',flickSize);
+// The right thumb. mode: 0 up, 1 down on the water (load), 2 swiped (slide), 4 down and meaning nothing. st, sx, sy are
+// its last sixteen samples, a ring written in place: nothing here is made new while a thumb is down.
+const FL={id:null,mode:0,x0:0,y0:0,x:0,y:0,t0:0,load0:0,commit0:false,handle:0,fx:0,fy:0,ft:0,grab:0,n:0,
+  st:new Float64Array(16),sx:new Float32Array(16),sy:new Float32Array(16)};
+const SW={dir:0,need:0,held:false,prev:0,t:0,out:0};                    // a swipe: which way, how many half turns are still owed, the slide input it makes
+const FQ={on:false,go:false,axis:0,dir:0,sgn:0,val:0,t:0,flip:0,roll:0};   // a flick thrown and waiting for the air: axis 1 a roll (R.flipIn), 2 a flip (R.rollIn)
+function flickSample(e){ const i=FL.n++&15; FL.st[i]=e.timeStamp; FL.sx[i]=FL.x=e.clientX; FL.sy[i]=FL.y=e.clientY; }
+function flickAcross(dx,dy){ const a=Math.abs(dx); return a>=FV.swipe&&a>=2*Math.abs(dy); }
+// a swipe: the load the touch began is handed back, and the board is asked round instead. A second one while the
+// first is still owed makes it two half turns
+function flickSwipe(dx){
+  const d=dx>0?1:-1;
+  R.loading=false; R.load=FL.load0;
+  if(SW.need>0&&SW.dir===d)SW.need++; else { SW.dir=d; SW.need=1; SW.prev=Math.abs(R.slide); }
+  SW.held=true; SW.t=simTime;
+}
+// the lift: how fast was the thumb going over its last tenth of a second, and which way. Where it was a tenth of a
+// second ago is its last sample from before then (a still thumb sends none), or the first there is of a shorter touch.
+function flickRead(e){
+  const t=e.timeStamp, n=Math.min(FL.n,16); let j=-1, dt=FLICK.WINDOW;
+  for(let k=1;k<=n;k++){ const i=(FL.n-k)&15; if(t-FL.st[i]>=FLICK.WINDOW){ j=i; break; } }
+  if(j<0){ if(n===0)return; j=(FL.n-n)&15; dt=Math.max(t-FL.st[j],16); }
+  const dx=e.clientX-FL.sx[j], dy=e.clientY-FL.sy[j], v=Math.hypot(dx,dy)*1000/dt;
+  if(v<FV.min)return;
+  FQ.on=true; FQ.go=false; FQ.t=simTime; FQ.val=lerp(FLICK.FLOOR,1,clamp((v-FV.min)/(FV.full-FV.min),0,1));
+  if(Math.abs(dy)>=Math.abs(dx)){ FQ.axis=2; FQ.dir=dy<0?1:-1; }   // up the glass a front flip, down it a tantrum
+  else { FQ.axis=1; FQ.dir=dx<0?1:-1; }                            // across it a roll that way, + to the left
+}
+function flickLetGo(){ FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0; SW.need=0; SW.held=false; SW.out=0; FQ.on=false; FQ.flip=FQ.roll=0; }
+{
+  const zone=document.getElementById('flick-pad');
+  zone.addEventListener('pointerdown',e=>{
+    if(FL.id!==null)return; FL.id=e.pointerId; try{zone.setPointerCapture(e.pointerId);}catch(_){}
+    begin(); e.preventDefault();
+    FL.n=0; flickSample(e); FL.x0=FL.fx=e.clientX; FL.y0=FL.fy=e.clientY; FL.t0=e.timeStamp; FL.handle=0; FL.grab=0;
+    if(R.state==='riding'){ FL.mode=1; FL.load0=R.load; FL.commit0=R.commit; R.loading=true; }   // as Space going down
+    else FL.mode=4;
+  });
+  zone.addEventListener('pointermove',e=>{
+    if(e.pointerId!==FL.id)return; flickSample(e);
+    // a swipe, while it can still be one: not into a wake the rider was already committed to when the thumb landed
+    if(FL.mode===1&&e.timeStamp-FL.t0<=FLICK.SWIPE&&R.state==='riding'&&!FL.commit0&&flickAcross(FL.x-FL.x0,FL.y-FL.y0)){ FL.mode=2; flickSwipe(FL.x-FL.x0); }
+  });
+  const end=(e,lost)=>{
+    if(e.pointerId!==FL.id)return; const mode=FL.mode; FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0;
+    if(mode===1){
+      const riding=R.state==='riding', dx=e.clientX-FL.x0, dy=e.clientY-FL.y0;
+      if(!lost&&riding&&!FL.commit0&&e.timeStamp-FL.t0<=FLICK.SWIPE_TAP&&flickAcross(dx,dy)){ flickSwipe(dx); SW.held=false; }
+      else { if(!lost)flickRead(e); if(riding&&R.loading)R.popRequest=true; R.loading=false; }   // as Space coming up, with whatever the lift threw
+    } else if(mode===2)SW.held=false;
+  };
+  zone.addEventListener('pointerup',e=>end(e,false)); zone.addEventListener('pointercancel',e=>end(e,true)); zone.addEventListener('lostpointercapture',e=>end(e,true));
+  zone.addEventListener('contextmenu',e=>e.preventDefault());
+  window.addEventListener('blur',()=>{ if(scheme==='flick')flickLetGo(); });
+}
+// once a frame: the handle from where the thumb has got to, the swipe's half turns, and a thrown flick on its way in
+function flickStep(){
+  const riding=R.state==='riding', now=simTime, dt=now-FL.ft;
+  if(FL.mode===1){
+    // the handle follows a thumb that is not flicking: by how far it is below (in) or above (out) where it landed
+    if(!riding)FL.handle=0;
+    else if(dt>0&&Math.hypot(FL.x-FL.fx,FL.y-FL.fy)<FV.hv*dt){ const dy=FL.y-FL.y0, a=Math.abs(dy); FL.handle=a<=FV.dead?0:(dy>0?1:-1)*Math.min(1,(a-FV.dead)/(FV.range-FV.dead)); }
+  }
+  FL.fx=FL.x; FL.fy=FL.y; FL.ft=now;
+  if(!riding||now<SW.t){ SW.need=0; SW.held=false; if(FL.mode===2)FL.mode=4; }
+  else if(SW.need>0){ const a=Math.abs(R.slide);
+    if(SW.prev<FLICK.SQUARE&&a>=FLICK.SQUARE)SW.need--; else if(!SW.held&&now-SW.t>FLICK.SWIPE_LIFE)SW.need=0;
+    SW.prev=a; }
+  // The slide input a swipe makes: on until the board is past square, then (if another half turn is owed) off while it
+  // comes round by itself to where an input carries it on to the next square instead of pulling it back to this one
+  // (SLIDE_ON, js/11-game.js boardStep). A thumb still down holds it square: a butter.
+  if(riding&&SW.need>0){ const a=Math.abs(R.slide); SW.out=a>=FLICK.SQUARE&&a<SLIDE_ON+3*DEG&&R.slide*SW.dir<0?0:SW.dir; }
+  else SW.out=riding&&SW.held?SW.dir:0;
+  // A flick is thrown as the thumb lifts, on the water; it goes in once the board is off it, as a key held from the lip
+  // would: the same quarter of a second of winding in, at the strength of the flick. Which roll "left" is depends on
+  // where the board is heading as it leaves (a roll goes over the nose or the tail, and those are along the path).
+  FQ.flip=FQ.roll=0;
+  if(FQ.on){
+    if(R.state==='bail'||now<FQ.t||(!FQ.go&&now-FQ.t>FLICK.WAIT))FQ.on=false;
+    else if(R.state==='air'){ const k=FQ.axis===1?'flip':'roll';
+      if(!FQ.go){
+        if(R.charge[k]!==0||R.airT>=TAKEOFF_WINDOW)FQ.on=false;
+        else { FQ.go=true; const lat=Math.sin(R.takeoffYaw); FQ.sgn=FQ.axis===2?FQ.dir:FQ.dir*(Math.abs(lat)>0.05?Math.sign(lat):Math.cos(R.takeoffYaw)>=0?1:-1); } }
+      else if(R.charge[k]!==1)FQ.on=false;   // wound in (or let go of by something else): done
+      if(FQ.on){ if(FQ.axis===1)FQ.flip=FQ.sgn*FQ.val; else FQ.roll=FQ.sgn*FQ.val; } }
+  }
+}
+function gatherFlick(){
+  R.grabHeld.Indy=!!keys.KeyD||FL.grab===1; R.grabHeld.Melon=!!keys.KeyA||FL.grab===2; R.grabHeld.Nose=!!keys.KeyW||FL.grab===3; R.grabHeld.Tail=!!keys.KeyS||FL.grab===4;
+  const g=pollGamepad();
+  flickStep();
+  const riding=R.state==='riding', sx=g.steer+touch.steer, sv=g.flip+touch.flip;
+  const pk=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0), rk=(keys.KeyE?1:0)-(keys.KeyQ?1:0);
+  R.steerIn=clamp((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0)+sx,-1,1);
+  R.steerStick=!(keys.ArrowLeft||keys.ArrowRight)&&(g.steer!==0||touch.steer!==0);
+  R.flipIn=clamp(pk+sv+FQ.flip,-1,1);
+  R.rollIn=clamp(rk+g.roll+FQ.roll,-1,1);
+  // on the water: up and down on the keys or a stick press an end, as in Simple; the board slides for Q and E, the
+  // right stick, or a swipe. A key or stick still held from the air means nothing here until it has been let go.
+  const pa=Math.abs(sv), press=pk!==0?pk:pa>PRESS_STICK&&pa>Math.abs(sx)?Math.sign(sv)*Math.min(1,(pa-PRESS_STICK)/(0.85-PRESS_STICK)):0;
+  const ask=rk+g.roll;
+  if(!riding){ airHeld.slide=ask!==0; airHeld.press=pk!==0||sv!==0; }
+  else { if(ask===0)airHeld.slide=false; if(pk===0&&sv===0)airHeld.press=false; }
+  R.slideIn=clamp((airHeld.slide?0:ask)+SW.out,-1,1); R.pressIn=airHeld.press?0:press;
+  R.handleIn=clamp(((keys.ShiftLeft||keys.ShiftRight||keys.KeyF)?1:0)-(keys.KeyX?1:0)+g.handle+FL.handle,-1,1);
 }
 setScheme(scheme,false);   // the class on the page and the switch in Settings, from what was kept

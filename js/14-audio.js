@@ -201,7 +201,7 @@ function openSettings(){
   if(settingsEl.open)return;
   // let go of everything held, so nothing pops or grabs when the ride starts again
   for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; R.popRequest=false;
-  touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false;
+  touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; flickLetGo();
   document.getElementById('vol-mute').checked=muted;
   paused=true; settingsEl.showModal();
 }

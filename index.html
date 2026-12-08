@@ -191,6 +191,9 @@ body.touch .card .grid.kb{display:none}
 .card .grid.tc{display:none}
 body.touch .card .grid.tc{display:grid}
 #stick-zone{position:absolute;left:0;top:0;width:50%;height:100%;pointer-events:auto;touch-action:none}
+/* Flick: the right thumb's half of the glass, from under the read-outs and Cam and Reset down. Simple has the buttons instead */
+#flick-pad{position:absolute;right:0;bottom:0;width:50%;top:calc(14px + var(--safe-t) + 196px);pointer-events:auto;touch-action:none}
+body.simple #flick-pad,body.flick #pad{display:none}
 #stick-base{position:absolute;width:104px;height:104px;margin:-52px 0 0 -52px;border-radius:50%;background:rgba(31,27,72,.35);border:1.5px solid rgba(255,255,255,.35);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
 #stick-base[hidden]{display:none}
 #stick-knob{position:absolute;left:50%;top:50%;width:48px;height:48px;margin:-24px 0 0 -24px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 2px 10px rgba(0,0,0,.35)}
@@ -258,6 +261,7 @@ body.touch .card .grid.tc{display:grid}
   #camtag{top:calc(44px + var(--safe-t))}
   #tapbar{top:calc(8px + var(--safe-t));right:max(10px,var(--safe-r));gap:6px}
   #tapbar button{width:58px;height:40px;padding:0}
+  #flick-pad{top:calc(8px + var(--safe-t) + 64px)}
 }
 /* phone on its side: the score and DJ cards make one column, and a trick callout stays narrow enough to pass between
    it and the mirror-image space on the right (a long name wraps). Cam and Reset take the top corner with the speed
@@ -279,6 +283,7 @@ body.touch .card .grid.tc{display:grid}
   .score{max-width:calc(50vw - 66px)}
   #best{white-space:normal}
   #tapbar{top:calc(8px + var(--safe-t) + 60px)}
+  #flick-pad{top:calc(8px + var(--safe-t) + 112px)}
   body.touch #airline{margin-top:52px}
   #trick{top:30%}
   #rotate{top:calc(var(--safe-t) + 200px)}
@@ -290,6 +295,7 @@ body.touch .card .grid.tc{display:grid}
 <canvas id="c" tabindex="0" aria-label="Wakeboarding simulation"></canvas>
 <div id="touch" hidden>
   <div id="stick-zone" aria-label="Edge and spin stick"></div>
+  <div id="flick-pad" aria-label="Right thumb: load, pop, flick, slide and grab"></div>
   <div id="stick-base" hidden><div id="stick-knob"></div></div>
   <div id="tapbar"><button type="button" id="b-cam">Cam</button><button type="button" id="b-reset">Reset</button></div>
   <div id="rotate">Rotate your phone for the best view</div>

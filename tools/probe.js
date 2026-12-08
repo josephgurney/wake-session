@@ -1998,7 +1998,7 @@ export const FLICK_SPEC = {
   soft: 1.0,           // a soft flick,
   hard: 2.4,           // a hard one,
   lip: 1.4,            // and the one thrown at the lip of the bench's cut
-  floor: [0.8, 0.985], // a soft flick winds in this share of what the takeoff allows; a hard one all of it
+  floor: [0.85, 0.995], // a soft flick winds in this share of what the takeoff allows; a hard one all of it
   handle: [0.08, 0.2], // dragged down this far, slowly: part of the handle, and all of it
   swipe: 0.12,         // a swipe: this far straight across in the first 83 ms of a touch
   grab: 0.1,           // in the air, the thumb dragged this far picks a grab
@@ -2255,12 +2255,15 @@ export async function checkFlick() {
     // a flick: load for half a second, the thumb moves for a tenth at `speed` short sides a second, and lifts moving.
     // o.sw: riding switch first (a surface 180 on the keys); o.edge: on an edge that way first (+1: to the left of the screen)
     const flick = (dx, dy, speed, o = {}) => {
-      F.flat(0.5); if (o.sw) { F.key('KeyE', true); F.until(() => Math.abs(R.slide || 0) * FK_DEG > 92, 2); F.key('KeyE', false); F.until(() => R.switchStance && Math.abs(R.slide) < 0.05 && Math.abs(R.slideVel) < 0.1, 3); F.tick(30); }
-      const sw = R.switchStance; if (o.edge) { F.down(1, sx, sy); F.move(1, sx - 46 * o.edge, sy); F.tick(40); }
-      const M = watch(); F.down(2, qx, qy); F.tick(30); const dist = speed * U * 0.1; F.drag(2, dx * dist, dy * dist, 6); F.up(2);
+      F.flat(0.5); if (o.sw) { F.key('KeyE', true); F.until(() => Math.abs(R.slide || 0) * FK_DEG > 92, 2); F.key('KeyE', false); F.until(() => R.switchStance && Math.abs(R.slide) < 0.05 && Math.abs(R.slideVel) < 0.1, 3);
+        // (the slide carries the rider off to one side: back to the middle of the wake, where the water is flat, before anything is popped)
+        for (let i = 0; i < 240 && (Math.abs(R.pos.x) > 0.25 || Math.abs(R.vel.x) > 0.6); i++) { const s = -(R.pos.x + 0.6 * R.vel.x); F.key('ArrowLeft', s > 0.15); F.key('ArrowRight', s < -0.15); F.tick(); }
+        F.key('ArrowLeft', false); F.key('ArrowRight', false); F.tick(6); }
+      const sw = R.switchStance, x0 = R.pos.x; if (o.edge) { F.down(1, sx, sy); F.move(1, sx - 46 * o.edge, sy); F.tick(12); }   // (not for long: a pop on the face of the wake waits for a lip)
+      const M = watch(); F.down(2, qx, qy); F.tick(o.edge ? 18 : 30); const dist = speed * U * 0.1; F.drag(2, dx * dist, dy * dist, 6); F.up(2);
       F.until(() => R.state === 'air', 0.7); const vx = R.vel.x; camera.updateMatrixWorld(); let B = camBodyPts(); const h0 = B.head.x - B.hips.x; F.tick(18); B = camBodyPts(); const lean = B.head.x - B.hips.x - h0;
       F.tick(8); F.each = null; const pw = M.power || 1;
-      return { M, sw, vx: r3(vx), lean: r3(lean), flip: r3(M.flip / (ROT.flip.Lmax * pw)), roll: r3(M.roll / (ROT.roll.Lmax * pw)), handle: Math.max(M.handleMax, -M.handleMin), slide: Math.max(M.slideMax, -M.slideMin) };
+      return { M, sw, x0: r3(x0), vx: r3(vx), lean: r3(lean), flip: r3(M.flip / (ROT.flip.Lmax * pw)), roll: r3(M.roll / (ROT.roll.Lmax * pw)), handle: Math.max(M.handleMax, -M.handleMin), slide: Math.max(M.slideMax, -M.slideMin) };
     };
     const fl = res.flicks = {}, fsay = A => `${A.M.took ? (A.M.popped ? 'popped' : 'unpopped') : 'never left the water'}, wound in flip ${A.flip} roll ${A.roll} of what the takeoff allows`;
     for (const sw of [false, true]) { const st = sw ? 'riding switch' : 'riding regular', k = sw ? 'Switch' : '';
@@ -2271,7 +2274,7 @@ export async function checkFlick() {
         const l = fl['left' + kk] = flick(-1, 0, S.hard, { sw, edge }), r = fl['right' + kk] = flick(1, 0, S.hard, { sw, edge });
         const name = A => A.flip > 0 ? 'front roll' : A.flip < 0 ? 'backroll' : 'nothing';
         row(`touch, ${st}, ${go}: a flick left throws a roll to the left, a flick right one to the right`, l.M.took && r.M.took && Math.abs(l.flip) > 0.5 && Math.abs(r.flip) > 0.5 && l.roll === 0 && r.roll === 0 && l.flip * r.flip < 0 && l.lean - r.lean > 0.06,
-          `left: ${name(l)} (${l.flip}), the head goes ${f2(l.lean)} m to the left of the hips in 0.3 s; right: ${name(r)} (${r.flip}), ${f2(r.lean)} m; moving at ${l.vx} m/s across`); }
+          `left: ${name(l)} (${l.flip}), the head goes ${f2(l.lean)} m to the left of the hips in 0.3 s; right: ${name(r)} (${r.flip}), ${f2(r.lean)} m; from ${l.x0} m off the middle, moving at ${l.vx} m/s across${l.M.took && r.M.took ? '' : ', and never left the water'}`); }
     }
     { const a = fl.leftGoingLeft, b = fl.leftSwitchGoingLeft, c = fl.leftGoingRight;
       row('touch: which roll a sideways flick is depends on which way the rider faces and is heading', a && b && c && a.flip * b.flip < 0 && a.flip * c.flip < 0, a && b && c ? `a flick left, heading left: ${a.flip > 0 ? 'front roll' : 'backroll'} regular, ${b.flip > 0 ? 'front roll' : 'backroll'} switch; heading right, regular: ${c.flip > 0 ? 'front roll' : 'backroll'}` : 'not run'); }
@@ -2295,7 +2298,10 @@ export async function checkFlick() {
     { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(15); F.drag(2, S.swipe * U, 0, 30); const loading = R.loading; F.tick(10); F.up(2); F.tick(45);
       row('touch: a thumb that goes sideways after the first moments of the touch is still a load', loading && M.slideMax === 0 && M.slideMin === 0 && plain(M), `${loading ? 'loading' : 'not loading'} after the drag; ${say(M)}`); }
     { // committed to the wake, a slide waits (v0.12): so there a thumb that lands and goes across is a load all the same
-      let did = false, loading = null, slid = 0; const r = flickCut(F, D.touch, { each: ph => { if (ph === 'in') { slid = Math.max(slid, Math.abs(R.slideIn || 0)); if (!did && R.commit && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 3)) { did = true; F.up(2); F.tick(1); F.down(2, qx, qy); F.drag(2, S.swipe * U, 0, 5); loading = R.loading; F.tick(8); } } } });
+      // (a thumb that only lands once the edge has committed the rider: this one does not load on the way in)
+      const late = Object.assign(Object.create(D.touch), { load(on) { if (!on) D.touch.load(false); } });
+      let did = false, loading = null, slid = 0; const r = flickCut(F, late, { each: ph => { if (ph === 'in' && R.state === 'riding') { slid = Math.max(slid, Math.abs(R.slideIn || 0));
+        if (!did && R.commit && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 4)) { did = true; F.down(2, qx, qy); F.drag(2, S.swipe * U, 0, 5); loading = R.loading; } } } });
       row('touch: on the way into the wake, committed, a thumb that lands and goes across is still a load', did && loading && slid === 0 && r.popped, did ? `${loading ? 'loading' : 'not loading'} after it, slide input ${f2(slid)}, ${r.popped ? 'popped the lip' : 'no pop'} (${r.res})` : 'the scripted cut was never committed'); }
 
     // ---- the left thumb
