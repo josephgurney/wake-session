@@ -33,8 +33,9 @@ function cycleCam(){ setCam(CAM_ORDER[(CAM_ORDER.indexOf(cam.mode)+1)%CAM_ORDER.
 
 // What a camera asks for: where to stand and look (damped at the rates rp, rl), the lens (fov, fov0 on a cut), the roll.
 // own: it has already put cam.pos and cam.look where they go; rigid: fixed to something, no damping; keep: the rider's
-// body, to be held inside the frame; quat: it turns the camera itself; clear: least height over the water at the lens.
-const CT={pos:V3(),look:V3(),rp:[1,1,1],rl:[1,1,1],fov:54,fov0:54,roll:0,own:false,rigid:false,keep:null,quat:null,clear:0.3,sway:0,near:0.1};
+// body, to be held inside the frame (mid: how far off the middle, side to side, the hips may sit); quat: it turns the
+// camera itself; clear: least height over the water at the lens.
+const CT={pos:V3(),look:V3(),rp:[1,1,1],rl:[1,1,1],fov:54,fov0:54,roll:0,own:false,rigid:false,keep:null,mid:0.55,quat:null,clear:0.3,sway:0,near:0.1};
 // where the rider's body is in the world, from the pose this frame just solved: hips, the top of the head and the
 // board's tips. rough: from the physics alone (a cut to a new place, before the pose has caught up)
 const CB={hips:V3(),head:V3(),nose:V3(),tail:V3()};
@@ -77,11 +78,18 @@ function camTower(){
 // Behind the rider on the boat's axis and a step to one side, so the boat and the wake sit beyond them: the side they
 // are heading for while they are near the wakes (they ride into the open half of the frame), a little inside them out
 // in the flats (where straight behind already shows the boat off their shoulder, and a step outside would hide it
-// behind their back). Off the wake it drops, swings out to the landing side and looks up, so the trick is against the
-// sky, then tips down to the landing as they come in. On a bail it backs off and up.
-const FILM={dist:3.35,airDist:3.6,min:3.22,max:3.75,h:0.7,airH:0.58,lo:0.5,hi:0.9,side:1.15,inside:0.4,airSide:2.4,
-  bailDist:5.4,bailH:1.4,fov:58,airFov:5,lead:0.26,under:0.8};
+// behind their back). Off the wake it drops and swings out to the landing side, so the trick is against the sky. But
+// it never tips up further than leaves the horizon a good fifth of the way up the frame (horizon), so the water, the
+// wake and the boat stay under the rider and you can see how high they are and where they will come down: for a big
+// air it backs off instead (as far as airMax) and comes up a little (airUp, per metre they are off the water), until
+// the top of the head fits under the top of the frame (top) at the top of the air. They sit in the upper middle, the
+// roll with the edge is let go, and it tips down to the landing as they come in. On a bail it backs off and up.
+const FILM={dist:3.35,airDist:3.6,min:3.22,max:3.75,airMax:6.5,h:0.7,airH:0.58,airUp:0.16,lo:0.5,hi:0.9,side:1.15,inside:0.4,airSide:2.4,
+  bailDist:5.4,bailH:1.4,fov:58,airFov:6,lead:0.26,airLead:0.4,horizon:0.21,top:0.8,airMid:0.3,airLag:0.25};
 const _fp=V3(), _fl=V3();
+// How far off the lens's axis the frame's centre line shows at height y (-1 bottom, 1 top), as a tangent: the fisheye
+// undone (js/03-post.js: the middle is magnified, so less of the height than the lens's angle says is in the picture)
+function camTanAt(y,fish,fov){ const a=camera.aspect; return y*(1+0.25*fish*y*y)/(1+fish*0.25*(a*a+1))*Math.tan(fov*DEG/2); }
 function camFilmer(dt,snap){
   const B=camBody(snap), st=R.state, bailing=st==='bail', hx=B.hips.x, hz=B.hips.z-boatZ, F=FILM;
   const vx=R.vel.x, vzr=R.vel.z-BOAT_SPEED, sp=Math.hypot(R.vel.x,R.vel.z);
@@ -92,14 +100,28 @@ function camFilmer(dt,snap){
   if(st==='air'){ tl=camLanding(); airT=smoothstep(0.3,0.55,R.airT+tl); }
   let offT=lerp(lerp(cam.side*F.side,-Math.sign(hx)*F.inside,smoothstep(2.5,6.5,Math.abs(hx))),cam.side*F.airSide,airT);
   if(bailing)offT=cam.off;
-  const distT=bailing?F.bailDist:lerp(F.dist,F.airDist,airT), hT=bailing?F.bailH:lerp(F.h,F.airH,airT);
+  // the most the lens may tip up (the horizon no lower than F.horizon up the frame), and from that the steepest it may
+  // look up at the top of their head (which is to stay under F.top); both as tangents
+  const fish=CAMS[3].fish, tUp=-camTanAt(2*F.horizon-1,fish,cam.fov), tTop=Math.tan(Math.atan(tUp)+Math.atan(camTanAt(F.top,fish,cam.fov)));
+  let distT=bailing?F.bailDist:lerp(F.dist,F.airDist,airT), hT=bailing?F.bailH:lerp(F.h,F.airH,airT);
+  if(st==='air'&&airT>0){
+    // how high they will get: where they are, and what is left of the climb. The lens comes up with them a little, and
+    // backs off until the head fits: decided at the lip, so it is there before they are
+    const rise=R.vel.y>0?R.vel.y*R.vel.y/(2*G):0, w=waterAt(hx,B.hips.z,boatZ,simTime), wl=cam.y-cam.h;
+    hT+=airT*Math.min(F.hi-F.airH,F.airUp*Math.max(0,B.hips.y+rise-w-0.9));
+    // (the top of them is the head, or in a flip or a roll whatever is uppermost: the board's tips come over the top)
+    let reach=Math.max(B.head.y,B.nose.y,B.tail.y)-B.hips.y; if(Math.abs(R.flip)+Math.abs(R.roll)>5)reach=Math.max(reach,1.3);
+    const far=(B.hips.y+reach+rise-wl-hT)/tTop, dy=B.hips.y+rise-wl-hT;
+    // (and a little over, for the lag of the hand: the rider gets ahead of the lens across the wake)
+    distT=Math.min(F.airMax,Math.max(distT,airT*(Math.hypot(far,dy)+F.airLag)));
+  }
   if(snap){ cam.air=airT; cam.bailK=bailing?1:0; cam.off=offT; cam.dist=distT; cam.h=hT; cam.anc.set(hx,0,hz); }
   else {
     // out for the air quickly, back after the landing slowly: it settles, it doesn't snap
     const out=st==='air'&&airT>0.3;
     cam.air=damp(cam.air,airT,airT>cam.air?8:2,dt); cam.bailK=damp(cam.bailK,bailing?1:0,bailing?1.5:4,dt);
     cam.off=damp(cam.off,offT,out?6:lerp(3,1.6,cam.air),dt);
-    cam.dist=damp(cam.dist,distT,bailing?1.5:4,dt); cam.h=damp(cam.h,hT,bailing?1.5:5,dt);
+    cam.dist=damp(cam.dist,distT,bailing?1.5:distT>cam.dist?6:3,dt); cam.h=damp(cam.h,hT,bailing?1.5:5,dt);
     cam.anc.x=damp(cam.anc.x,hx,10,dt); cam.anc.z=damp(cam.anc.z,hz,8,dt);   // a little lag, like a hand on the camera
   }
   // as far back as the distance leaves once the side step and the height are taken out of it
@@ -112,7 +134,7 @@ function camFilmer(dt,snap){
   if(SHAKE){ const t=simTime; p.x+=0.035*(Math.sin(t*0.83)+0.5*Math.sin(t*1.9+1.3)); p.y+=0.02*(Math.sin(t*1.13+0.7)+0.5*Math.sin(t*2.3)); p.z+=0.03*Math.sin(t*0.71+2.1); }
   // stays dry and sane: the height band over the water under it, and the distance to the rider, held by sliding
   // along the water. Under a very big air it stays at least 2 m out rather than straight underneath.
-  const hi=lerp(F.hi,4,cam.bailK), dMax=lerp(F.max,7,cam.bailK);
+  const hi=lerp(F.hi,4,cam.bailK), dMax=Math.max(lerp(F.max,7,cam.bailK),cam.dist+0.02);
   for(let i=0;i<2;i++){
     const w=waterAt(p.x,p.z,boatZ,simTime); p.y=clamp(p.y,w+F.lo,w+hi);
     const dx=p.x-B.hips.x, dz=p.z-B.hips.z, dy=p.y-B.hips.y, hh=Math.hypot(dx,dz), d=Math.hypot(hh,dy), dc=clamp(d,F.min,dMax);
@@ -124,17 +146,20 @@ function camFilmer(dt,snap){
   { const w=waterAt(p.x,p.z,boatZ,simTime); p.y=clamp(p.y,w+F.lo,w+hi); }
   cam.y=p.y; cam.pos.copy(p);
   // look: the hips, led along their line so a cut shows what is coming; in the air it tips to the landing as they come down
+  // (less of a lead in the air: they are to sit in the middle of the frame, not off in a corner of it)
   const k=1-cam.bailK, l=_fl.copy(B.hips);
-  l.x+=clamp(vx*F.lead,-1.5,1.5)*k; l.y+=0.05; l.z+=clamp(vzr*0.2,-0.6,0.6)*k;
-  // Up in the air the picture is aimed under them: they sit high in the frame against the sky, and the water, the wake
-  // and the boat stay in the bottom of it for as long as there is room (camKeepIn holds the head and the board in).
-  l.y-=F.under*cam.air*Math.max(0,B.hips.y-waterAt(B.hips.x,B.hips.z,boatZ,simTime)-0.85)*k;
-  if(st==='air'&&airT>0)l.lerp(_land,0.45*airT*smoothstep(0.7,0.2,tl));
+  l.x+=clamp(vx*F.lead,-1.5,1.5)*k*lerp(1,F.airLead,cam.air); l.y+=0.05; l.z+=clamp(vzr*0.2,-0.6,0.6)*k;
+  // over the top and on the way down it turns toward where they will land, so that is in the picture under them
+  // before they get there
+  if(st==='air'&&airT>0)l.lerp(_land,0.5*airT*smoothstep(1.0,0.3,tl)*smoothstep(3,0,R.vel.y));
+  // Up in the air the lens stops tipping up at tUp: they climb into the upper middle of the frame against the sky, and
+  // the horizon, the water, the wake and the boat stay across the bottom of it
+  l.y=Math.min(l.y,p.y+tUp*Math.hypot(l.x-p.x,l.z-p.z));
   if(snap)cam.look.copy(l);
   else { cam.look.z+=boatZ-cam.bz; cam.look.x=damp(cam.look.x,l.x,9,dt); cam.look.y=damp(cam.look.y,l.y,8,dt); cam.look.z=damp(cam.look.z,l.z,9,dt); }
   cam.bz=boatZ;
-  CT.own=true; CT.keep=B; CT.clear=F.lo; CT.sway=1;
-  CT.fov0=F.fov; CT.fov=clamp(F.fov+clamp(sp-BOAT_SPEED,0,4)*0.25+F.airFov*cam.air,58,64); CT.roll=-R.steer*0.045;
+  CT.own=true; CT.keep=B; CT.mid=lerp(0.55,F.airMid,cam.air); CT.clear=F.lo; CT.sway=1;
+  CT.fov0=F.fov; CT.fov=clamp(F.fov+clamp(sp-BOAT_SPEED,0,4)*0.25+F.airFov*cam.air,58,64); CT.roll=-R.steer*0.045*(1-cam.air);
 }
 // Helmet: from the rider's eyes, looking where they are heading and a part of the way to where the head is turned,
 // tipped down a little so the hands, the handle and the board's nose are in view (less in the air, where the knees
@@ -185,8 +210,8 @@ function camHelmet(dt,snap){
 // keep these points of the rider inside the frame: turn the camera the least it takes (yaw about the vertical, pitch
 // about its own level axis, so the horizon stays level). Judged on what the lens shows, barrel distortion included.
 const _kf=V3(), _kr=V3(), _kv=V3(), _ks=[0,0];
-function camKeepIn(B,fish){
-  const lim=0.86, top=0.8, mid=0.55, asp=camera.aspect, tv=Math.tan(cam.fov*DEG/2), th=tv*asp, mag=1+fish*0.25*(asp*asp+1);
+function camKeepIn(B,fish,mid){
+  const lim=0.86, top=0.84, asp=camera.aspect, tv=Math.tan(cam.fov*DEG/2), th=tv*asp, mag=1+fish*0.25*(asp*asp+1);
   for(let it=0;it<3;it++){
     camera.updateMatrixWorld();
     let x0=9,x1=-9,y0=9,y1=-9,hx=0,hy=0,n=0;
@@ -198,7 +223,7 @@ function camKeepIn(B,fish){
     // under it), the hips inside the middle of the frame
     const need=(a,b,lo,hi)=>b-a>hi-lo?(lo+hi)/2-(a+b)/2:a<lo?lo-a:b>hi?hi-b:0;
     let sx=need(x0,x1,-lim,lim), sy=need(y0,y1,-lim,top);
-    if(Math.abs(hx+sx)>mid)sx=clamp(hx+sx,-mid,mid)-hx; if(Math.abs(hy+sy)>mid+0.05)sy=clamp(hy+sy,-mid-0.05,mid+0.05)-hy;
+    if(Math.abs(hx+sx)>mid)sx=clamp(hx+sx,-mid,mid)-hx; if(Math.abs(hy+sy)>0.6)sy=clamp(hy+sy,-0.6,0.6)-hy;
     if(Math.abs(sx)<1e-4&&Math.abs(sy)<1e-4)return;
     camera.getWorldDirection(_kf);
     _kf.applyAxisAngle(UP,Math.atan(sx*th/mag)); _kr.crossVectors(_kf,UP).normalize(); _kf.applyAxisAngle(_kr,-Math.atan(sy*tv/mag));
@@ -216,7 +241,7 @@ function riderHead(show){
 function updateCamera(dt,snap){
   snap=snap||cam.snap; cam.snap=false;
   const C=CAMS[cam.mode]||CAMS[0], T=CT;
-  T.own=false; T.rigid=false; T.keep=null; T.quat=null; T.clear=0.3; T.sway=0; T.roll=0; T.near=0.1; cam.hideHead=false;
+  T.own=false; T.rigid=false; T.keep=null; T.mid=0.55; T.quat=null; T.clear=0.3; T.sway=0; T.roll=0; T.near=0.1; cam.hideHead=false;
   C.aim(dt,snap);
   if(snap){ if(!T.own){ cam.pos.copy(T.pos); cam.look.copy(T.look); } cam.fov=T.fov0; }
   if(T.rigid){ cam.pos.copy(T.pos); cam.look.copy(T.look); }
@@ -229,7 +254,7 @@ function updateCamera(dt,snap){
   if(T.clear>0){ const w=waterAt(cam.pos.x,cam.pos.z,boatZ,simTime)+T.clear; if(camera.position.y<w)camera.position.y=w; }
   cam.fov=damp(cam.fov,T.fov,3,dt);
   if(T.quat)camera.quaternion.copy(T.quat); else camera.lookAt(cam.look);
-  if(T.keep)camKeepIn(T.keep,C.fish);
+  if(T.keep)camKeepIn(T.keep,C.fish,T.mid);
   if(T.roll)camera.rotateZ(T.roll);
   if(T.sway&&SHAKE){ const t=simTime, s=0.006*T.sway;
     camera.rotateX(s*(Math.sin(t*0.97+1.1)+0.5*Math.sin(t*2.1))); camera.rotateY(s*(Math.sin(t*0.77)+0.5*Math.sin(t*1.7+0.4))); camera.rotateZ(s*0.7*Math.sin(t*0.61+0.9)); }
