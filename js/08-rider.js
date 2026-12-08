@@ -592,6 +592,10 @@ const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG;
 // and the pelvis tipped that way (m); the chest's fold; and the poke, the board turned under the body (pitch: tail up,
 // yaw: tail toward the heels, roll, rad, and lifted, m), which with the hips back is the back knee folded more than
 // the front
+// a free hand from its shoulder: toward that side, ahead of the chest and up the spine, m. Rows: any arm off the handle;
+// the trailing hand on a relaxed toeside; after a heavy landing; after a landing off axis. FREE_WOB: how far it rides
+// against the chest's swing, m for each unit of lean. FREE_CURL: how much of a grip an open hand keeps.
+const FREE_ARM=new Float32Array([0.46,0.10,-0.20,  0.30,-0.20,-0.42,  0.34,-0.16,-0.40,  0.48,-0.12,-0.19]), FREE_WOB=0.6, FREE_CURL=0.1;
 const FLOAT_AIR=[0.5,1.0], FLOAT_TUCK=1.18, FLOAT_BACK=0.05, FLOAT_TILT=0.02, FLOAT_FOLD=0.2, POKE=[13*DEG,-10*DEG,0,0];
 function ropeOverThigh(Jx,p,hip,knee){
   const d1=_l5.subVectors(p.pylon,Jx.handle).normalize(), d2=_l6.subVectors(knee,hip), r=_g2.subVectors(Jx.handle,hip);
@@ -658,17 +662,15 @@ function solveLoose(p){
   const axis=Jx.axis.crossVectors(torsoDir,C).normalize();
   Jx.shF.copy(Jx.sh).addScaledVector(axis,0.19); Jx.shB.copy(Jx.sh).addScaledVector(axis,-0.19);
   Jx.head.copy(Jx.sh).addScaledVector(torsoDir,0.21).addScaledVector(C,0.03);
-  // an arm off the handle: out to the side for balance; hanging easy on a relaxed toeside; down toward the water after a
-  // heavy landing; out and up after one off axis. Each hand is sprung toward where its arm wants to be.
-  const trail=p.lead<0?1:-1;   // the trailing hand is the front one riding switch
+  // An arm off the handle is a balance arm: out to the side, nearly straight, a little behind the chest and below the
+  // shoulder (FREE_ARM: lower and further back trailing on a toeside or reaching for the water after a heavy landing,
+  // wider and higher after one off axis). As the chest swings in a wobble the arm goes the other way, staying out over
+  // the water. Each hand is sprung toward where its arm wants to be.
+  const trail=p.lead<0?1:-1, wob=clamp(SPX[S_WOB],-0.4,0.4);   // the trailing hand is the front one riding switch
   for(let s=1;s>=-1;s-=2){
-    const t=_l2.copy(axis).multiplyScalar(s*0.4).addScaledVector(C,0.15).addScaledVector(torsoDir,-0.15);
-    if(s===trail&&p.off>0){
-      if(p.offKind===1)_l3.set(-FACING*0.3,-0.46,s*0.16);                                                    // toward the water behind the heels
-      else if(p.offKind===2)_l3.copy(axis).multiplyScalar(s*0.5).addScaledVector(C,0.1).addScaledVector(torsoDir,0.08);   // out, a little up
-      else _l3.copy(axis).multiplyScalar(s*0.34).addScaledVector(C,-0.1).addScaledVector(torsoDir,-0.4);   // trailing easy, out and a little behind
-      t.lerp(_l3,p.off);
-    }
+    let o=FREE_ARM[0], f=FREE_ARM[1], u=FREE_ARM[2];
+    if(s===trail&&p.off>0){ const r=3*(p.offKind+1); o=lerp(o,FREE_ARM[r],p.off); f=lerp(f,FREE_ARM[r+1],p.off); u=lerp(u,FREE_ARM[r+2],p.off); }
+    const t=_l2.copy(axis).multiplyScalar(s*o).addScaledVector(C,f).addScaledVector(torsoDir,u+FREE_WOB*s*wob*k);
     const i=s>0?S_FX:S_GX; SPT[i]=t.x; SPT[i+1]=t.y; SPT[i+2]=t.z;
     if(snap){ springSnap(i); springSnap(i+1); springSnap(i+2); } else { springStep(i); springStep(i+1); springStep(i+2); }
     (s>0?p.freeF:p.freeB).set(SPX[i],SPX[i+1],SPX[i+2]);
@@ -885,6 +887,7 @@ function rigLeg(n,foot,toes,kneePole){
   setWorld(n.foot,q); setWorld(n.ball,q);
 }
 // an arm: wrist a palm's width short of the grip point, elbow toward the solver's pole, back of the hand up on the bar
+// (the hand in line with the forearm, always)
 function rigArm(n,hand,elbowPole,holding,up){
   const R=RIG, q=_rq, S=R.wp[n.upper], G=toM(hand,_r5), W=_r6.subVectors(G,S); const d=W.length();
   W.multiplyScalar(Math.max(0,d-0.075)/Math.max(d,1e-6)).add(S);
@@ -893,7 +896,7 @@ function rigArm(n,hand,elbowPole,holding,up){
   if(flex.lengthSq()<1e-6)toM(elbowPole,flex).negate();
   frameQuat(R.rd[n.upper],RZ,upper,flex,q); setWorld(n.upper,q);
   frameQuat(R.rd[n.lower],R[n.back],fore,up,q); twistLimit(q,n.upper,R.rd[n.lower],FOREARM_TWIST); setWorld(n.lower,q); setWorld(n.hand,q);
-  const curl=R.grip*(0.3+0.7*clamp(holding,0,1)), F=n.fingers;
+  const curl=R.grip*(FREE_CURL+(1-FREE_CURL)*clamp(holding,0,1)), F=n.fingers;   // off the bar the hand is open and flat
   for(let i=0;i<F.length;i++)F[i].bone.quaternion.setFromAxisAngle(F[i].axis,F[i].ang*DEG*curl);
 }
 // The helmet camera rides on the head (js/13-camera.js: its lens sits HELM.out ahead of the eyes along its own steadied
