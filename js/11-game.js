@@ -193,7 +193,7 @@ function land(h){
   R.vel.x*=scrub; R.vel.z=BOAT_SPEED+(R.vel.z-BOAT_SPEED)*scrub;
   R.boardYaw=R.travelYaw;
   if(AC)playSplash(clamp(vn/6,0.25,1)*0.9);
-  sprayBurst(R.pos,30+vn*6,0.9);
+  sprayBurst(R.pos,24+vn*8,clamp(0.45+vn*0.12,0.5,1.35));   // a soft landing slaps, a hard one throws a crown
   if(R.airT<0.28 && spinN===0 && flipN===0 && rollN===0)return; // small bump, no callout
   scoreTrick({spin:spinN,flip:flipN,roll:rollN,spinErr,flipErr,rollErr,vn,inside,halfTurns,late});
 }
@@ -241,9 +241,16 @@ function bail(reason,fall,vel){
 }
 // a landing or a slam: droplets, a crown of torn sheets thrown out and up, and a puff of mist
 function sprayBurst(p,n,power){
-  const k=spray.rate;
-  for(let i=0,m=Math.round(n*2.2*k);i<m;i++){const a=Math.random()*Math.PI*2,r=Math.random();spray.emit(p.x+Math.cos(a)*r*0.7,p.y+0.05,p.z+Math.sin(a)*r*0.7,Math.cos(a)*r*4.5*power,(1.5+Math.random()*4.5)*power,BOAT_SPEED*0.6+Math.sin(a)*r*4.5*power,0.45+Math.random()*0.6,0.015+Math.random()*0.03,SPRAY_DROP);}
-  for(let i=0,m=Math.round(n*0.5*k);i<m;i++){const a=Math.random()*Math.PI*2,o=(2.5+Math.random()*2)*power;spray.emit(p.x+Math.cos(a)*0.5,p.y+0.05,p.z+Math.sin(a)*0.5,Math.cos(a)*o,(2.5+Math.random()*3)*power,BOAT_SPEED*0.6+Math.sin(a)*o,0.5+Math.random()*0.4,0.2+Math.random()*0.3,SPRAY_SHEET);}
-  for(let i=0,m=Math.round(n*0.15*k);i<m;i++){const a=Math.random()*Math.PI*2;spray.emit(p.x+Math.cos(a)*0.6,p.y+0.3,p.z+Math.sin(a)*0.6,Math.cos(a)*1.2*power,0.6+Math.random()*0.8,BOAT_SPEED*0.5,1.5+Math.random()*1.0,0.8+Math.random()*1.0,SPRAY_MIST);}
+  // the slap: a skirt of fine drops low and fast out of the board's sides; the crown: a ring of drops and torn
+  // sheets thrown up and out from round the board, higher the harder it came down; then mist where it falls
+  const k=spray.rate, rnd=Math.random, P2=Math.PI*2, vf=BOAT_SPEED*0.55;
+  for(let i=0,m=Math.round(n*3*k);i<m;i++){const a=rnd()*P2,r=0.35+0.45*rnd(),o=(1.5+3.5*rnd())*power;
+    spray.emit(p.x+Math.cos(a)*r,p.y+0.04,p.z+Math.sin(a)*r*1.3,Math.cos(a)*o,(0.4+1.4*rnd())*power,vf+Math.sin(a)*o,0.3+0.4*rnd(),0.008+0.012*rnd()*rnd(),SPRAY_DROP);}
+  for(let i=0,m=Math.round(n*5*k);i<m;i++){const a=rnd()*P2,r=0.45+0.35*rnd(),o=(0.8+2.4*rnd())*power;
+    spray.emit(p.x+Math.cos(a)*r,p.y+0.05,p.z+Math.sin(a)*r*1.3,Math.cos(a)*o,(1.8+4.2*Math.pow(rnd(),0.6))*power,vf+Math.sin(a)*o,0.6+0.6*rnd(),0.009+0.018*rnd()*rnd(),SPRAY_DROP);}
+  for(let i=0,m=Math.round(n*1.1*k);i<m;i++){const a=rnd()*P2,o=(1.2+2.2*rnd())*power;
+    spray.emit(p.x+Math.cos(a)*0.55,p.y+0.05,p.z+Math.sin(a)*0.7,Math.cos(a)*o,(1.8+3.2*rnd())*power,vf+Math.sin(a)*o,0.5+0.4*rnd(),0.07+0.13*rnd(),SPRAY_SHEET);}
+  for(let i=0,m=Math.round(n*0.2*k);i<m;i++){const a=rnd()*P2;
+    spray.emit(p.x+Math.cos(a)*0.7,p.y+0.3,p.z+Math.sin(a)*0.7,Math.cos(a)*1.2*power,0.5+0.8*rnd()*power,BOAT_SPEED*0.5,1.5+rnd(),0.6+0.8*rnd(),SPRAY_MIST);}
   lensSpray(p,n,power);   // and some of it on the camera's glass, if the camera is close
 }

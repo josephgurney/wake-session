@@ -38,19 +38,27 @@ class Spray{
           float pxPerM=projectionMatrix[1][1]*0.5*uViewH/max(0.1,-mv.z);
           float len=w, alpha=kind<0.5?0.85:(kind<1.5?0.42:0.085);
           vec2 dir=vec2(0.0,1.0);
-          if(kind<0.5){ vec2 vv=(viewMatrix*vec4(vel,0.0)).xy; float sv=length(vv); if(sv>1e-3)dir=vv/sv; len=w+0.5*0.035*length(vel); }
+          if(kind<0.5){ vec2 vv=(viewMatrix*vec4(vel,0.0)).xy; float sv=length(vv); if(sv>1e-3)dir=vv/sv; len=w+0.5*0.03*sv; }   // the streak: its motion over about a 30th of a second, as the lens sees it
           else { float a=fract(aP0.x*3.17+aP0.z*1.31)*6.2832; dir=vec2(cos(a),sin(a)); }   // no sin() of a world position: it goes NaN far down the course
           float px=w*pxPerM;
           if(px<0.75){ float s=0.75/max(px,1e-4); w*=s; len*=s; alpha/=s*s; }             // never thinner than 1.5 px; fainter instead
-          if(kind>1.5){ float cap=0.09*uViewH/max(px,1e-4); if(cap<1.0){ w*=cap; len*=cap; } } // mist never fills the screen
+          // nothing fills the screen as it passes the lens (fill rate): mist up to 9% of the frame's height across,
+          // a sheet 4%, a drop 0.6% wide and 5% long. Shrunk, not faded: a drop flying past the lens stays a drop
+          float capW=kind<0.5?0.006:(kind<1.5?0.04:0.09);
+          { float cap=capW*uViewH/max(px,1e-4); if(cap<1.0){ w*=cap; len*=cap; } }
+          if(kind<0.5){ float capL=0.05*uViewH/max(len*pxPerM,1e-4); if(capL<1.0) len*=capL; }
           vec2 perp=vec2(dir.y,-dir.x);   // (perp, dir) right-handed, so the quad faces the camera
           mv.xy+=dir*position.y*len+perp*position.x*w;
           gl_Position=projectionMatrix*mv;
           float fade=kind<0.5?min(1.0,(life-tau)*4.0):(kind<1.5?smoothstep(0.0,0.06,tau)*pow(1.0-age,1.2):smoothstep(0.0,0.25,age)*pow(1.0-age,1.5));
           vA=alpha*fade; vUv=position.xy; vKind=kind; vSeed=fract(aP0.x*3.17+aP0.z*1.31);
           vec3 V=normalize(cameraPosition-p);
-          float back=pow(max(dot(-V,uSun),0.0),6.0);
-          vLight=uSprayAmb+uSpraySun*(0.45+2.0*back);   // the look's sky fill and sun
+          // light through it from a sun behind: water scatters forward, so drops and sheets glow in a tight lobe round
+          // the sun (on top of a broad one); mist in a broad one only. Blending can't add up past vLight, so this is
+          // also the brightest the spray gets: warm, not white, under a low sun
+          float c=max(dot(-V,uSun),0.0), c4=c*c*c*c, c16=c4*c4*c4*c4;
+          float back=kind<1.5 ? 0.7*c4+2.1*c16 : 1.3*c4;
+          vLight=uSprayAmb+uSpraySun*(0.42+back);   // the look's sky fill and sun
           if(kind>1.5) vLight*=0.9;
           vFog=smoothstep(uFogNear,uFogFar,-mv.z);
         }`,

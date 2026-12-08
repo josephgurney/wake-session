@@ -97,11 +97,22 @@ function updateEffects(dt){
     const sp=Math.hypot(R.vel.x,R.vel.z), edge=Math.abs(R.steer), spd=sp/BOAT_SPEED;
     foamClock+=dt; if(foamClock>0.06){foamClock=0;dropFoam(R.pos.x,R.pos.z,0.7+edge*0.8,R.travelYaw);}
     const yaw=R.boardYaw, nx=Math.cos(yaw), nz=-Math.sin(yaw), side=-Math.sign(R.steer||(Math.random()-0.5));
-    const ox=R.pos.x+nx*side*0.25, oz=R.pos.z+nz*side*0.25, y0=R.pos.y+0.05, out=()=>(1.5+edge*6)*(0.5+Math.random());
-    spray.emitRate(sprayAcc,'drop',(120+900*edge)*spd,dt,()=>{ const o=out(); spray.emit(ox+(Math.random()-0.5)*0.3,y0,oz+(Math.random()-0.5)*0.7, nx*side*o+R.vel.x*0.15, 0.5+Math.random()*(1.2+edge*4.2), R.vel.z*0.35+Math.random()*1.5, 0.3+Math.random()*0.5, 0.012+Math.random()*0.02, SPRAY_DROP); });
-    spray.emitRate(sprayAcc,'sheet',(20+160*edge)*spd,dt,()=>{ const o=out()*0.8; spray.emit(ox+(Math.random()-0.5)*0.2,y0,oz+(Math.random()-0.5)*0.5, nx*side*o+R.vel.x*0.15, 0.4+Math.random()*(0.8+edge*3.4), R.vel.z*0.4+Math.random()*1.2, 0.35+Math.random()*0.5, 0.15+Math.random()*0.3*(0.4+edge), SPRAY_SHEET); });
-    lensWall(ox,oz,nx*side,nz*side,edge*spd,dt);   // a camera standing in that spray gets it on the glass
-    spray.emitRate(sprayAcc,'mist',(6+30*edge)*spd,dt,()=>{ spray.emit(ox+(Math.random()-0.5)*0.6,y0+0.2,oz-0.4-Math.random()*0.6, nx*side*(0.4+edge*1.6)*Math.random()+R.vel.x*0.2, 0.3+Math.random()*0.5, R.vel.z*0.55, 1.4+Math.random()*1.2, 0.6+Math.random()*0.8, SPRAY_MIST); });
+    // the roost: how hard the rail is biting. Next to nothing riding flat; a hard edge at speed throws a wall of
+    // spray off the rail, up to about two metres, that hangs and falls behind as the rider carves on. Many small
+    // streaked drops make the wall (cheap to fill), a few torn sheets its body, mist where it falls
+    const R_ = Math.random, cut=smoothstep(0.12,0.9,edge)*Math.pow(clamp(spd,0,1.5),1.5);
+    const ox=R.pos.x+nx*side*0.25, oz=R.pos.z+nz*side*0.25, y0=R.pos.y+0.04;
+    // lake-frame launch: outward off the rail, up, and keeping only part of the rider's speed along the line, so
+    // each drop is left behind where the rail threw it
+    // (spread along the rail, and along the stretch the board covered this frame, so a fast cut leaves no gaps)
+    const throwD=(o,up,keep,rail,life,size,kind)=>{ const a=(R_()-0.5)*rail, f=R_()*dt;
+      spray.emit(ox+(R_()-0.5)*0.25+R.vel.x*f,y0,oz+a*1.1+R.vel.z*f, nx*side*o+R.vel.x*keep, up, R.vel.z*keep+(R_()-0.5)*1.2, life, size, kind); };
+    spray.emitRate(sprayAcc,'drop',30+3000*cut,dt,()=>throwD((1.2+5.5*cut)*(0.35+0.9*R_()), 0.4+(1.0+5.6*cut)*Math.pow(R_(),0.6), 0.25+0.3*R_(), 1,
+      0.5+0.7*R_()*(0.4+0.6*cut), 0.008+0.014*R_()*R_()+0.006*cut, SPRAY_DROP));
+    spray.emitRate(sprayAcc,'sheet',4+260*cut,dt,()=>throwD((1.0+4.0*cut)*(0.4+0.8*R_()), 0.6+(0.8+4.4*cut)*Math.pow(R_(),0.7), 0.3+0.25*R_(), 0.7,
+      0.45+0.55*R_(), 0.06+0.14*R_()*(0.5+0.5*cut), SPRAY_SHEET));
+    lensWall(ox,oz,nx*side,nz*side,cut,dt);   // a camera standing in that spray gets it on the glass
+    spray.emitRate(sprayAcc,'mist',(2+44*cut),dt,()=>{ spray.emit(ox+nx*side*(0.3+1.2*R_()*cut),y0+0.3+0.6*R_()*cut,oz-0.3-R_()*0.8, nx*side*(0.4+cut*2.2)*R_()+R.vel.x*0.2, 0.4+R_()*(0.4+0.8*cut), R.vel.z*0.45, 1.6+R_()*1.4, 0.5+R_()*(0.4+0.6*cut), SPRAY_MIST); });
   }
   // the boat's prop wash: churn, torn sheets and a mist that hangs over the track
   const sz=boatZ-STERN_OFF;
