@@ -18,7 +18,8 @@ const LOOK_U={
   uGlowCol:_lc(), uGlowP:_lf(), uGlowK:_lf(), uHaloCol:_lc(), uHaloK:_lf(), uDiscCol:_lc(), uDiscK:_lf(), // round the sun
   uCloudLit:_lc(), uCloudDark:_lc(), uCloudSun:_lc(), uCloudSunP:_lf(),                                 // clouds
   uEnvLake:_lc(), uHillHaze:_lf(), uHillLift:_lf(),                                                   // the lake in the bake; the hills' haze
-  uWaterLight:_lc(), uGlitCol:_lc(), uFoamAmb:_lc(), uFoamSun:_lc(), uFoamBack:_lc(),                    // water (js/05-water.js)
+  uDeep:_lc(), uScatter:_lc(), uAerCol:_lc(), uWAmb:_lc(), uWSun:_lc(),                                // water (js/05-water.js)
+  uGlitCol:_lc(), uGlitK:_lf(), uGlitRough:_lf(), uFoamAmb:_lc(), uFoamCut:_lf(), uFoamSun:_lc(), uFoamBack:_lc(),   // its glitter and foam
   uSprayAmb:_lc(), uSpraySun:_lc(), uLaceCol:_lc()};                                                    // spray and lace (js/10-particles.js)
 // uEve turns on the evening sky: a horizon that warms toward the sun and cools to pink away from it, a third colour part
 // way up, and a haze that takes the horizon's colour the way you look (skyHaze), so the far water and hills melt into the
@@ -102,7 +103,8 @@ const LOOKS={
     glow:[1.0,0.85,0.65], glowP:6, glowK:0.14, halo:[1.0,0.95,0.88], haloK:0.45, disc:[1.0,0.98,0.93], discK:40,
     cloudLit:[0.95,0.95,0.94], cloudDark:[0.56,0.60,0.68], cloudSun:[0.6,0.5,0.35], cloudSunP:8,
     envLake:[0.018,0.055,0.065], hillHaze:1, hillLift:0, fog:[0.34,0.44,0.58],
-    water:[1,1,1], glit:[1.0,0.96,0.88], foamAmb:[1,1,1], foamSun:[1,1,1], foamBack:[0.05,0.07,0.07],
+    deep:[0.010,0.045,0.060], scatter:[0.035,0.19,0.21], aer:[0.09,0.30,0.30], waterAmb:[1,1,1], waterSun:[1,1,1],
+    glit:[1.0,0.96,0.88], glitK:1, glitRough:0, foamAmb:[1,1,1], foamCut:0, foamSun:[1,1,1], foamBack:[0.05,0.07,0.07],
     sprayAmb:[0.55,0.63,0.72], spraySun:[1.0,0.94,0.84], lace:[0.86,0.91,0.95],
     shadow:{lr:26, tb:26, bias:-0.0004, normalBias:0.03}, exposure:1, bloom:0.28},
   // golden hour: the sun low ahead of the rider and off to one side, so a camera behind sees the spray and the crests lit
@@ -115,13 +117,16 @@ const LOOKS={
     glow:[1.0,0.50,0.14], glowP:3, glowK:0.28, halo:[1.0,0.50,0.15], haloK:0.8, disc:[1.0,0.55,0.20], discK:20,
     cloudLit:[0.92,0.48,0.26], cloudDark:[0.16,0.13,0.22], cloudSun:[1.0,0.35,0.08], cloudSunP:5,
     envLake:[0.012,0.022,0.028], hillHaze:0.6, hillLift:0.25, fog:[0.55,0.30,0.18],
-    water:[0.70,0.55,0.45], glit:[1.0,0.45,0.12], foamAmb:[0.55,0.48,0.62], foamSun:[0.90,0.43,0.16], foamBack:[0.16,0.06,0.015],
+    // the wake: churned water darker and grey-green, warm on the faces turned to the sun; foam cream to peach where the sun
+    // finds it and a cool lavender-grey where it does not, dimmer than midday; a broader, stronger glitter lobe for the sun path
+    deep:[0.007,0.022,0.022], scatter:[0.028,0.088,0.066], aer:[0.070,0.135,0.100], waterAmb:[0.55,0.62,0.68], waterSun:[2.3,1.30,0.60],
+    glit:[1.0,0.50,0.16], glitK:5.5, glitRough:0.07, foamAmb:[0.36,0.35,0.60], foamCut:0.12, foamSun:[2.9,1.32,0.46], foamBack:[0.05,0.02,0.006],
     sprayAmb:[0.30,0.26,0.40], spraySun:[1.0,0.45,0.14], lace:[0.62,0.50,0.50],
     shadow:{lr:26, tb:12, bias:-0.0004, normalBias:0.05}, exposure:1, bloom:0.28}};
 const LOOK_KEY='tyc.look', LOOK_DEFAULT='golden';
 const LOOK_MAP={uZen:'zen',uHor:'hor',uHorAway:'horAway',uMid:'mid',uMidSun:'midSun',uMidT:'midT',uEve:'eve',uSkyPow:'skyPow',uGlowCol:'glow',uGlowP:'glowP',uGlowK:'glowK',
   uHaloCol:'halo',uHaloK:'haloK',uDiscCol:'disc',uDiscK:'discK',uCloudLit:'cloudLit',uCloudDark:'cloudDark',uCloudSun:'cloudSun',uCloudSunP:'cloudSunP',
-  uEnvLake:'envLake',uHillHaze:'hillHaze',uHillLift:'hillLift',uWaterLight:'water',uGlitCol:'glit',uFoamAmb:'foamAmb',uFoamSun:'foamSun',uFoamBack:'foamBack',uSprayAmb:'sprayAmb',uSpraySun:'spraySun',uLaceCol:'lace'};
+  uEnvLake:'envLake',uHillHaze:'hillHaze',uHillLift:'hillLift',uDeep:'deep',uScatter:'scatter',uAerCol:'aer',uWAmb:'waterAmb',uWSun:'waterSun',uGlitCol:'glit',uGlitK:'glitK',uGlitRough:'glitRough',uFoamAmb:'foamAmb',uFoamCut:'foamCut',uFoamSun:'foamSun',uFoamBack:'foamBack',uSprayAmb:'sprayAmb',uSpraySun:'spraySun',uLaceCol:'lace'};
 let currentLook=null;
 // Apply a look now: uniforms, lights, fog, the shadow box and a fresh environment map. Safe at any time, paused or not:
 // every look runs the same shaders, so it compiles nothing, and it costs one environment bake. Remembered unless save

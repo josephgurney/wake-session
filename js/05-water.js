@@ -67,7 +67,8 @@ function waterMaterial(near){
       #include <shadowmap_pars_fragment>
       uniform float uDetail; uniform vec3 uFog; uniform float uFogNear; uniform float uFogFar; uniform sampler2D uRefl; uniform float uReflOn; uniform float uGlit;
       uniform float uNear; uniform vec4 uNearRect; uniform vec3 uBoat; uniform float uWakePh;
-      uniform vec3 uWaterLight; uniform vec3 uGlitCol; uniform vec3 uFoamAmb; uniform vec3 uFoamSun; uniform vec3 uFoamBack;
+      uniform vec3 uDeep; uniform vec3 uScatter; uniform vec3 uAerCol; uniform vec3 uWAmb; uniform vec3 uWSun;
+      uniform vec3 uGlitCol; uniform float uGlitK; uniform float uGlitRough; uniform vec3 uFoamAmb; uniform vec3 uFoamSun; uniform float uFoamCut; uniform vec3 uFoamBack;
       varying vec3 vWorld; varying vec3 vN; varying vec4 vRefl;
       ${NOISE_GLSL} ${SKY_GLSL} ${WAKE_GLSL} ${FOAM_GLSL}
       // the wake's slope (dh/dx, dh/dz) at this pixel, from the same formula the physics uses, so the lip and ripples
@@ -121,21 +122,23 @@ function waterMaterial(near){
           skyCol=texture2D(uRefl,ruv,clamp(dist*0.035,0.0,4.0)).rgb;
         }
         float sunN=max(dot(N,uSun),0.0);
-        vec3 deep=vec3(0.010,0.045,0.060); vec3 scatter=vec3(0.035,0.19,0.21);
         float lift=clamp(vWorld.y*0.9+0.3,0.0,1.0);
         float back=pow(max(dot(-V,uSun),0.0),2.0);
         float sss=clamp(lift*(0.35+0.65*back)*0.9,0.0,1.0);
-        vec3 water=mix(deep,scatter,sss)*(0.55+0.45*sunN*shadow)*(0.8+0.2*shadow)*uWaterLight;
-        // aerated water: bubbles under and around the foam scatter light back up, pale turquoise, and dull the reflection
-        water=mix(water,vec3(0.09,0.30,0.30)*(0.55+0.45*sunN*shadow)*(0.85+0.15*shadow)*uWaterLight,aer*0.65);
+        // the body of the water, lit by the sky (uWAmb) and by the sun on the faces turned to it (uWSun): the look's colours
+        vec3 wl=uWAmb*0.55+uWSun*(0.45*sunN*shadow);
+        vec3 water=mix(uDeep,uScatter,sss)*wl*(0.8+0.2*shadow);
+        // aerated water: bubbles under and around the foam scatter light back up (uAerCol) and dull the reflection
+        water=mix(water,uAerCol*wl*(0.85+0.15*shadow),aer*0.65);
         fres*=1.0-0.35*aer;
         vec3 col=mix(water,skyCol,fres);
         // sun glitter: a GGX lobe, roughened with distance so it does not sparkle into aliasing
         vec3 Hh=normalize(V+uSun); float ndh=max(dot(N,Hh),0.0);
-        float rough=0.07+0.30*smoothstep(8.0,500.0,dist); float a2=rough*rough; a2*=a2;
+        // (uGlitRough: a low sun's path wants a broader lobe, so the glitter spreads into a band toward the sun)
+        float rough=0.07+uGlitRough+0.30*smoothstep(8.0,500.0,dist); float a2=rough*rough; a2*=a2;
         float dd=max(ndh*ndh*(a2-1.0)+1.0,a2); float D=a2/(PI*dd*dd);
         float vh=max(dot(V,Hh),0.0); float F=0.02+0.98*pow(max(1.0-vh,0.0),5.0);
-        float spec=min(D*F*uGlit,3.5)*shadow;
+        float spec=min(D*F*uGlit*uGlitK,3.5)*shadow;
         col+=uGlitCol*spec;
         // foam lit as a surface of its own: lumps from the foam's own gradient (screen derivatives turned into lake
         // ones), a diffuse white under sun and sky, thinner at its edges where the water shows through
@@ -144,7 +147,7 @@ function waterMaterial(near){
           vec2 gw=abs(det)>1e-9 ? vec2(fgx*fdy.y-fgy*fdx.y, fgy*fdx.x-fgx*fdy.x)/det : vec2(0.0);
           gw*=0.035/(1.0+dist*0.05);
           vec3 Nf=normalize(N+vec3(-gw.x,0.0,-gw.y));
-          float sf=max(dot(Nf,uSun),0.0);
+          float sf=max(dot(Nf,uSun)-uFoamCut,0.0);   // uFoamCut: under a low sun only the slopes turned to it catch it
           vec3 foamCol=vec3(0.86,0.91,0.94)*(uFoamAmb*0.42+uFoamSun*(0.58*sf*shadow))+uFoamBack*back*shadow;
           col=mix(col,foamCol,foam);
         }
