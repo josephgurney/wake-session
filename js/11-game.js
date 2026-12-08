@@ -243,12 +243,12 @@ function bail(reason,fall,vel){
 function sprayBurst(p,n,power){
   // the slap: a skirt of fine drops low and fast out of the board's sides; the crown: a ring of drops and torn
   // sheets thrown up and out from round the board, higher the harder it came down; then mist where it falls
-  const k=spray.rate, rnd=Math.random, P2=Math.PI*2, vf=BOAT_SPEED*0.55;
+  const k=spray.rate, rnd=Math.random, P2=Math.PI*2, vf=BOAT_SPEED*0.75;
   for(let i=0,m=Math.round(n*3*k);i<m;i++){const a=rnd()*P2,r=0.35+0.45*rnd(),o=(1.5+3.5*rnd())*power;
     spray.emit(p.x+Math.cos(a)*r,p.y+0.04,p.z+Math.sin(a)*r*1.3,Math.cos(a)*o,(0.4+1.4*rnd())*power,vf+Math.sin(a)*o,0.3+0.4*rnd(),0.008+0.012*rnd()*rnd(),SPRAY_DROP);}
-  for(let i=0,m=Math.round(n*5*k);i<m;i++){const a=rnd()*P2,r=0.45+0.35*rnd(),o=(0.8+2.4*rnd())*power;
-    spray.emit(p.x+Math.cos(a)*r,p.y+0.05,p.z+Math.sin(a)*r*1.3,Math.cos(a)*o,(1.8+4.2*Math.pow(rnd(),0.6))*power,vf+Math.sin(a)*o,0.6+0.6*rnd(),0.009+0.018*rnd()*rnd(),SPRAY_DROP);}
-  for(let i=0,m=Math.round(n*1.1*k);i<m;i++){const a=rnd()*P2,o=(1.2+2.2*rnd())*power;
+  for(let i=0,m=Math.round(n*7*k);i<m;i++){const a=rnd()*P2,r=0.45+0.35*rnd(),o=(0.8+2.4*rnd())*power;
+    spray.emit(p.x+Math.cos(a)*r,p.y+0.05,p.z+Math.sin(a)*r*1.3,Math.cos(a)*o,(2.0+4.6*Math.pow(rnd(),0.6))*power,vf+Math.sin(a)*o,0.6+0.6*rnd(),0.009+0.018*rnd()*rnd(),SPRAY_DROP);}
+  for(let i=0,m=Math.round(n*1.4*k);i<m;i++){const a=rnd()*P2,o=(1.2+2.2*rnd())*power;
     spray.emit(p.x+Math.cos(a)*0.55,p.y+0.05,p.z+Math.sin(a)*0.7,Math.cos(a)*o,(1.8+3.2*rnd())*power,vf+Math.sin(a)*o,0.5+0.4*rnd(),0.07+0.13*rnd(),SPRAY_SHEET);}
   for(let i=0,m=Math.round(n*0.2*k);i<m;i++){const a=rnd()*P2;
     spray.emit(p.x+Math.cos(a)*0.7,p.y+0.3,p.z+Math.sin(a)*0.7,Math.cos(a)*1.2*power,0.5+0.8*rnd()*power,BOAT_SPEED*0.5,1.5+rnd(),0.6+0.8*rnd(),SPRAY_MIST);}
