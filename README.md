@@ -16,7 +16,7 @@ then visit http://localhost:8000/.
 
 Keyboard, gamepad or touch. Sound and music start on the first input. On a phone, landscape works best.
 
-The version sits small in the top-right corner of the start card (`v0.11.0` at the moment, the `.ver` line in `index.html`). It goes up with every change that lands on main, so if the corner shows an older number than main, the browser is still holding an old copy: reload, or clear the cache. The loader puts the same number on the address of each game script (`js/01-core.js?v=v0.9.0`), so a new release never runs with a stale part from a cache.
+The version sits small in the top-right corner of the start card (`v0.12.0` at the moment, the `.ver` line in `index.html`). It goes up with every change that lands on main, so if the corner shows an older number than main, the browser is still holding an old copy: reload, or clear the cache. The loader puts the same number on the address of each game script (`js/01-core.js?v=v0.9.0`), so a new release never runs with a stale part from a cache.
 
 ## Controls
 
