@@ -168,7 +168,7 @@ djMore.addEventListener('click',e=>{ djRoll(!djEl.panel.classList.contains('roll
 djEl.panel.querySelector('.row').addEventListener('click',()=>{ if(djEl.panel.classList.contains('rolled'))djRoll(false); });
 djEl.panel.addEventListener('pointerdown',()=>{ if(!djEl.panel.classList.contains('rolled'))djRoll(false); });   // a tap on the open deck keeps it open a while longer
 
-// ---------- settings: sound volumes, over a paused ride ----------
+// ---------- settings: sound volumes and the lens effects, over a paused ride ----------
 const settingsEl=document.getElementById('settings');
 let paused=false, fxPreviewT=0;
 for(const k of Object.keys(SOUND_DEF)){
@@ -185,6 +185,11 @@ for(const k of Object.keys(SOUND_DEF)){
   });
 }
 document.getElementById('vol-mute').addEventListener('change',e=>setMuted(e.target.checked));
+// lens effects: the speed blur and the drops on the glass (js/03-post.js). On unless switched off; the fisheye stays.
+const LENS_KEY='tyc-lens', lensEl=document.getElementById('set-lens');
+try{ const v=localStorage.getItem(LENS_KEY); if(v==='0'||v==='1')lens.fx=v==='1'; }catch(_){}
+lensEl.checked=lens.fx;
+lensEl.addEventListener('change',()=>{ lens.fx=lensEl.checked; if(!lens.fx)lensClear(); try{ localStorage.setItem(LENS_KEY,lens.fx?'1':'0'); }catch(_){} });
 function openSettings(){
   if(settingsEl.open)return;
   // let go of everything held, so nothing pops or grabs when the ride starts again
