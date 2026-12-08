@@ -193,7 +193,7 @@ body.touch .card .grid.tc{display:grid}
 #stick-base{position:absolute;width:104px;height:104px;margin:-52px 0 0 -52px;border-radius:50%;background:rgba(31,27,72,.35);border:1.5px solid rgba(255,255,255,.35);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
 #stick-base[hidden]{display:none}
 #stick-knob{position:absolute;left:50%;top:50%;width:48px;height:48px;margin:-24px 0 0 -24px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 2px 10px rgba(0,0,0,.35)}
-#pad{position:absolute;right:max(14px,var(--safe-r));bottom:calc(14px + var(--safe-b));display:grid;grid-template-columns:auto auto;grid-template-areas:"grabs grabs" "rolls pop";gap:10px;align-items:end;justify-items:end}
+#pad{position:absolute;right:max(14px,var(--safe-r));bottom:calc(14px + var(--safe-b));display:grid;grid-template-columns:auto auto;grid-template-areas:"grabs grabs" "rolls hands" "rolls pop";gap:10px;align-items:end;justify-items:end}
 #touch button{pointer-events:auto;touch-action:none;font-family:var(--display);font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:rgba(31,27,72,.55);border:1.5px solid rgba(255,255,255,.3);border-radius:12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 #touch button.on{background:var(--accent);color:var(--navy);border-color:var(--accent)}
 #touch button:focus-visible{outline:2px solid #fff}
@@ -201,6 +201,8 @@ body.touch .card .grid.tc{display:grid}
 .grabs button{height:46px;font-size:14px}
 .rolls{grid-area:rolls;display:grid;gap:8px}
 .rolls button{width:88px;height:40px;font-size:13px}
+.hands{grid-area:hands;display:grid;grid-template-columns:44px 44px;gap:8px}
+.hands button{height:36px;font-size:12px}
 #b-pop{grid-area:pop;width:96px;height:96px;border-radius:50%;font-size:24px;font-weight:800;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
 #b-pop small{font-family:var(--body);font-weight:500;font-size:10px;letter-spacing:.1em;opacity:.8;margin-top:4px}
 #tapbar{position:absolute;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 152px);display:flex;gap:8px}
@@ -293,6 +295,7 @@ body.touch .card .grid.tc{display:grid}
   <div id="pad">
     <div class="grabs"><button type="button" id="b-indy">Indy</button><button type="button" id="b-melon">Melon</button><button type="button" id="b-nose">Nose</button><button type="button" id="b-tail">Tail</button></div>
     <div class="rolls"><button type="button" id="b-tantrum">Tantrum</button><button type="button" id="b-frontflip">Front flip</button></div>
+    <div class="hands" role="group" aria-label="Handle"><button type="button" id="b-pull" aria-pressed="false" aria-label="Pull the handle in">Pull</button><button type="button" id="b-out" aria-pressed="false" aria-label="Let the handle out">Out</button></div>
     <button type="button" id="b-pop">Pop<small>hold · release</small></button>
   </div>
 </div>
@@ -324,7 +327,8 @@ body.touch .card .grid.tc{display:grid}
   <div class="panel tr">
     <div class="big"><span id="speed">0</span><span class="unit">mph</span></div>
     <div class="small static"><b>65 ft</b> rope · boat <b>21 mph</b></div>
-    <div class="small">line load <b id="line">0.0×</b><span class="long"> body weight</span></div>
+    <div class="small">line <b id="rope">tight</b> <b id="line">0.0×</b><span class="long"> body weight</span></div>
+    <div class="small">edge <b id="edge">flat</b></div>
     <div class="small static" id="quality">quality: high (auto)</div>
     <div id="airline"></div>
   </div>
@@ -333,8 +337,9 @@ body.touch .card .grid.tc{display:grid}
   <div id="controls">
     <span><kbd>←</kbd><kbd>→</kbd> edge · spin off the lip</span>
     <span><kbd>Space</kbd> hold to load, release to pop</span>
-    <span><kbd>↑</kbd><kbd>↓</kbd> front roll · backroll</span>
-    <span><kbd>Q</kbd><kbd>E</kbd> tantrum · front flip</span>
+    <span><kbd>↑</kbd><kbd>↓</kbd> press nose · tail, rolls in the air</span>
+    <span><kbd>Q</kbd><kbd>E</kbd> slide the board, flips in the air</span>
+    <span><kbd>Shift</kbd><kbd>X</kbd> handle in · out</span>
     <span><kbd>A</kbd><kbd>D</kbd><kbd>W</kbd><kbd>S</kbd> grabs</span>
     <span><kbd>C</kbd> camera</span>
     <span><kbd>N</kbd><kbd>B</kbd> next · previous tune</span>
@@ -364,27 +369,29 @@ body.touch .card .grid.tc{display:grid}
       <div class="presents"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>presents</span></div>
       <h1>Thursday <em>Yacht Club</em></h1>
       <div class="tagline">No Risk, No Story.</div>
-      <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake.</p>
+      <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake. On the water the board is yours to play with: <kbd>Q</kbd> or <kbd>E</kbd> slides it round under you (hold it square for a butter, keep going for a surface 180), <kbd>↑</kbd> and <kbd>↓</kbd> press the nose or the tail, and <kbd>Shift</kbd> pulls the handle in for a harder cut. Sliding, keep your weight off the edge that's leading, or the lake keeps the board and you carry on without it.</p>
       <p>DJ Poorly P is driving, and his SoundCloud is playing through the tower speakers. Skip a tune with <kbd>N</kbd> or the DJ panel.</p>
       <div class="grid kb">
         <div><span><kbd>←</kbd> <kbd>→</kbd></span><span>heelside / toeside edge · spin off the lip (tap for 180, hold to wind up more)</span></div>
         <div><span>keep pushing /<br>push back</span><span>tuck to turn faster / open up to slow it</span></div>
         <div><span><kbd>Space</kbd></span><span>hold to load, release to pop</span></div>
-        <div><span><kbd>↑</kbd> <kbd>↓</kbd></span><span>front roll / backroll (hold through it)</span></div>
-        <div><span><kbd>Q</kbd> <kbd>E</kbd></span><span>tantrum / front flip</span></div>
+        <div><span><kbd>↑</kbd> <kbd>↓</kbd></span><span>on the water: nose / tail press · in the air: front roll / backroll (hold through it)</span></div>
+        <div><span><kbd>Q</kbd> <kbd>E</kbd></span><span>on the water: slide the board (hold for a butter, on round for a surface 180) · in the air: tantrum / front flip</span></div>
+        <div><span><kbd>Shift</kbd> <kbd>X</kbd></span><span>pull the handle in (<kbd>F</kbd> does too) / let it out</span></div>
         <div><span><kbd>A</kbd> <kbd>D</kbd></span><span>melon / indy grab</span></div>
         <div><span><kbd>W</kbd> <kbd>S</kbd></span><span>nose / tail grab</span></div>
         <div><span><kbd>C</kbd> <kbd>R</kbd> <kbd>P</kbd></span><span>camera · reset · quality</span></div>
         <div><span><kbd>N</kbd> <kbd>B</kbd> <kbd>M</kbd></span><span>next · previous tune · mute</span></div>
         <div><span><kbd>Esc</kbd></span><span>settings: music, boat and effects volume</span></div>
-        <div><span>Gamepad</span><span>left stick edge · right stick pull down then flick · bumpers grab · d-pad skips tunes</span></div>
+        <div><span>Gamepad</span><span>left stick edge, up / down to press · right stick pull down then flick, left / right to slide · X pulls the handle, B lets it out · bumpers grab · d-pad skips tunes</span></div>
       </div>
       <div class="grid tc">
         <div><span><kbd>Left side</kbd></span><span>drag left / right to edge, and off the lip to spin</span></div>
-        <div><span><kbd>Left side</kbd></span><span>drag up / down in the air for front roll / backroll</span></div>
+        <div><span><kbd>Left side</kbd></span><span>drag up / down to press the nose / tail, and in the air for front roll / backroll</span></div>
         <div><span><kbd>Pop</kbd></span><span>hold to load the line, let go at the lip</span></div>
         <div><span><kbd>Grabs</kbd></span><span>hold any grab button while airborne</span></div>
-        <div><span><kbd>Tantrum</kbd> <kbd>Front flip</kbd></span><span>hold in the air to rotate</span></div>
+        <div><span><kbd>Tantrum</kbd> <kbd>Front flip</kbd></span><span>hold on the water to slide the board, in the air to rotate</span></div>
+        <div><span><kbd>Pull</kbd> <kbd>Out</kbd></span><span>tap to pull the handle in or let it out, tap again to let go</span></div>
         <div><span><kbd>Cam</kbd> <kbd>Reset</kbd></span><span>tap to switch view or get back behind the boat</span></div>
         <div><span><kbd>DJ panel</kbd></span><span>top left: play, pause or skip Poorly P's tunes, and the sliders button for volume (on a phone, tap ▾ to open it)</span></div>
       </div>

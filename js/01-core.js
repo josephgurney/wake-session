@@ -34,6 +34,57 @@ const PYLON_H=2.35, PYLON_Z=-0.4, STERN_OFF=3.3;
 const EDGE_MAX=30*DEG;       // max board yaw relative to travel
 const EDGE_ROLL=40*DEG;      // visual edge angle at full input
 const GRIP=8.5, A_MAX=8.5, DRAG=0.03, EDGE_LD=3.0; // the edge's side force comes with drag, like a keel: lift/drag ratio
+// An edge is built, not switched on: quick to a working angle (EDGE_WORK of full, at EDGE_FAST a second), then the rest
+// comes as the rider leans further out against the line, at EDGE_SLOW; it lets go at EDGE_RELEASE. So a tap is a small
+// edge and a full one takes most of a second of commitment (0.24 s to 60 percent, 0.84 s to full, 0.16 s to let go).
+// A stick, which is already proportional, builds EDGE_STICK times as fast as a key. Riding switch it builds slower and
+// never gets to quite as much. These four set what a cut reaches: tools/jump_bench.py holds them to its ranges.
+const EDGE_FAST=2.8, EDGE_SLOW=0.62, EDGE_WORK=0.55, EDGE_RELEASE=6, EDGE_STICK=1.25;
+const SWITCH_BUILD=0.8, SWITCH_EDGE=0.95;
+// The board has a heading of its own: R.slide, radians off the carve line, turned by the slide input. Across the flow
+// the fins let go: the side force falls to SLIDE_GRIP of itself and the board scrubs (SCRUB m/s2 square on), so the
+// rider slows toward the boat's speed and the line does the towing, at about 0.7 body weights. A held input takes the
+// board out to SLIDE_HOLD, just past square, and keeps it there (a butter slide); let go past square and it comes on
+// round to riding the other way up (a surface 180: at SLIDE_WRAP short of backwards the stance changes hands), let go
+// short of square and it swings back. SLIDE_W is how hard the rider turns it (rad/s, as a critically damped spring),
+// SLIDE_RATE and SLIDE_ACC the most it turns at; SLIDE_BACK brings a flat board back in line, and an edge that is
+// biting holds it there much harder (SLIDE_FIN), so a slide input on a hard edge is a slash, not a slide.
+const SLIDE_HOLD=100*DEG, SLIDE_W=9, SLIDE_RATE=6.3, SLIDE_ACC=60, SLIDE_BACK=8, SLIDE_FIN=24, SLIDE_WRAP=10*DEG;
+// A board already past SLIDE_ON on its way round to backwards is not pulled back by the same input pressed again: the
+// press aims at the next square ahead, through the change of stance. So press, let go, press again is a 360 however
+// early the second press comes, and a press held from the start is still a butter.
+const SLIDE_ON=135*DEG;
+// Committed to the wake: a rider on an edge of COMMIT_EDGE or more (or loading the line, or popping) and less than
+// WAKE_COMMIT seconds from a crest at the speed they are closing on it. While that lasts, and from there on up the
+// wake's face (the last WAKE_FACE m to the crest) whatever the edge does, slide and press inputs wait: held through the
+// lip they are the flip or roll they always were, and the jump is the one it would have been. A rider who lets the edge
+// go before the face has the board back, and can slide it off the lip.
+const WAKE_COMMIT=1.0, COMMIT_EDGE=0.3, WAKE_FACE=1.5;
+const SLIDE_GRIP=0.15, SCRUB=5.5;
+// Catching an edge. Sliding, the rider keeps SLIDE_TRAIL of their weight on the trailing edge unasked. Lean the other
+// way, onto the edge that leads, by more than CATCH_LEAN while the board is more across than along and moving sideways
+// at CATCH_SPEED m/s or more, for CATCH_TIME, and it digs in: the board stops, taking some of the speed with it (the
+// body leaves with CATCH_KEEP of it), and the rider is thrown downstream over it (CATCH_THROW times a landing's kick)
+// and down onto the water (CATCH_SLAM of the same).
+const SLIDE_TRAIL=0.3, CATCH_LEAN=0.3, CATCH_SPEED=4, CATCH_TIME=0.15, CATCH_KEEP=0.65, CATCH_THROW=1.4, CATCH_SLAM=0.6;
+// Small flat points for the surface moves, by half turns; a butter slide is one held BUTTER_TIME within 30 degrees of square
+// A press: on in 1/PRESS_RATE s; the board keeps 1-PRESS_GRIP of its side force and ploughs PRESS_DRAG m/s^2 off its speed.
+// Pressed, a held slide input spins the board freely at PRESS_SPIN times a slide's top rate (PRESS_TURN: how fast it gets
+// there, 1/s) and the spring home is PRESS_LOOSE weaker. As shown: the board pitched PRESS_PITCH about a point PRESS_PIVOT m
+// from its middle toward the end that is down, the hips PRESS_HIPS m toward that end and PRESS_SIT lower in the crouch.
+const PRESS_RATE=4.5, PRESS_GRIP=0.35, PRESS_DRAG=0.5, PRESS_SPIN=1.25, PRESS_TURN=8, PRESS_LOOSE=0.6, PRESS_PITCH=15*DEG;
+const PRESS_PIVOT=0.36, PRESS_HIPS=0.13, PRESS_SIT=0.1;
+// The handle. Pulled in it shortens the line by REACH_IN m: the arms pull at REACH_PULL a second up to ARM_HOLD body
+// weights on the line, less from there to ARM_MAX, where they only hold, and past it they are dragged out at ARM_YIELD a
+// second for each body weight more. (ARM_MAX is the top of the bench's range for a hard cut: arms that gave at 1.3 would
+// give in the middle of every cut the bench holds, and the handle would be a way of taking load off the line.)
+// Let out (at REACH_RATE a second) the arms have REACH_OUT m of give: that much of the line's stretch comes on at
+// REACH_SOFT of its stiffness, with ARM_DAMP of its damping at the start of it.
+const REACH_IN=0.4, REACH_PULL=0.7, ARM_HOLD=1.3, ARM_MAX=1.5, ARM_YIELD=12, REACH_RATE=2.5, REACH_OUT=0.25, REACH_SOFT=0.3, ARM_DAMP=0.5;
+// As shown: how much shorter the arms are pulled in and how much longer let out (of their reach), and how far a sliding
+// rider sits down into it (added to the crouch, square to the flow).
+const ARMS_IN=0.3, ARMS_OUT=0.05, SLIDE_SIT=0.12;
+const SURF_PTS=[0,50,150,250,400], BUTTER_PTS=80, BUTTER_TIME=0.8, SURF_SETTLE=0.25;
 // Rotation in the air. Angular momentum is set at the lip and then conserved: rotation inputs in the takeoff window turn
 // the body (charge L, harder off a bigger pop); after that the same inputs only change body shape. Holding the rotation
 // tucks (spins about 1.7x faster, inverts nearly 3x), letting go relaxes, pushing the other way opens up to slow it for

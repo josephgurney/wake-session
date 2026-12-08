@@ -125,6 +125,7 @@ if (boot === 'ok') {
   await run('checkPose', () => PRB.checkPose());
   await run('checkLens', () => PRB.checkLens());
   await run('checkLook', () => PRB.checkLook());
+  await run('checkBoard', () => PRB.checkBoard());
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });

@@ -2,7 +2,7 @@
 'use strict';
 
 // ---------- HUD ----------
-const el={line:document.getElementById('line'),score:document.getElementById('score'),best:document.getElementById('best'),falls:document.getElementById('falls'),speed:document.getElementById('speed'),air:document.getElementById('airline'),trick:document.getElementById('trick'),fade:document.getElementById('fade')};
+const el={line:document.getElementById('line'),score:document.getElementById('score'),best:document.getElementById('best'),falls:document.getElementById('falls'),speed:document.getElementById('speed'),rope:document.getElementById('rope'),edge:document.getElementById('edge'),air:document.getElementById('airline'),trick:document.getElementById('trick'),fade:document.getElementById('fade')};
 function updateSessionHUD(){ el.score.textContent=SESSION.score.toLocaleString(); el.best.textContent=`Best trick: ${SESSION.bestName}${SESSION.best?' ('+SESSION.best.toLocaleString()+')':''}`; el.falls.textContent=`Falls: ${SESSION.falls}`; }
 let trickTimer=null;
 function showTrick(name,pts,sub,isBail){
@@ -29,9 +29,23 @@ function updateHUD(dt){
     const bits=[`${R.airT.toFixed(1)} s`]; if(Math.abs(R.spin)>20)bits.push(`${fs} ${Math.round(Math.abs(R.spin))}°`); if(Math.abs(R.flip)>20)bits.push(R.flip>0?'front roll':'backroll'); if(Math.abs(R.roll)>20)bits.push(R.roll>0?'front flip':'tantrum');
     for(const k in R.grabTop)if(R.grabTop[k]>=GRAB_CATCH)bits.push((R.grabTop[k]>=GRAB_FULL?'tweaked ':'')+k.toLowerCase());
     el.air.textContent=bits.join(' · ');
-  } else if(R.state==='riding'){ el.air.textContent=R.loading?`loading ${Math.round(R.load*100)}%`:(R.switchStance?'riding switch':''); }
+  } else if(R.state==='riding'){
+    // what the board is doing, in a word each: loading, switch, a press (by the end that leads), a slide, the handle
+    const bits=[], ss=Math.sin(R.slide), across=ss*ss;
+    if(R.loading)bits.push(`loading ${Math.round(R.load*100)}%`);
+    if(R.switchStance)bits.push('switch');
+    if(Math.abs(R.press)>0.3)bits.push(pressLeads()?'nose press':'tail press');
+    if(across>0.75)bits.push('butter'); else if(across>0.08)bits.push('slide');
+    if(R.reach>0.2)bits.push('handle in'); else if(R.reach<-0.2)bits.push('handle out');
+    hudText(el.air,bits.join(' · '));
+  }
   else el.air.textContent='';
+  // the line and the edge: tight or slack, and how much of which edge the weight is on
+  hudText(el.rope,R.state==='bail'?'gone':R.ropeTaut?'tight':'slack');
+  const eg=R.state==='riding'?Math.round(Math.min(1,Math.abs(R.heel))*100):0;
+  hudText(el.edge,R.state==='air'?'air':R.state==='bail'?'none':eg<5?'flat':`${R.heel>0?'heel':'toe'} ${eg}%`);
 }
+function hudText(e,s){ if(e.textContent!==s)e.textContent=s; }
 
 // ---------- main loop ----------
 const _dbs=new THREE.Vector2();

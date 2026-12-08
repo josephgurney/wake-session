@@ -1487,3 +1487,498 @@ export function checkPose() {
   }
   return { bad, notes, ...res };
 }
+
+// ======================================================================================================================
+// v0.12 board feel (docs/superpowers/specs/2026-12-08-board-feel-design.md). One block: keep it at the end of the file.
+// ======================================================================================================================
+/* global showTrick, SESSION, updateSessionHUD, boardShow, BIND, lens, RIDER_M, G, RAG, updateBoatVisual, updateRiderVisual, EDGE_MAX */
+// What the board is held to. Times in seconds, angles in degrees, loads in body weights, speeds as a share of the speed
+// the move began at unless said. Every range here was set from what the move should be before the board could do any of
+// it; where one has moved since, the reason is beside it.
+export const BOARD_SPEC = {
+  // the edge, on a held key from flat: to 60 percent, to full; the most a 0.15 s tap builds; full back to flat; and switch:
+  // how much longer it takes than regular (a ratio, at the least) and how much edge it gets to
+  edge: { t60: [0.15, 0.32], full: [0.75, 1.3], tap: 0.5, release: 0.3, switchSlower: 1.08, switchTop: [0.85, 0.97] },
+  // surface spins from riding straight: speed lost at the worst of it, how long from the input to riding in line again,
+  // and the most the line may load
+  s180: { loss: [0.02, 0.25], time: [0.5, 1.6], load: 1.6 },
+  s360: { loss: [0.02, 0.35], time: [1.0, 3.2], load: 1.6 },
+  // a butter slide: how square the board stays, for how long at the least; the line's mean load while it is held; speed
+  // lost; and how soon it is back in line once let go
+  butter: { square: 20, held: 1.0, load: [0.4, 1.1], loss: [0.04, 0.3], back: 1.0 },
+  // let go at 60 degrees it comes back, at 120 it goes on round: in line again within this long
+  letGo: 1.2,
+  // an edge catch: from the lean going on to the bail, no sooner (it has to be seen coming) and no later
+  catch: { warn: [0.25, 1.0] },
+  // a press: the board's pitch; how far the lifted end's tip is off the water at the least, m; the share of sideways
+  // drive lost; what it adds to the line's load riding straight; how soon it is on; how much quicker the board spins
+  press: { pitch: [11, 18], clear: 0.05, grip: [0.12, 0.5], load: [0.01, 0.15], rise: 0.5, spin: 1.1 },
+  // the handle: what a pull held from the turn in to the landing adds, at the least, to the line's load through the cut
+  // (its mean, in body weights), the speed at the lip (x boat) and the height over the lip, each the mean over the
+  // phases of the chop in `phases` (seconds the run starts late by); how far a snap drags pulled-in arms back out, of
+  // the reach they had; and a slack line's snap with the handle let out against neutral, at the most.
+  // These three were first written as the bench's own numbers (peak load +0.03, top speed +0.004, height +0.02 on the one
+  // bench run). They moved because of what the numbers are, not to get a pass: the bench's top speed is reached in the
+  // air, where the handle does not pull; its peak load is where the arms stop winning (they hold, they do not add); and
+  // one run's height moves by 0.1 m with the phase of the chop it meets, far more than the handle moves it, in either
+  // direction. The pulled cut is still held to the bench's ranges on the bench's own run.
+  handle: { up: { meanT: 0.01, lipSpeed: 0.005, aboveLip: 0.01 }, phases: [0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1], forced: 0.3, snap: 0.9 },
+  // ten seconds of wiggling the new inputs on a straight line against riding plain: speed along the lake at the end (m/s)
+  // and how far ahead (m), at the most; and what wiggling the slide and the press through a cut may add to the speed at
+  // the wake. (Along the lake, not over the water: a slide leaves the rider a metre or two off to one side, and the slow
+  // swing back behind the boat is sideways speed that came from the tow the way a cut's does.)
+  energy: { speed: 0.1, ahead: 0.3, cut: 0.005 },
+  // a trick input held from `lead` s before the lip against the same input given in the air only: the same jump
+  early: { lead: 0.6, landed: 0.02, airT: 0.02, rot: 3 },
+  // a 360 whose second press comes at `at` degrees, well short of backwards: the board never comes back more than `back`
+  s360early: { at: 150, back: 3 },
+  turn: 760,            // the fastest the board may turn in the world, degrees a second (a slide's own top rate is about 450)
+  feet: 0.002,          // the shown feet from the bindings of the board as it is shown, m
+  // the same moves at 30 and 20 frames a second against 60: how far each number may move
+  fps: { edge: 0.06, time: 0.2, loss: 0.05, load: 0.2, speedRatio: 0.03, airT: 0.1, maxT: 0.12, pitch: 1.5 },
+};
+const B_DEG = 180 / Math.PI, B_NONE = {};
+// One ride, stepped a frame at a time the way the game's own loop does it (js/16-main.js physics(): substeps of 1/120 s
+// or less), with the inputs set once a frame as gatherInput has them: { steer, slide, press, handle } (-1..1 each).
+// S.turn is the fastest the board has turned in the world so far (degrees a second), S.peakT the line's highest load.
+// S.pre() and S.post(stateBefore), if set, run round every physics step.
+function boardSim(fps = 60) {
+  for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false;
+  R.steerIn = R.flipIn = R.rollIn = 0; R.slideIn = R.pressIn = R.handleIn = 0; R.loading = false; R.popRequest = false;
+  boatZ = 0; simTime = 0; resetRider(); cam.snap = true; updateRiderVisual(1 / fps);
+  const S = { t: 0, n: 0, dt: 1 / fps, fps, takeoffs: 0, landings: 0, bailed: false, peakT: 0, turn: 0, turnAt: 0, feet: 0 };
+  const q0 = new THREE.Quaternion().copy(rider.quaternion), v = new THREE.Vector3(); let prev = 'riding';
+  S.speed = () => Math.hypot(R.vel.x, R.vel.z);
+  S.load = () => R.tension / (RIDER_M * G);
+  S.step = (inp = B_NONE) => {
+    R.steerIn = inp.steer || 0; R.slideIn = inp.slide || 0; R.pressIn = inp.press || 0; R.handleIn = inp.handle || 0;
+    const dt = S.dt, sub = Math.max(1, Math.ceil(dt / (1 / 120))), h = dt / sub;
+    for (let i = 0; i < sub; i++) {
+      if (S.pre) S.pre();
+      boatZ += BOAT_SPEED * h; simTime += h; const was = R.state; stepRider(h);
+      if (was === 'riding' && R.state === 'air') { R._sst = R.switchStance; S.takeoffs++; }
+      if (was === 'air' && R.state === 'riding') S.landings++;
+      if (R.state === 'bail') S.bailed = true;
+      S.peakT = Math.max(S.peakT, S.load());
+      if (S.post) S.post(was);
+    }
+    updateBoatVisual(dt); updateRiderVisual(dt);
+    if (R.state !== 'bail' && prev !== 'bail') {
+      const w = 2 * Math.acos(Math.min(1, Math.abs(q0.dot(rider.quaternion)))) * B_DEG / dt; if (w > S.turn) { S.turn = w; S.turnAt = +S.t.toFixed(2); }
+      // the feet as shown, against the bindings of the board as shown
+      if (typeof boardShow !== 'undefined') for (const [f, b] of [[PJ().footF, BIND.F], [PJ().footB, BIND.B]]) {
+        v.copy(b).applyQuaternion(boardShow.quaternion).add(boardShow.position).applyQuaternion(board.quaternion).add(board.position); S.feet = Math.max(S.feet, v.distanceTo(f)); }
+    }
+    q0.copy(rider.quaternion); prev = R.state; S.t += dt; S.n++;
+  };
+  // run for sec seconds; inp is the input or a function of S giving it; each(S) may return false to stop
+  S.run = (sec, inp, each) => { for (let i = 0, n = Math.round(sec * fps); i < n; i++) { S.step(typeof inp === 'function' ? inp(S) : inp); if (each && each(S) === false) return false; } return true; };
+  // run until cond(S), for max seconds at the most; returns how long it took, or null
+  S.until = (cond, inp, max = 6) => { const t0 = S.t; while (S.t - t0 < max) { if (cond(S)) return S.t - t0; S.step(typeof inp === 'function' ? inp(S) : inp); } return cond(S) ? S.t - t0 : null; };
+  return S;
+}
+// how far across the flow the board is, degrees: 0 riding in line (either way round), 90 square to it
+const boardAcross = () => { const a = Math.abs(R.slide) * B_DEG % 180; return a > 90 ? 180 - a : a; };
+const r3 = v => v == null ? v : +(+v).toFixed(3);
+
+// The edge: a key held from flat, a tap, a release, and the same riding switch.
+function boardEdge(fps) {
+  const hold = sw => {
+    const S = boardSim(fps); if (sw) { R.switchStance = true; } S.run(1, B_NONE);
+    let t60 = null, last = 0, lastT = 0; const trace = [];
+    S.run(2.4, { steer: 1 }, () => { const e = Math.abs(R.steer), t = S.t - 1; if (t60 === null && e >= 0.6) t60 = lastT + (t - lastT) * (0.6 - last) / Math.max(e - last, 1e-9); trace.push([t, e]); last = e; lastT = t; });
+    const top = last; let full = null;
+    for (let i = 0; i < trace.length; i++) if (trace[i][1] >= 0.98 * top) { const [t, e] = trace[i], [tp, ep] = i ? trace[i - 1] : [0, 0]; full = tp + (t - tp) * (0.98 * top - ep) / Math.max(e - ep, 1e-9); break; }
+    let rel = null; const t0 = S.t; last = top; lastT = 0;
+    S.run(1, B_NONE, () => { const e = Math.abs(R.steer), t = S.t - t0; if (rel === null && e <= 0.05) rel = lastT + (t - lastT) * (last - 0.05) / Math.max(last - e, 1e-9); last = e; lastT = t; });
+    return { t60, full, top, release: rel };
+  };
+  const reg = hold(false), sw = hold(true);
+  const S = boardSim(fps); S.run(1, B_NONE); let peak = 0;
+  S.pre = () => { R.steerIn = simTime < 1.15 - 1e-9 ? 1 : 0; }; S.post = () => { peak = Math.max(peak, Math.abs(R.steer)); }; S.run(0.7, B_NONE); S.pre = S.post = null;   // 0.15 s to the physics step, whatever the frame rate
+  return { t60: r3(reg.t60), full: r3(reg.full), top: r3(reg.top), release: r3(reg.release), tap: r3(peak), switchT60: r3(sw.t60), switchFull: r3(sw.full), switchTop: r3(sw.top) };
+}
+// The bench's jump (tools/jump_bench.py RUN_JS: out past the wake, settle, edge in loaded, pop at the lip). The run is
+// decided every physics step, as the bench decides it, so the pop comes at the same moment whatever the frame rate; the
+// new inputs are set once a frame: o.handle held from the turn in to the landing, o.wiggle the slide and the press
+// worked back and forth through it (o.noLoad: the line not loaded, as a wiggled cut cannot be). o.t0 starts the run that
+// many seconds into the chop. Returns the bench's numbers, the line's mean load from the turn in to the lip, the speed
+// at the lip, and what the handle did.
+function boardCut(fps, cut = 6, o = {}) {
+  const S = boardSim(fps), t0 = o.t0 || 0; simTime = t0;
+  let phase = 'settle', cruiseT = 0, maxT = 0, maxSpeed = 0, takeoff = null, peak = -9, airT = 0, landed = null, result = 'no jump', done = false;
+  let slideWas = 0, pressWas = 0, tLip = null, rot = 0, slideAtLip = null, pressAtLip = null;
+  let reachTop = 0, reachLow = 9, reachAtLip = null, tEdge = 0, d = 0, sumT = 0, nT = 0, speedWas = 0, lipSpeed = null; const inp = { steer: 0, slide: 0, press: 0, handle: 0 }, load = !(o.wiggle || o.noLoad);
+  S.pre = () => {
+    d = boatZ - STERN_OFF - R.pos.z; const xc = crestX(d); R.steerIn = 0; speedWas = S.speed();
+    R.flipIn = R.rollIn = 0; if (o.air && R.state === 'air') { R.flipIn = o.air.flip || 0; R.rollIn = o.air.roll || 0; }
+    if (R.state === 'riding' && !takeoff) { slideWas = R.slide || 0; pressWas = R.press || 0; }
+    if (phase === 'settle') { if (simTime - t0 > 1) phase = 'cut'; if (simTime - t0 > 0.8) cruiseT = S.load(); }
+    else if (phase === 'cut') { R.steerIn = -1; if (R.pos.x < -(xc + cut)) phase = 'hold'; }
+    else if (phase === 'hold') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'edge'; tEdge = simTime; } }
+    else if (phase === 'edge') {
+      R.steerIn = 1; if (load && R.state === 'riding') R.loading = true;
+      if (R.state === 'riding' && R.vySurf > 1.5 && R.pos.x < 0) { R.popRequest = true; R.loading = false; phase = 'go'; }
+      if (R.state === 'air') phase = 'go';
+    }
+  };
+  S.post = was => {
+    if (done || (phase !== 'edge' && phase !== 'go')) return;
+    maxT = Math.max(maxT, S.load()); maxSpeed = Math.max(maxSpeed, S.speed());
+    if (was === 'riding' && R.state === 'riding' && phase === 'edge') { sumT += S.load(); nT++; }
+    if (o.handle && R.state === 'riding' && !takeoff && 'reach' in R) { reachTop = Math.max(reachTop, R.reach); if (reachTop > 0.5) reachLow = Math.min(reachLow, R.reach); }
+    if (was === 'riding' && R.state === 'air') { takeoff = { lip: wakeH(-crestX(d), d) }; reachAtLip = R.reach; lipSpeed = speedWas / BOAT_SPEED; tLip = simTime; slideAtLip = slideWas * B_DEG; pressAtLip = pressWas; }
+    if (R.state === 'air') { peak = Math.max(peak, R.pos.y); airT = R.airT; if (o.air) rot = o.air.flip ? R.flip : R.roll; }
+    if (takeoff && R.state !== 'air') { landed = R.pos.x; result = R.state === 'bail' ? 'bail' : 'landed'; done = true; }
+  };
+  while (S.t < 30 && !done) {
+    inp.slide = inp.press = inp.handle = 0;
+    if (o.handle && (phase === 'edge' || phase === 'go')) inp.handle = o.handle;
+    if (o.early && !takeoff && R.state === 'riding' && simTime >= o.early.from && (phase === 'edge' || phase === 'go')) { inp.slide = o.early.slide || 0; inp.press = o.early.press || 0; }
+    if (phase === 'edge') {
+      if (o.wiggle) { const k = Math.floor((simTime - tEdge) / 0.2); inp.slide = k % 2 ? 0 : (k % 4 ? -0.6 : 0.6); inp.press = k % 3 === 0 ? 1 : 0; }
+    }
+    S.step(inp);
+  }
+  S.pre = S.post = null; R.loading = false; R.flipIn = R.rollIn = 0;
+  return { tLip, rot: Math.round(rot), vn: r3(R.lastLanding && result === 'landed' ? R.lastLanding.vn : null), slideAtLip: r3(slideAtLip), pressAtLip: r3(pressAtLip), result, airT: r3(airT), aboveLip: r3(takeoff ? peak - takeoff.lip : 0), speedRatio: r3(maxSpeed / BOAT_SPEED), maxT: r3(maxT), cruiseT: r3(cruiseT), landed: r3(landed),
+    farCrest: r3(crestX(boatZ - STERN_OFF - R.pos.z)), peakT: r3(S.peakT), meanT: r3(nT ? sumT / nT : 0), lipSpeed: r3(lipSpeed), reachTop: r3(reachTop), reachLow: r3(reachLow > 8 ? null : reachLow), reachAtLip: r3(reachAtLip), turn: Math.round(S.turn) };
+}
+// Surface spins from riding straight behind the boat. n half turns, each from a held slide input let go once the board
+// is past square; or (pressed) one held input on a pressed board. dir: +1 the nose goes right.
+function boardSpin(fps, n, dir = 1, pressed = 0) {
+  const S = boardSim(fps); S.run(1.5, B_NONE); const v0 = S.speed(), sw0 = R.switchStance, t0 = S.t; let vMin = v0, flips = 0, sw = sw0, loadMax = 0;
+  const each = () => { vMin = Math.min(vMin, S.speed()); loadMax = Math.max(loadMax, S.load()); if (R.switchStance !== sw) { sw = R.switchStance; flips++; } return !S.bailed; };
+  if (pressed) { S.run(0.4, { press: pressed }, each); S.until(() => (each(), flips >= n || S.bailed), { press: pressed, slide: dir }, 5); }
+  else for (let i = 0; i < n && !S.bailed; i++) {
+    S.until(() => (each(), boardAcross() > 85 && Math.abs(R.slide) * B_DEG > 92 || S.bailed), { slide: dir }, 3);   // held until it is past square
+    S.until(() => (each(), flips > i || S.bailed), B_NONE, 3);                                                     // let go: it comes round
+  }
+  const tIn = S.until(() => (each(), S.bailed || boardAcross() < 5 && Math.abs(R.slideVel) < 0.3), pressed ? { press: 0 } : B_NONE, 3), time = tIn === null ? null : S.t - t0 - (pressed ? 0.4 : 0);
+  S.run(1.2, B_NONE, each);
+  return { bailed: S.bailed, state: R.state, flips, switched: R.switchStance !== sw0, across: r3(boardAcross()), loss: r3(1 - vMin / v0), time: r3(time), load: r3(loadMax), turn: Math.round(S.turn), feet: r3(S.feet) };
+}
+// A 360 with the second press early: held past square, let go, pressed again at `at` degrees (well short of backwards)
+// and held on past the next square, let go. back: the most the board ever turned back the way it came, in degrees.
+function boardSpinEarly(fps, dir = 1, at = 150) {
+  const S = boardSim(fps); S.run(1.5, B_NONE); const sw0 = R.switchStance, t0 = S.t; let flips = 0, sw = sw0, last = R.slide, turned = 0, top = 0, back = 0, pressedAt = null;
+  const deg = () => Math.abs(R.slide) * B_DEG;
+  const each = () => { let d = (R.slide - last) * B_DEG; last = R.slide; if (R.switchStance !== sw) { sw = R.switchStance; flips++; } if (d < -90) d += 180; else if (d > 90) d -= 180;
+    turned += d; const p = Math.abs(turned); top = Math.max(top, p); back = Math.max(back, top - p); return !S.bailed; };
+  S.until(() => (each(), deg() > 92 || S.bailed), { slide: dir }, 3);
+  S.until(() => (each(), deg() >= at || flips > 0 || S.bailed), B_NONE, 3); pressedAt = flips ? null : deg();
+  S.until(() => (each(), flips >= 1 && deg() > 92 || S.bailed), { slide: dir }, 3);
+  S.until(() => (each(), flips >= 2 || S.bailed), B_NONE, 3);
+  const tIn = S.until(() => (each(), S.bailed || boardAcross() < 5 && Math.abs(R.slideVel) < 0.3), B_NONE, 3), time = tIn === null ? null : S.t - t0;
+  S.run(1.2, B_NONE, each);
+  return { bailed: S.bailed, state: R.state, flips, switched: R.switchStance !== sw0, pressedAt: r3(pressedAt), back: r3(back), turned: Math.round(Math.abs(turned)), across: r3(boardAcross()), time: r3(time) };
+}
+// The air's inputs held early: each flip and roll held from BOARD_SPEC.early.lead s before the lip of the bench's popped
+// cut (on the water those keys are the press and the slide), against the same input given only in the air.
+const B_EARLY = { backroll: { flip: -1 }, frontRoll: { flip: 1 }, rollLeft: { roll: -1 }, rollRight: { roll: 1 } };
+function boardEarly(fps) {
+  const out = {};
+  for (const noLoad of [false, true]) for (const k in B_EARLY) {   // loaded and popped, as the bench cuts; and with the line never loaded
+    const air = B_EARLY[k], A = boardCut(fps, 6, { air, noLoad }), B = boardCut(fps, 6, { air, noLoad, early: { from: A.tLip - BOARD_SPEC.early.lead, press: air.flip || 0, slide: air.roll || 0 } });
+    const pick = M => ({ result: M.result, rot: M.rot, airT: M.airT, landed: M.landed, vn: M.vn, slideAtLip: M.slideAtLip, pressAtLip: M.pressAtLip });
+    out[k + (noLoad ? 'Unloaded' : '')] = { air: pick(A), early: pick(B), farCrest: A.farCrest }; }
+  return out;
+}
+// A butter slide: the slide input held for hold seconds, then let go.
+function boardButter(fps, dir = 1, hold = 1.7) {
+  const S = boardSim(fps); S.run(1.5, B_NONE); const v0 = S.speed(); let vMin = v0, square = 0, load = 0, n = 0, worst = 0;
+  S.run(hold, { slide: dir }, () => { vMin = Math.min(vMin, S.speed()); const a = boardAcross(); if (Math.abs(a - 90) <= BOARD_SPEC.butter.square) { square += S.dt; load += S.load(); n++; worst = Math.max(worst, Math.abs(a - 90)); } });
+  const up = !S.bailed && R.state === 'riding', back = S.until(() => S.bailed || boardAcross() < 8 && Math.abs(R.slideVel) < 0.5, B_NONE, 3);
+  S.run(1, B_NONE);
+  return { bailed: S.bailed, up, square: r3(square), offSquare: r3(worst), load: r3(n ? load / n : 0), loss: r3(1 - vMin / v0), back: r3(back), endAcross: r3(boardAcross()), switched: R.switchStance, turn: Math.round(S.turn), feet: r3(S.feet) };
+}
+// Put the board at an angle with no input and let it go: which way does it settle?
+function boardLetGo(fps, deg) {
+  const S = boardSim(fps); S.run(1, B_NONE); R.slide = deg / B_DEG; R.slideVel = 0;
+  const t = S.until(() => S.bailed || boardAcross() < 5 && Math.abs(R.slideVel) < 0.3, B_NONE, 3);
+  return { bailed: S.bailed, switched: R.switchStance, time: r3(t), across: r3(boardAcross()) };
+}
+// An edge catch. The board is slid square (dir: +1 the nose goes right) and held there; then lean is held: 0 none, +1
+// with the turn (onto the trailing edge), -1 against it (onto the edge that leads). Followed through the ragdoll.
+function boardCatch(fps, dir, lean, shown) {
+  const S = boardSim(fps); S.run(1.5, B_NONE); S.run(0.9, { slide: dir }); const t0 = S.t, a0 = boardAcross(); shown.length = 0;
+  const steer = -dir * lean;   // the nose has gone right: leaning left is leaning against it
+  const t = S.until(() => S.bailed, { slide: dir, steer }, 2), out = { across0: r3(a0), bailed: S.bailed, warn: r3(t), reason: S.bailed ? (shown[shown.length - 1] || [])[0] : null };
+  if (S.bailed) {   // which way the body goes over, as the bench's crash table measures it
+    const g = RAG, I = g.I, start = R.pos.clone(), chestUp = () => g.p[I.cf].clone().sub(g.p[I.shF].clone().add(g.p[I.shB]).multiplyScalar(0.5)).normalize().y;
+    let stopT = null, deepHead = 0, chest = null;
+    for (let bt = 0; bt < 2.3; bt += S.dt) { S.step(B_NONE); const h = g.p[I.head]; deepHead = Math.max(deepHead, waterAt(h.x, h.z, boatZ, simTime) - h.y);
+      if (stopT === null && bt > 0.05 && R.vel.length() < 1) stopT = bt; if (chest === null && bt >= 0.3) chest = chestUp(); }
+    const h = g.p[I.head];
+    out.crash = { slide: r3(Math.hypot(R.pos.x - start.x, R.pos.z - start.z)), stopT: r3(stopT === null ? 9 : stopT), deepHead: r3(deepHead), headEnd: r3(h.y - waterAt(h.x, h.z, boatZ, simTime)), chest: r3(chest) };
+  }
+  return out;
+}
+// A press: pressIn held (dir: +1 the nose, -1 the tail), riding straight; and what it does to an edge and to a spin.
+function boardPress(fps, dir) {
+  const S = boardSim(fps); S.run(1.5, B_NONE); let plain = 0, n = 0; S.run(1, B_NONE, () => { plain += S.load(); n++; }); plain /= n;
+  const rise = S.until(() => Math.abs(R.press) >= 0.9, { press: dir }, 2); let load = 0; n = 0;
+  S.run(1.5, { press: dir }, () => { load += S.load(); n++; }); load /= n;
+  const v = new THREE.Vector3(0, 0, 1).applyQuaternion(boardShow.quaternion), pitch = Math.asin(Math.max(-1, Math.min(1, -v.y))) * B_DEG;
+  // the lifted end's tip, over the water under it
+  rider.updateMatrixWorld(true); const tip = boardShow.localToWorld(new THREE.Vector3(0, 0, -Math.sign(pitch || 1) * 0.68)), clear = tip.y - waterAt(tip.x, tip.z, boatZ, simTime);
+  const up = !S.bailed && R.state === 'riding'; S.run(1, B_NONE); const backFlat = Math.abs(R.press);
+  // sideways drive: the speed across the lake one second of full edge gives, pressed against plain
+  const drive = p => { const T = boardSim(fps); T.run(1.5, B_NONE); T.run(0.4, { press: p }); T.run(1, { steer: 1, press: p }); return Math.abs(R.vel.x); };
+  const d0 = drive(0), d1 = drive(dir);
+  return { rise: r3(rise), press: r3(dir), pitch: r3(pitch), clear: r3(clear), load: r3(load - plain), up, grip: r3(1 - d1 / d0), backFlat: r3(backFlat), turn: Math.round(S.turn), feet: r3(S.feet) };
+}
+// the fastest the board turns under a held slide input, pressed against not
+function boardSpinRate(fps) {
+  const top = p => { const S = boardSim(fps); S.run(1.5, B_NONE); S.run(0.4, { press: p }); let w = 0; S.run(0.6, { press: p, slide: 1 }, () => { w = Math.max(w, Math.abs(R.slideVel)); }); return w * B_DEG; };
+  return { flat: Math.round(top(0)), pressed: Math.round(top(1)) };
+}
+// A slack line snapping tight: riding straight (the handle where it is asked for, and given time to get there), a shove
+// toward the boat, and the line's peak load as it comes back on; with it, where the reach was and the least it got to.
+function boardSnap(fps, handle, shove = 3) {
+  const S = boardSim(fps); S.run(1.5, B_NONE); S.run(2.5, { handle }); const reach0 = R.reach || 0; R.vel.z += shove; S.peakT = 0; let slack = 0, low = reach0;
+  S.run(3, { handle }, () => { if (!R.ropeTaut) slack += S.dt; low = Math.min(low, R.reach || 0); });
+  return { peak: r3(S.peakT), slack: r3(slack), reach0: r3(reach0), reachLow: r3(low), bailed: S.bailed };
+}
+// Ten seconds on a straight line: plain, or working the new inputs. Speed along the lake at the end (the mean of the last
+// second, after two of riding plain again), where the rider is along the lake, and the speed over the water with it.
+const B_WIGGLES = {
+  plain: () => B_NONE,
+  handle: t => ({ handle: Math.floor(t / 0.6) % 2 ? -1 : 1 }),                       // in and out at the rope's own beat
+  slide: t => ({ slide: Math.floor(t / 0.4) % 2 ? 0 : (Math.floor(t / 0.8) % 2 ? -1 : 1) }),
+  press: t => ({ press: Math.floor(t / 0.5) % 2 ? -1 : 1 }),
+  all: t => ({ handle: Math.floor(t / 0.6) % 2 ? -1 : 1, slide: Math.floor(t / 0.35) % 2 ? 0 : (Math.floor(t / 0.7) % 2 ? -1 : 1), press: Math.floor(t / 0.45) % 2, steer: 0 }),
+};
+function boardWiggle(fps, kind) {
+  const S = boardSim(fps), f = B_WIGGLES[kind]; S.run(1.5, B_NONE); const t0 = S.t; let top = 0;
+  S.run(10, () => f(S.t - t0), () => { top = Math.max(top, S.speed()); return !S.bailed; }); S.run(2, B_NONE); let v = 0, g = 0, n = 0; S.run(1, B_NONE, () => { v += R.vel.z; g += S.speed(); n++; });
+  return { bailed: S.bailed, switched: R.switchStance, speed: r3(v / n), ground: r3(g / n), x: r3(R.pos.x), z: r3(R.pos.z), top: r3(top), peakT: r3(S.peakT) };
+}
+// Leaving the lip with the board turned: a hard cut in from 6 m, unloaded, and the slide thrown in the last metre or so
+// before the crest. Nothing may jump, and the air starts from where the board was. Then a slide held and the R key: the
+// board's state goes with the reset.
+function boardLip(fps, early) {   // early: the edge let go before the wake's face, so the board is the rider's to slide; else on the face, committed
+  const S = boardSim(fps); let phase = 'settle', spin0 = null, slide0 = null, d = 0, prevSlide = 0;
+  S.pre = () => {
+    d = boatZ - STERN_OFF - R.pos.z; const xc = crestX(d); R.steerIn = 0; R.slideIn = 0; prevSlide = R.slide || 0;
+    if (phase === 'settle') { if (simTime > 1) phase = 'cut'; }
+    else if (phase === 'cut') { R.steerIn = -1; if (R.pos.x < -(xc + 6)) phase = 'hold'; }
+    else if (phase === 'hold') { if (Math.abs(R.vel.x) < 0.5) phase = 'edge'; }
+    else if (phase === 'edge') { if (R.pos.x < -(xc + (early ? 1.9 : 1.2))) R.steerIn = 1; else R.slideIn = -1; if (R.state !== 'riding') phase = 'go'; else if (R.pos.x > 1) phase = 'missed'; }
+  };
+  S.post = was => { if (was === 'riding' && R.state === 'air' && spin0 === null) { spin0 = R.spin; slide0 = prevSlide * B_DEG; } };
+  while (S.t < 30 && phase !== 'missed' && !(phase === 'go' && R.state !== 'air')) S.step(B_NONE);
+  S.pre = S.post = null;
+  const out = { took: spin0 !== null, slideAtLip: r3(slide0), spinStart: r3(spin0), ended: R.state, turn: Math.round(S.turn), turnAt: S.turnAt, feet: r3(S.feet) };
+  if (R.state === 'bail') S.run(3.5, B_NONE); else S.run(1.5, B_NONE);
+  out.slideAfter = r3((R.slide || 0) * B_DEG);
+  const T = boardSim(fps); T.run(1, B_NONE); T.run(0.6, { slide: 1, press: 1, handle: 1 }); const held = Math.abs(R.slide) * B_DEG; resetRider();
+  out.afterReset = { held: r3(held), state: R.state, slide: r3(R.slide), press: r3(R.press || 0), reach: r3(R.reach || 0), sw: R.switchStance };
+  return out;
+}
+// The body through the board's moves, held to what checkPose holds it to (poseWatch, POSE_SPEC): the moves are plain
+// stretches of riding as far as poseRider knows, with the new inputs set from a schedule just before each physics step.
+const B_POSE = {
+  spinRight: t => ({ slide: t > 1 && t < 1.55 ? 1 : 0 }), spinLeft: t => ({ slide: t > 1 && t < 1.55 ? -1 : 0 }),
+  butterBack: t => ({ slide: t > 1 && t < 2.6 ? 1 : 0 }), butterFront: t => ({ slide: t > 1 && t < 2.6 ? -1 : 0 }),
+  three60: t => ({ slide: (t > 1 && t < 1.55) || (t > 2.0 && t < 2.55) ? 1 : 0 }),
+  pressNose: t => ({ press: t > 1 && t < 2.5 ? 1 : 0 }), pressTail: t => ({ press: t > 1 && t < 2.5 ? -1 : 0 }),
+  pressSpin: t => ({ press: t > 0.8 && t < 2.6 ? -1 : 0, slide: t > 1.2 && t < 2.3 ? 1 : 0 }),
+  handle: t => ({ handle: t > 1 && t < 1.8 ? 1 : t > 2.2 && t < 3 ? -1 : 0 }),
+  slash: t => ({ steer: t > 0.8 && t < 2.4 ? 1 : 0, slide: t > 1.5 && t < 2 ? -1 : 0 }),
+};
+function boardPose(name, fps = 60) {
+  const f = B_POSE[name], real = stepRider;
+  stepRider = h => { if (R.state === 'riding') { const i = f(simTime); if (i.steer !== undefined) R.steerIn = i.steer; R.slideIn = i.slide || 0; R.pressIn = i.press || 0; R.handleIn = i.handle || 0; } real(h); };   // eslint-disable-line no-global-assign
+  try { return poseWatch([['settle', 4.6]], fps); } finally { stepRider = real; R.slideIn = R.pressIn = R.handleIn = 0; }   // eslint-disable-line no-global-assign
+}
+// One pass of every move at a frame rate.
+function boardPass(fps, shown) {
+  const P = { fps };
+  P.edge = boardEdge(fps);
+  P.cut = boardCut(fps, 6);
+  if (!('slide' in R)) return P;
+  P.s180 = boardSpin(fps, 1, 1); P.s180left = boardSpin(fps, 1, -1); P.s360 = boardSpin(fps, 2, 1);
+  P.butter = boardButter(fps, 1); P.butterFront = boardButter(fps, -1);
+  P.letGo60 = boardLetGo(fps, 60); P.letGo120 = boardLetGo(fps, 120); P.letGoMinus120 = boardLetGo(fps, -120);
+  P.catchNone = boardCatch(fps, 1, 0, shown); P.catchWith = boardCatch(fps, 1, 1, shown); P.catchHeel = boardCatch(fps, 1, -1, shown); P.catchToe = boardCatch(fps, -1, -1, shown);
+  if ('press' in R) { P.s360pressed = boardSpin(fps, 2, 1, -1); P.pressNose = boardPress(fps, 1); P.pressTail = boardPress(fps, -1); P.spinRate = boardSpinRate(fps); }
+  if ('reach' in R) { P.cutPulled = boardCut(fps, 6, { handle: 1 }); P.snap = boardSnap(fps, 0); P.snapLetOut = boardSnap(fps, -1); P.snapPulled = boardSnap(fps, 1, -4); }   // pulled in, and the line jerked tight: the rider checked by 4 m/s
+  P.lip = boardLip(fps, true); P.lipEdged = boardLip(fps);
+  P.s360early = boardSpinEarly(fps, 1, BOARD_SPEC.s360early.at); P.early = boardEarly(fps);
+  return P;
+}
+// The board, checked (the spec's "How we will know"). Returns { bad, notes, spec, at60, at30, at20, energy, pose }.
+export async function checkBoard() {
+  if (typeof R === 'undefined' || typeof stepRider !== 'function') return ['the game is missing (R, stepRider)'];
+  const bad = [], notes = [], SP = BOARD_SPEC, inR = (v, [lo, hi]) => v != null && v >= lo && v <= hi, f2 = v => v == null ? 'never' : (+v).toFixed(2);
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, fx: typeof lens !== 'undefined' ? lens.fx : null, show: showTrick };
+  const shown = []; showTrick = (...a) => { shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand
+  const res = { spec: SP };
+  // the bench's own ranges, read from tools/jump_bench.py: a cut is held to those, not to a copy of them
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text(), T = {};
+  for (const m of src.split('\nTARGETS = [')[1].split(']\n')[0].matchAll(/\("([^"]+)", "(\w+)", ([\d.]+), ([\d.]+), "(\w+)"\)/g)) T[m[2]] = [+m[3], +m[4], m[1]];
+  const crashT = [...src.split('CRASH_TARGETS = [')[1].split(']\n')[0].matchAll(/\("(\w+)", "([^"]+)", (-?[\d.]+), (-?[\d.]+)\)/g)].map(m => [m[1], m[2], +m[3], +m[4]]);
+  try {
+    for (const k of ['slide', 'slideVel', 'press', 'reach']) if (!(k in R)) bad.push(`R.${k} is missing: ${{ slide: 'the board has no heading of its own, so no slides, surface spins or edge catch to check', slideVel: 'the board has no turn rate', press: 'the board has no pitch, so no presses to check', reach: 'the handle is not an input, so no pull or let-out to check' }[k]}`);
+    for (const fps of [60, 30, 20]) {
+      const P = res['at' + fps] = boardPass(fps, shown), at = fps === 60 ? '' : ` at ${fps} fps`, E = P.edge, SE = SP.edge;
+      // the edge
+      if (!inR(E.t60, SE.t60)) bad.push(`edge${at}: flat to 60 percent in ${f2(E.t60)} s on a held key, want ${SE.t60[0]} to ${SE.t60[1]}`);
+      if (!inR(E.full, SE.full)) bad.push(`edge${at}: flat to full in ${f2(E.full)} s on a held key, want ${SE.full[0]} to ${SE.full[1]} (an edge is built, not switched on)`);
+      if (!(E.tap < SE.tap)) bad.push(`edge${at}: a 0.15 s tap builds ${f2(E.tap)} of the edge, want under ${SE.tap}`);
+      if (!(E.release != null && E.release < SE.release)) bad.push(`edge${at}: full edge lets go in ${f2(E.release)} s, want under ${SE.release}`);
+      if (!(E.switchT60 >= E.t60 * SE.switchSlower && E.switchFull >= E.full * SE.switchSlower)) bad.push(`edge${at}: riding switch it builds in ${f2(E.switchT60)} s to 60 percent and ${f2(E.switchFull)} s to its most, against ${f2(E.t60)} and ${f2(E.full)} regular: want ${SE.switchSlower} times as long at least (switch costs nothing)`);
+      if (!inR(E.switchTop, SE.switchTop)) bad.push(`edge${at}: riding switch a held key builds ${f2(E.switchTop)} of the edge, want ${SE.switchTop[0]} to ${SE.switchTop[1]}`);
+      // a full cut from 6 m, by the bench's ranges
+      const cutIn = (C, what) => { if (C.result !== 'landed') bad.push(`${what}${at}: ${C.result}`);
+        for (const k of ['airT', 'aboveLip', 'speedRatio', 'maxT', 'cruiseT']) if (!inR(C[k], T[k])) bad.push(`${what}${at}: ${T[k][2]} ${C[k]}, want ${T[k][0]} to ${T[k][1]}`);
+        if (!(C.landed > C.farCrest)) bad.push(`${what}${at}: lands at ${C.landed} m, short of the far crest at ${C.farCrest}`); };
+      cutIn(P.cut, 'a popped cut from 6 m');
+      if (!P.s180) continue;
+      // old controls: a flip or roll held early on the approach is the same jump as one given in the air
+      if (P.early) for (const k in P.early) { const A = P.early[k].air, B = P.early[k].early, SE2 = SP.early, what = `${k} held ${SE2.lead} s before the lip${at}`;
+        if (B.result !== A.result) bad.push(`${what}: ${B.result}, against ${A.result} with the input given in the air`);
+        if (!(Math.abs(B.landed - A.landed) <= SE2.landed && Math.abs(B.airT - A.airT) <= SE2.airT && Math.abs(B.rot - A.rot) <= SE2.rot)) bad.push(`${what}: lands at ${B.landed} m after ${B.airT} s having turned ${B.rot}, against ${A.landed} m, ${A.airT} s and ${A.rot} with the input given in the air (an early trick input changed the jump)`);
+        if (!(Math.abs(B.slideAtLip) < 0.01 && Math.abs(B.pressAtLip) < 0.001)) bad.push(`${what}: leaves the lip with the board slid ${B.slideAtLip} degrees and pressed ${B.pressAtLip}, want neither`); }
+      if (P.s360early) { const M = P.s360early, what = `surface 360 with the second press at ${f2(M.pressedAt)} degrees${at}`;
+        if (M.bailed || M.state !== 'riding') bad.push(`${what}: ${M.bailed ? 'bailed' : 'ends ' + M.state}`);
+        if (M.flips !== 2 || M.switched) bad.push(`${what}: the stance flipped ${M.flips} time(s) and ends ${M.switched ? 'switch' : 'as it began'}, want 2 and as it began`);
+        if (!(M.back <= SP.s360early.back)) bad.push(`${what}: the board comes back ${f2(M.back)} degrees, want ${SP.s360early.back} at most (a second press must carry on round)`);
+        if (!(M.across < 5)) bad.push(`${what}: ends ${f2(M.across)} degrees off the line`); }
+      // surface spins
+      for (const [k, n, S1] of [['s180', 1, SP.s180], ['s180left', 1, SP.s180], ['s360', 2, SP.s360], ['s360pressed', 2, SP.s360]]) { const M = P[k]; if (!M) continue; const what = { s180: 'surface 180', s180left: 'surface 180 the other way', s360: 'surface 360', s360pressed: 'surface 360 on a pressed tail' }[k] + at;
+        if (M.bailed || M.state !== 'riding') bad.push(`${what}: ${M.bailed ? 'bailed' : 'ends ' + M.state}`);
+        if (M.flips !== n || M.switched !== (n % 2 === 1)) bad.push(`${what}: the stance flipped ${M.flips} time(s) and ends ${M.switched ? 'switch' : 'as it began'}, want ${n} and ${n % 2 ? 'switch' : 'as it began'}`);
+        if (!(M.across < 5)) bad.push(`${what}: ends ${f2(M.across)} degrees off the line`);
+        if (!inR(M.loss, S1.loss)) bad.push(`${what}: loses ${f2(M.loss * 100)} percent of its speed at the worst, want ${S1.loss[0] * 100} to ${S1.loss[1] * 100}`);
+        if (!inR(M.time, S1.time)) bad.push(`${what}: takes ${f2(M.time)} s, want ${S1.time[0]} to ${S1.time[1]}`);
+        if (!(M.load <= S1.load)) bad.push(`${what}: the line loads to ${f2(M.load)} body weights, want ${S1.load} at most`);
+        if (M.turn > SP.turn) bad.push(`${what}: the board turns at ${M.turn} degrees a second in the world, want ${SP.turn} at most (a snap)`);
+        if (M.feet > SP.feet) bad.push(`${what}: a foot is ${M.feet} m off its binding`); }
+      // butter slides
+      for (const k of ['butter', 'butterFront']) { const M = P[k], SB = SP.butter, what = (k === 'butter' ? 'butter slide' : 'butter slide, chest to the boat') + at;
+        if (M.bailed || !M.up) bad.push(`${what}: the rider is not up at the end of the hold`);
+        if (!(M.square >= SB.held)) bad.push(`${what}: the board is within ${SB.square} degrees of square for ${f2(M.square)} s of a 1.7 s hold, want ${SB.held} at least`);
+        if (!inR(M.load, SB.load)) bad.push(`${what}: the line carries ${f2(M.load)} body weights while it is held, want ${SB.load[0]} to ${SB.load[1]}`);
+        if (!inR(M.loss, SB.loss)) bad.push(`${what}: scrubs ${f2(M.loss * 100)} percent of its speed, want ${SB.loss[0] * 100} to ${SB.loss[1] * 100}`);
+        if (!(M.back != null && M.back <= SB.back && M.endAcross < 8)) bad.push(`${what}: let go, it is back in line in ${f2(M.back)} s, want ${SB.back} at most`);
+        if (M.turn > SP.turn) bad.push(`${what}: the board turns at ${M.turn} degrees a second in the world, want ${SP.turn} at most (a snap)`);
+        if (M.feet > SP.feet) bad.push(`${what}: a foot is ${M.feet} m off its binding`); }
+      for (const [k, deg, want] of [['letGo60', 60, false], ['letGo120', 120, true], ['letGoMinus120', -120, true]]) { const M = P[k];
+        if (M.bailed || M.switched !== want || !(M.time != null && M.time <= SP.letGo)) bad.push(`let go at ${deg} degrees${at}: ${M.bailed ? 'bailed' : `ends ${M.switched ? 'switch' : 'regular'} in ${f2(M.time)} s`}, want ${want ? 'on round to switch' : 'back to regular'} within ${SP.letGo} s`); }
+      // the edge catch
+      if (P.catchNone.bailed) bad.push(`a slide with no lean${at}: bails (${P.catchNone.reason}); it should be safe`);
+      if (P.catchWith.bailed) bad.push(`a slide leaning onto the trailing edge${at}: bails (${P.catchWith.reason}); it should be safe`);
+      for (const [k, edge, fall] of [['catchHeel', 'heel edge', 1], ['catchToe', 'toe edge', -1]]) { const M = P[k], what = `leaning onto the ${edge} as it leads${at}`;
+        if (!M.bailed) { bad.push(`${what}: no bail (board ${f2(M.across0)} degrees across)`); continue; }
+        if (!(M.reason || '').includes(edge)) bad.push(`${what}: the bail reads "${M.reason}", want it to name the ${edge}`);
+        if (!inR(M.warn, SP.catch.warn)) bad.push(`${what}: bails ${f2(M.warn)} s after the lean goes on, want ${SP.catch.warn[0]} to ${SP.catch.warn[1]} (seen coming, and not waited for)`);
+        const c = M.crash; if (!c) continue;
+        if (fps === 60) { for (const [key, label, lo, hi] of crashT) if (!(c[key] >= lo && c[key] <= hi)) bad.push(`${what}: ${label} ${c[key]}, want ${lo} to ${hi} (the bench's crash targets)`);
+          if (!(fall * c.chest > 0.3)) bad.push(`${what}: 0.3 s in the chest faces ${f2(c.chest)} (1 is up), want ${fall > 0 ? 'up: thrown onto the back' : 'down: thrown onto the face'}`); } }
+      // presses
+      for (const k of ['pressNose', 'pressTail']) { const M = P[k]; if (!M) continue; const SQ = SP.press, what = (k === 'pressNose' ? 'nose press' : 'tail press') + at, sg = k === 'pressNose' ? 1 : -1;
+        if (!M.up) bad.push(`${what}: the rider is not up after 1.5 s of it`);
+        if (!(M.rise != null && M.rise <= SQ.rise)) bad.push(`${what}: on in ${f2(M.rise)} s, want ${SQ.rise} at most`);
+        if (!inR(sg * M.pitch, SQ.pitch)) bad.push(`${what}: the board pitches ${f2(M.pitch)} degrees (nose down is +), want ${SQ.pitch[0]} to ${SQ.pitch[1]} ${sg > 0 ? 'nose' : 'tail'} down`);
+        if (!(M.clear >= SQ.clear)) bad.push(`${what}: the other end's tip is ${f2(M.clear)} m over the water, want ${SQ.clear} at least (it should lift clear)`);
+        if (!inR(M.grip, SQ.grip)) bad.push(`${what}: a second of full edge drives ${f2(M.grip * 100)} percent less across the lake than unpressed, want ${SQ.grip[0] * 100} to ${SQ.grip[1] * 100}`);
+        if (!inR(M.load, SQ.load)) bad.push(`${what}: adds ${f2(M.load)} body weights to the line riding straight, want ${SQ.load[0]} to ${SQ.load[1]} (a little speed)`);
+        if (!(M.backFlat < 0.05)) bad.push(`${what}: let go, the board is still pressed ${f2(M.backFlat)} a second later`);
+        if (M.feet > SP.feet) bad.push(`${what}: a foot is ${M.feet} m off its binding`); }
+      if (P.spinRate && !(P.spinRate.pressed >= P.spinRate.flat * SP.press.spin)) bad.push(`pressed${at}: the board turns at ${P.spinRate.pressed} degrees a second under a held slide against ${P.spinRate.flat} flat, want ${SP.press.spin} times as fast at least`);
+      // the handle
+      if (P.cutPulled) { const C = P.cutPulled, C0 = P.cut, U = SP.handle.up;
+        cutIn(C, 'the same cut with the handle pulled in');
+        if (!(C.reachTop > 0.5)) bad.push(`handle pulled through a cut${at}: the arms only get ${f2(C.reachTop)} of the way in`);
+        if (fps === 60) {   // what the pull adds, over the phases of the chop
+          const H = res.handle = { phases: SP.handle.phases, plain: [], pulled: [], mean: {} };
+          for (const t0 of H.phases) { H.plain.push(boardCut(60, 6, { t0 })); H.pulled.push(boardCut(60, 6, { t0, handle: 1 })); }
+          for (const k of ['meanT', 'lipSpeed', 'aboveLip', 'maxT', 'speedRatio', 'airT']) H.mean[k] = r3(H.pulled.reduce((a, c, i) => a + c[k] - H.plain[i][k], 0) / H.phases.length);
+          for (const [k, what] of [['meanT', "the line's mean load through the cut (body weights)"], ['lipSpeed', 'the speed at the lip (x boat)'], ['aboveLip', 'the height over the lip (m)']])
+            if (!(H.mean[k] >= U[k])) bad.push(`handle pulled through a cut: ${what} changes by ${H.mean[k]} on average over ${H.phases.length} phases of the chop, want ${U[k]} more at least`);
+          void C0; }
+        const Q = P.snapPulled;
+        if (Q.bailed) notes.push(`the jerk on pulled-in arms${at} took the handle (peak ${f2(Q.peak)} body weights)`);
+        else if (!(Q.reach0 > 0.9 && Q.reach0 - Q.reachLow >= SP.handle.forced)) bad.push(`a line jerked tight on pulled-in arms${at}: the reach goes from ${f2(Q.reach0)} to ${f2(Q.reachLow)} with the handle still held in and the line peaking at ${f2(Q.peak)} body weights, want it dragged back out by ${SP.handle.forced} at least`);
+        if (!(P.snapLetOut.peak <= P.snap.peak * SP.handle.snap)) bad.push(`a slack line snapping tight${at}: peaks at ${f2(P.snapLetOut.peak)} body weights with the handle let out against ${f2(P.snap.peak)} neutral, want ${SP.handle.snap} of it at most`);
+        if (!(P.snap.slack > 0.1)) notes.push(`the scripted shove${at} did not slacken the line (${f2(P.snap.slack)} s slack)`); }
+      // leaving the lip in a slide
+      const L = P.lip;
+      if (!L.took) notes.push(`the scripted slide off the lip${at} never left the water`);
+      else { if (!(Math.abs(L.spinStart - L.slideAtLip) < 25)) bad.push(`off the lip in a slide${at}: the board was ${f2(L.slideAtLip)} degrees off the line and the air starts ${f2(L.spinStart)} degrees round, want them to agree`);
+        if (L.turn > SP.turn) bad.push(`off the lip in a slide${at}: the board turns at ${L.turn} degrees a second in the world (at ${L.turnAt} s), want ${SP.turn} at most (a snap)`); }
+      if (P.lipEdged.took && !(Math.abs(P.lipEdged.slideAtLip) < 0.01 && Math.abs(P.lipEdged.spinStart) < 0.01)) bad.push(`in on a hard edge with the slide pressed on the wake's face, 1.2 m before the lip${at}: leaves it ${f2(P.lipEdged.slideAtLip)} degrees off the line, the air starting ${f2(P.lipEdged.spinStart)} round, want neither (committed to the wake, a slide waits)`);
+      if (Math.abs(L.slideAfter) > 1) bad.push(`off the lip in a slide${at}: ${f2(L.slideAfter)} degrees of slide left over afterwards`);
+      const A = L.afterReset; if (A.state !== 'riding' || A.slide || A.press || A.reach || A.sw) bad.push(`a reset in the middle of a slide${at} (${f2(A.held)} degrees round): state ${A.state}, slide ${A.slide}, press ${A.press}, reach ${A.reach}${A.sw ? ', switch' : ''}; want riding regular and all three zero`);
+    }
+    // frame rate: the same numbers at 30 and 20 as at 60
+    const F = SP.fps, A = res.at60;
+    for (const fps of [30, 20]) { const B = res['at' + fps], d = (what, a, b, tol) => { if (a != null && b != null && !(Math.abs(a - b) <= tol)) bad.push(`at ${fps} fps ${what} is ${b} against ${a} at 60, want within ${tol}`); };
+      for (const k of ['t60', 'full', 'release', 'tap', 'switchTop']) d(`the edge's ${k}`, A.edge[k], B.edge[k], F.edge);
+      for (const k of ['speedRatio', 'airT', 'maxT']) { d(`the cut's ${k}`, A.cut[k], B.cut[k], F[k]); if (A.cutPulled) d(`the pulled cut's ${k}`, A.cutPulled[k], B.cutPulled[k], F[k]); }
+      if (!A.s180) continue;
+      for (const k of ['s180', 's360', 's360pressed']) if (A[k]) { d(`the ${k}'s time`, A[k].time, B[k].time, F.time); d(`the ${k}'s speed loss`, A[k].loss, B[k].loss, F.loss); d(`the ${k}'s line load`, A[k].load, B[k].load, F.load); }
+      d(`the butter's time square`, A.butter.square, B.butter.square, F.time); d(`the butter's speed loss`, A.butter.loss, B.butter.loss, F.loss); d(`the butter's line load`, A.butter.load, B.butter.load, F.load);
+      d(`the heel catch's warning`, A.catchHeel.warn, B.catchHeel.warn, F.time); d(`the toe catch's warning`, A.catchToe.warn, B.catchToe.warn, F.time);
+      if (A.pressNose) for (const k of ['pressNose', 'pressTail']) { d(`the ${k}'s pitch`, A[k].pitch, B[k].pitch, F.pitch); d(`the ${k}'s grip share`, A[k].grip, B[k].grip, F.loss); d(`the ${k}'s line load`, A[k].load, B[k].load, F.load / 4); }
+      if (A.snap) d(`the snap's peak`, A.snap.peak, B.snap.peak, F.load);
+    }
+    // no free energy
+    if ('slide' in R && 'press' in R && 'reach' in R) {
+      const EN = res.energy = {}, SE = SP.energy;
+      for (const fps of [60, 20]) { const row = EN['at' + fps] = {}; for (const k in B_WIGGLES) row[k] = boardWiggle(fps, k);
+        for (const k in B_WIGGLES) { if (k === 'plain') continue; const M = row[k], P0 = row.plain, what = `ten seconds of working the ${k === 'all' ? 'handle, the slide and the press' : k} on a straight line${fps === 60 ? '' : ` at ${fps} fps`}`;
+          if (M.bailed) bad.push(`${what}: bailed`);
+          if (!(M.speed <= P0.speed + SE.speed)) bad.push(`${what}: ends at ${M.speed} m/s along the lake against ${P0.speed} riding plain, want no more than ${SE.speed} over (speed from nowhere)`);
+          if (!(M.z <= P0.z + SE.ahead)) bad.push(`${what}: ends ${f2(M.z - P0.z)} m further up the lake than riding plain, want ${SE.ahead} at most`); } }
+      const w = EN.cutWiggle = boardCut(60, 6, { wiggle: true }), p = EN.cutPlain = boardCut(60, 6, { noLoad: true });
+      if (!(w.speedRatio <= p.speedRatio + SE.cut)) bad.push(`working the slide and the press through a cut: ${w.speedRatio} times the boat's speed at the wake against ${p.speedRatio} plain, want no more than ${SE.cut} over (speed from nowhere)`);
+    }
+    // the body through it all, held to checkPose's limits
+    if ('slide' in R && typeof poseWatch === 'function') {
+      res.pose = {}; const PS = POSE_SPEC, f3 = v => (+v).toFixed(3), wh = w => w ? ` (${w.state}, ${w.t} s)` : '';
+      for (const [m, fps] of [...Object.keys(B_POSE).map(k => [k, 60]), ['spinRight', 20], ['butterBack', 20], ['pressSpin', 30]]) {
+        const W = boardPose(m, fps), id = `body, ${m}${fps === 60 ? '' : '@' + fps}`, w = (k, test, say) => { const v = W[k]; if (v && test(v.v)) bad.push(`${id}: ${say(v.v)}${wh(v)}`); };
+        res.pose[fps === 60 ? m : `${m}@${fps}`] = Object.fromEntries(Object.entries(W).filter(([k]) => k !== 'ev' && k !== 'landings').map(([k, v]) => [k, v && typeof v === 'object' ? v.v : v]));
+        if (W.nonFinite) bad.push(`${id}: ${W.nonFinite} frame(s) with a joint that is not a finite number`);
+        w('limb', v => v > PS.limb, v => `a limb is ${f3(v)} m off its length`); w('hand', v => v > PS.hand, v => `a holding hand is ${f3(v)} m off the handle`);
+        w('wrist', v => v > PS.hand, v => `the model's holding hand is ${f3(v)} m off its grip`); w('foot', v => v > PS.foot, v => `the model's ankle is ${f3(v)} m out of its binding`);
+        w('kneeMax', v => v > PS.knee[1], v => `a knee is folded ${f2(v)} degrees`); w('kneeMin', v => v < PS.knee[0], v => `a knee is locked straight (${f2(v)} degrees)`);
+        w('elbowMax', v => v > PS.elbow[1], v => `an elbow is folded ${f2(v)} degrees`); w('kneeBack', v => v < PS.kneeBack, v => `a knee is ${f3(-v)} m behind its shin's line`);
+        w('kneesApart', v => v < PS.kneesApart, v => `the knees are ${f3(v)} m apart`); w('neck', v => v > PS.neck, v => `the head is tipped ${f2(v)} degrees against the chest`);
+        w('neckYaw', v => v > PS.neckYaw, v => `the head is turned ${f2(v)} degrees from the chest`); w('waist', v => v > PS.waist, v => `the waist is folded ${f2(v)} degrees`);
+        w('handBody', v => v < PS.handBody, v => `a hand is ${f3(v)} m from the spine's line (inside the body)`); w('handleBody', v => v < PS.handleBody, v => `the handle is ${f3(v)} m from the spine's line (inside the body)`);
+        w('ropeSpine', v => v < PS.ropeSpine, v => `the rope passes ${f3(v)} m from the spine (through the chest)`); w('ropeHead', v => v < PS.ropeHead, v => `the rope passes ${f3(v)} m from the middle of the head`);
+        w('ropeThigh', v => v < PS.ropeThigh, v => `the rope passes ${f3(v)} m from a thigh's line (through the leg)`);
+        if (W.handInBoard) bad.push(`${id}: a hand is inside the board in ${W.handInBoard} frame(s)`);
+        w('jointSpeed', v => v > PS.jointSpeed, v => `the ${W.jointSpeed.joint || 'body'} moves at ${f2(v)} m/s in the rider's frame (a jump)`);
+        w('handSpeed', v => v > PS.handSpeed, v => `the ${W.handSpeed.joint || 'hand'} moves at ${f2(v)} m/s in the rider's frame (a jump)`);
+        w('headTurn', v => v > PS.headTurn, v => `the head turns at ${Math.round(v)} degrees a second in the world (a snap)`);
+        w('handOff', v => v < PS.handOff, v => `a hand comes off the handle for only ${f2(v)} s (a flick)`);
+        if (W.ev.bail.length) bad.push(`${id}: the scripted move bailed (the script, not the body)`);
+      }
+    }
+    // callouts: a surface 180, a surface 360 and a held butter slide each say so, once
+    if ('slide' in R) {
+      const said = fn => { shown.length = 0; fn(); return shown.filter(s => !s[3]).map(s => `${s[0]} ${s[1]}`); };
+      res.callouts = { s180: said(() => boardSpin(60, 1, 1)), s360: said(() => boardSpin(60, 2, 1)), s360early: said(() => boardSpinEarly(60, 1, BOARD_SPEC.s360early.at)), butter: said(() => boardButter(60, 1)), plain: said(() => { const S = boardSim(60); S.run(3, { steer: 1 }); }) };
+      const C = res.callouts;
+      if (!(C.s180.length === 1 && /180/.test(C.s180[0]))) bad.push(`callouts: a surface 180 shows ${JSON.stringify(C.s180)}, want one naming a 180`);
+      if (!(C.s360.some(s => /360/.test(s)))) bad.push(`callouts: a surface 360 shows ${JSON.stringify(C.s360)}, want one naming a 360`);
+      if (!(C.s360early.some(s => /360/.test(s)))) bad.push(`callouts: a surface 360 with an early second press shows ${JSON.stringify(C.s360early)}, want one naming a 360`);
+      if (!(C.butter.some(s => /butter/i.test(s)))) bad.push(`callouts: a held butter slide shows ${JSON.stringify(C.butter)}, want one naming it`);
+      if (C.plain.length) bad.push(`callouts: riding an edge with no slide shows ${JSON.stringify(C.plain)}`);
+    }
+  } finally {
+    showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx;   // eslint-disable-line no-global-assign
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false; R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+    if ('slideIn' in R) R.slideIn = R.pressIn = R.handleIn = 0;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, ...res };
+}
