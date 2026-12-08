@@ -190,6 +190,11 @@ const LENS_KEY='tyc-lens', lensEl=document.getElementById('set-lens');
 try{ const v=localStorage.getItem(LENS_KEY); if(v==='0'||v==='1')lens.fx=v==='1'; }catch(_){}
 lensEl.checked=lens.fx;
 lensEl.addEventListener('change',()=>{ lens.fx=lensEl.checked; if(!lens.fx)lensClear(); try{ localStorage.setItem(LENS_KEY,lens.fx?'1':'0'); }catch(_){} });
+// light: which look the lake wears (js/04-sky.js keeps the choice)
+for(const el of settingsEl.querySelectorAll('input[name="set-light"]')){
+  el.checked=el.value===currentLook;
+  el.addEventListener('change',()=>{ if(el.checked)setLook(el.value); });
+}
 function openSettings(){
   if(settingsEl.open)return;
   // let go of everything held, so nothing pops or grabs when the ride starts again

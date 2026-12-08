@@ -88,11 +88,11 @@ const post={bloomOn:true};
   // One material per quality tier, all built (and compiled) here, so changing tier or camera compiles nothing mid-ride:
   // low has the fisheye only; medium adds up to 4 blur taps and the drops; high up to 8 taps. Where the blur is on, its
   // taps stand in for the three the colour fringe takes, so a blurred pixel costs TAPS + 1 lookups against 4.
-  post.uniforms={tDiffuse:{value:null},tBloom:{value:null},uBloom:{value:0.0},uTime:{value:0},uRes:{value:new THREE.Vector2(1,1)},
+  post.uniforms={tDiffuse:{value:null},tBloom:{value:null},uBloom:{value:0.0},uExposure:{value:1.0},uTime:{value:0},uRes:{value:new THREE.Vector2(1,1)},
     uFish:{value:0},uBlur:{value:0},uFocus:{value:new THREE.Vector3(0.5,0.5,0)},uDropN:{value:0},uDrops:{value:Array.from({length:LENS_DROPS},()=>new THREE.Vector4())}};
   const finalFrag=(taps,drops)=>`#define TAPS ${taps}
       #define DROPS ${drops}
-      uniform sampler2D tDiffuse; uniform sampler2D tBloom; uniform float uBloom; uniform float uTime; uniform vec2 uRes; uniform float uFish; varying vec2 vUv;
+      uniform sampler2D tDiffuse; uniform sampler2D tBloom; uniform float uBloom; uniform float uExposure; uniform float uTime; uniform vec2 uRes; uniform float uFish; varying vec2 vUv;
       #if TAPS > 0
       uniform float uBlur; uniform vec3 uFocus;
       #endif
@@ -163,7 +163,7 @@ const post={bloomOn:true};
         col+=texture2D(tBloom,suv).rgb*uBloom;
         col*=shade;
         float l=dot(col,vec3(0.2126,0.7152,0.0722)); col=mix(vec3(l),col,1.06);
-        col=aces(col*1.0);
+        col=aces(col*uExposure);
         col+=glint;
         float vig=smoothstep(0.98,0.30,length(c)*1.2); col*=mix(0.74,1.0,vig);
         col+=(hash(uv*uRes+fract(uTime*13.7)*17.0)-0.5)*0.022;
@@ -187,10 +187,10 @@ function renderPost(){
     q.material=post.brightMat; post.brightMat.uniforms.tDiffuse.value=post.sceneRT.texture; renderer.setRenderTarget(post.bright); renderer.render(post.qs,post.cam);
     q.material=post.blurMat; post.blurMat.uniforms.tDiffuse.value=post.bright.texture; post.blurMat.uniforms.uDir.value.set(1.2/post.bright.width,0); renderer.setRenderTarget(post.blurA); renderer.render(post.qs,post.cam);
     post.blurMat.uniforms.tDiffuse.value=post.blurA.texture; post.blurMat.uniforms.uDir.value.set(0,1.2/post.bright.height); renderer.setRenderTarget(post.blurB); renderer.render(post.qs,post.cam);
-    u.tBloom.value=post.blurB.texture; u.uBloom.value=0.28;
+    u.tBloom.value=post.blurB.texture; u.uBloom.value=LOOKS[currentLook].bloom;
   } else { u.tBloom.value=post.black; u.uBloom.value=0; }
   // "Lens effects" in Settings turns the blur and the drops off; the fisheye belongs to the camera
   u.uFish.value=mine?lens.fish:0; u.uBlur.value=mine&&lens.fx?lens.blur:0; u.uDropN.value=mine&&lens.fx?lens.n:0; u.uFocus.value.copy(lens.focus);
-  q.material=fm; u.tDiffuse.value=post.sceneRT.texture; u.uTime.value=simTime;
+  q.material=fm; u.tDiffuse.value=post.sceneRT.texture; u.uTime.value=simTime; u.uExposure.value=LOOKS[currentLook].exposure;   // the look (js/04-sky.js) sets exposure and bloom strength
   renderer.setRenderTarget(null); renderer.render(post.qs,post.cam);
 }

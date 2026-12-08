@@ -162,6 +162,14 @@ body.started #bug{opacity:1}
 #settings .mute{display:flex;align-items:center;gap:10px;padding:11px 0 2px;border-top:1px solid rgba(255,255,255,.08);font-size:14px;cursor:pointer}
 #settings .mute input{width:18px;height:18px;margin:0;accent-color:var(--accent);cursor:pointer;flex:none}
 #settings .mute small{display:block;font-size:11px;color:var(--ink-dim);margin-top:2px}
+#settings .pick{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0 2px;margin-top:9px;border-top:1px solid rgba(255,255,255,.08);font-size:14px}
+#settings .pick small{display:block;font-size:11px;color:var(--ink-dim);margin-top:2px}
+#settings .pick .opts{display:flex;flex:none;border:1px solid rgba(255,255,255,.2);border-radius:6px;overflow:hidden}
+#settings .pick label{cursor:pointer;-webkit-tap-highlight-color:transparent}
+#settings .pick input{position:absolute;opacity:0;pointer-events:none}
+#settings .pick label span{display:block;padding:9px 12px;font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-dim)}
+#settings .pick input:checked+span{background:var(--accent);color:var(--navy)}
+#settings .pick input:focus-visible+span{outline:2px solid #fff;outline-offset:-2px}
 #settings kbd{font-family:var(--display);font-weight:700;font-size:12px;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);border-bottom-width:2px;border-radius:4px;padding:1px 6px;letter-spacing:.04em;text-transform:uppercase}
 #settings .done{margin-top:18px;width:100%;font-family:var(--display);font-weight:800;font-size:20px;letter-spacing:.06em;text-transform:uppercase;background:var(--accent);color:var(--navy);border:0;border-radius:6px;padding:11px 20px;cursor:pointer}
 #settings input:focus-visible,#settings .done:focus-visible{outline:2px solid #fff;outline-offset:2px}
@@ -396,6 +404,8 @@ body.touch .card .grid.tc{display:grid}
     <label class="mute"><input type="checkbox" id="vol-mute"><span>Mute everything <kbd class="kbd-only">M</kbd></span></label>
     <h3>Picture</h3>
     <label class="mute"><input type="checkbox" id="set-lens"><span>Lens effects<small>speed blur and spray on the glass</small></span></label>
+    <div class="pick" role="radiogroup" aria-labelledby="set-light-name"><span id="set-light-name">Light<small>when you ride</small></span>
+      <span class="opts"><label><input type="radio" name="set-light" value="golden"><span>Golden hour</span></label><label><input type="radio" name="set-light" value="midday"><span>Midday</span></label></span></div>
     <button class="done" value="done">Back to the water</button>
   </form>
 </dialog>
