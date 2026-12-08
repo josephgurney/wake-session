@@ -501,10 +501,7 @@ function looseUpdate(dt,tl,fresh){
   p.ext=PV[10]-0.05*soft; p.armOut=clamp(SPX[S_ARM],-0.03,0.07); p.armUp=clamp(SPX[S_AU],-0.2,0.08);
   p.idleYaw=A*(0.05*Math.sin(0.83*t+1)+0.03*Math.sin(2.1*t)); p.idlePitch=A*0.025*Math.sin(0.7*t+2.2);
   // the chest turns to the rope as far as the posture opens it; loading winds the shoulders against the line
-  // (Seen from the helmet, the lens rides a hand's width ahead of the eyes, which on a toeside with the chest across
-  // the board is inside the lead shoulder: for that camera alone the chest stays more open, as it was before v0.11.)
-  const open=Math.max(PV[6],CAMS[cam.mode].id==='helmet'&&st!=='bail'?HELMET_OPEN:0);
-  SPT[S_PSI]=clamp(phi,-Math.PI/2,Math.PI/2)*open*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
+  SPT[S_PSI]=clamp(phi,-Math.PI/2,Math.PI/2)*PV[6]*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
   if(snap)springSnap(S_PSI); else springStep(S_PSI);
   p.psi=SPX[S_PSI];
   // hands: the pass round the back as before, eased; the trailing hand comes off on a relaxed toeside, and after a
@@ -581,7 +578,7 @@ function outOfBody(Jx,v,r,w){
 }
 // Lifts the handle until the first metre of rope is a thigh's thickness clear of this thigh (hip to knee): the nearest
 // points of the two segments, and up the body line by what is missing.
-const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG, HELMET_OPEN=0.7;
+const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG;
 function ropeOverThigh(Jx,p,hip,knee){
   const d1=_l5.subVectors(p.pylon,Jx.handle).normalize(), d2=_l6.subVectors(knee,hip), r=_g2.subVectors(Jx.handle,hip);
   const e=d2.lengthSq(), f=d2.dot(r), c=d1.dot(r), b=d1.dot(d2), den=e-b*b; if(e<1e-6)return;
@@ -685,10 +682,12 @@ function solveLoose(p){
   const lev=0.8*smoothstep(0.1,0.6,torsoDir.dot(p.up)), u1=_l3.copy(torsoDir).lerp(p.up,lev); u1.addScaledVector(look,-u1.dot(look));
   if(u1.lengthSq()>1e-4){ u1.normalize(); const ang=Math.acos(clamp(u0.dot(u1),-1,1)), lim=30*DEG; u0.lerp(u1,ang>lim?lim/ang:1).normalize(); }
   Jx.headUp.copy(u0); Jx.headLeft.crossVectors(u0,look);
-  // looking right over a shoulder, the neck cranes: the head comes forward of the chest and a little off that shoulder
-  // (which also keeps the eyes, and the helmet camera with them, out of the shoulder they are looking over)
+  // looking right over a shoulder, the neck cranes: the head comes forward of the chest and a little off that shoulder.
+  // Wearing the helmet camera it cranes the way the head faces as well, chin out, which carries the lens out over the
+  // collar and the shoulder it looks across instead of through them (lensRoom, below, does the rest).
   const cw=smoothstep(40*DEG,75*DEG,Math.abs(yaw))*k, cs=yaw<0?-1:1;
   Jx.crane.copy(C).multiplyScalar(0.6*cw).addScaledVector(axis,-0.3*cs*cw);
+  if(CAMS[cam.mode].id==='helmet')Jx.crane.addScaledVector(look,HELMET_CRANE);
   Jx.head.addScaledVector(Jx.crane,0.1);
 }
 // out: the way this elbow points this frame. want: the way it is told to; el: where the elbow was last frame.
@@ -876,12 +875,31 @@ function rigArm(n,hand,elbowPole,holding,up){
   const curl=R.grip*(0.3+0.7*clamp(holding,0,1)), F=n.fingers;
   for(let i=0;i<F.length;i++)F[i].bone.quaternion.setFromAxisAngle(F[i].axis,F[i].ang*DEG*curl);
 }
+// The helmet camera rides on the head (js/13-camera.js: its lens sits HELM.out ahead of the eyes along its own steadied
+// view, and anything within a hand's width of it is cut open by the near plane). On an edge the high shoulder comes up
+// beside the head, so with that camera on, a shoulder closer to the lens than LENS_ROOM gives way: its collarbone turns
+// it out to that distance, and down the chest as it goes (no further than a shoulder shrugs). The arms follow.
+const LENS_ROOM=0.23, LENS_DROP=0.8, LENS_SHRUG=35*DEG, HELMET_CRANE=0.8, _rq3=new THREE.Quaternion();
+function lensRoom(){
+  const R=RIG; fk('neck_01'); fk('head');
+  const L=_r5.set(0,0.045,0).applyQuaternion(R.wq.head).add(R.wp.head), torso=toM(JD.torsoDir,_r4);
+  L.addScaledVector(toM(_r6.set(0,0,-1).applyQuaternion(cam.q).applyQuaternion(_rq3.copy(rider.quaternion).invert()),_r6),HELM.out);
+  for(let s=0;s<2;s++){
+    const cl=s?'clavicle_r':'clavicle_l', ua=s?'upperarm_r':'upperarm_l', S=R.wp[ua], d=_r6.subVectors(S,L), dist=d.length();
+    if(dist>=LENS_ROOM||dist<1e-4)continue;
+    const a=_r7.subVectors(S,R.wp[cl]), la=a.length(); if(la<1e-4)continue;
+    const b=_r8.copy(a).addScaledVector(d.multiplyScalar(1/dist).addScaledVector(torso,-LENS_DROP),LENS_ROOM-dist).normalize(); a.multiplyScalar(1/la);
+    _rq3.setFromUnitVectors(a,b); const ang=2*Math.acos(clamp(_rq3.w,-1,1));
+    setWorld(cl,_rq.identity().slerp(_rq3,ang>LENS_SHRUG?LENS_SHRUG/ang:1).multiply(R.wq[cl])); fk(ua);
+  }
+}
 // the model on the shown pose (JD): spine, then legs and arms re-solved on its own bone lengths
 function driveRig(dt){
   const R=RIG, Jx=JD;
   if(!RIG_ARM.l.fingers)for(const s of ['l','r']){ const F=RIG_ARM[s].fingers=[];
     for(const fn of ['index','middle','ring','pinky','thumb'])for(let i=1;i<=3;i++)F.push({bone:R.bones[fn+'_0'+i+'_'+s],axis:R.curl[fn+'_'+s],ang:(fn==='thumb'?THUMB_CURL:FINGER_CURL)[i-1]}); }
   rigSpine(Jx);
+  if(CAMS[cam.mode].id==='helmet'&&!poseParams.rag&&poseParams.bail<=0)lensRoom();
   const up=toM(UP,_r9);
   rigLeg(RIG_LEG.l,Jx.footF,R.toesF,Jx.kneePoleF); rigLeg(RIG_LEG.r,Jx.footB,R.toesB,Jx.kneePoleB);
   // the grip again from the model's real shoulders and its own reach, so the arms keep the bend the posture gives them

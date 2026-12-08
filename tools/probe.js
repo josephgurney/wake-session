@@ -1137,6 +1137,7 @@ export const POSE_SPEC = {
   mirror: { hipAcross: 0.025, chestTurn: 8, handleAlong: 0.04, knee: 8 },   // switch against regular, the most they differ by once mirrored
   land: { settle: [0.3, 1.0], rebound: 0.012, armDip: 0.04, chest: 8, heavyDrop: 0.05, wobble: 5 },
   idle: [0.003, 0.04],
+  helmet: { aspect: 16 / 9, len: 0.01, frames: 3, max: 0.06 },   // the picture's shape it is judged at; a frame counts as cut past `len` m of cut edge; the most frames a move may have, and the most in any one
 };
 // One move watched frame by frame: the worst of each thing POSE_SPEC holds a body to, and where it happened.
 function poseWatch(move, fps = 60) {
@@ -1271,13 +1272,56 @@ export function poseTrace(move, fps = 60, every = 1) {
   while (S.step()) if (S.n % every === 0) { rows.push([+S.t.toFixed(3), R.state[0], ...Array.from(LOOSE.x, v => +v.toFixed(4))]); if (LOOSE.tg) targets.push([+S.t.toFixed(3), R.state[0], ...Array.from(LOOSE.tg, v => +v.toFixed(4))]); }
   return { names: LOOSE.names, rows, targets, ev: S.ev };
 }
+// From the helmet (js/13-camera.js) the lens rides just ahead of the eyes, and whatever of the body crosses its near
+// plane inside the picture is cut open: the inside of a shoulder or of the vest fills a corner of the screen. One move
+// filmed from the helmet, every third frame: the rider's skinned meshes as posed (the head shrunk away, as that camera's
+// picture has it) are taken into the camera's frame, every triangle that straddles the near plane is cut by it, and
+// what of each cut falls inside the picture's window on that plane (at POSE_SPEC.helmet.aspect) is added up, in metres.
+// Returns { frames, cut, max, at }: frames looked at, those with more than POSE_SPEC.helmet.len of cut edge, the most in
+// one frame and where; null without a skinned rider or a helmet camera.
+function poseHelmetCut(move) {
+  const hm = CAMS.findIndex(c => c.id === 'helmet'), hb = RIG.ready && RIG.bones.head; if (hm < 0 || !hb) return null;
+  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.geometry.index) meshes.push(o); });
+  const bufs = meshes.map(m => new Float32Array(m.geometry.attributes.position.count * 3)), v = new THREE.Vector3(), inv = new THREE.Matrix4(), SPH = POSE_SPEC.helmet, keep = hb.scale.x;
+  const fx = lens.fx; lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand, which checkLens plays on from
+  let frames = 0, cut = 0, max = 0, at = null;
+  try {
+    const S = poseRider(move, { cam: hm });
+    while (S.step()) {
+      if (S.n % 3 || R.state === 'bail') continue;   // (in a bail the camera lets go of the head)
+      hb.scale.setScalar(1e-4); rider.updateMatrixWorld(true); camera.updateMatrixWorld(); inv.copy(camera.matrixWorld).invert();
+      const near = camera.near, hh = near * Math.tan(camera.fov * DEG / 2), hw = hh * SPH.aspect; let len = 0;
+      meshes.forEach((m, k) => {
+        const P = bufs[k], n = P.length / 3, ix = m.geometry.index.array;
+        for (let i = 0; i < n; i++) { m.getVertexPosition(i, v); v.applyMatrix4(m.matrixWorld).applyMatrix4(inv); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = -v.z - near; }
+        for (let t = 0; t < ix.length; t += 3) {
+          const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3, da = P[a + 2], db = P[b + 2], dc = P[c + 2];
+          if ((da > 0) === (db > 0) && (db > 0) === (dc > 0)) continue;
+          // the two points where its edges cross the plane, and the piece of the line between them inside the window
+          let x0 = 0, y0 = 0, x1 = 0, y1 = 0, got = 0;
+          for (let e = 0; e < 3; e++) { const p = e === 0 ? a : e === 1 ? b : c, q = e === 0 ? b : e === 1 ? c : a, dp = P[p + 2], dq = P[q + 2]; if ((dp > 0) === (dq > 0)) continue;
+            const s = dp / (dp - dq), x = P[p] + (P[q] - P[p]) * s, y = P[p + 1] + (P[q + 1] - P[p + 1]) * s; if (got++) { x1 = x; y1 = y; } else { x0 = x; y0 = y; } }
+          if (got < 2) continue;
+          const dx = x1 - x0, dy = y1 - y0; let t0 = 0, t1 = 1, ok = true;
+          for (let e = 0; e < 4 && ok; e++) { const pp = e === 0 ? -dx : e === 1 ? dx : e === 2 ? -dy : dy, qq = e === 0 ? x0 + hw : e === 1 ? hw - x0 : e === 2 ? y0 + hh : hh - y0;
+            if (pp === 0) { if (qq < 0) ok = false; } else { const r = qq / pp; if (pp < 0) { if (r > t1) ok = false; else if (r > t0) t0 = r; } else if (r < t0) ok = false; else if (r < t1) t1 = r; } }
+          if (ok && t1 > t0) len += Math.hypot(dx, dy) * (t1 - t0);
+        }
+      });
+      hb.scale.setScalar(keep); rider.updateMatrixWorld(true);
+      frames++; if (len > SPH.len) cut++; if (len > max) { max = len; at = { v: +len.toFixed(3), t: +S.t.toFixed(2), state: R.state, leg: S.kind }; }
+    }
+  } finally { hb.scale.setScalar(keep); lens.fx = fx; }
+  return { frames, cut, max: +max.toFixed(3), at };
+}
 // The body, checked (the spec's goal 7). Integrity, over every move in POSE_MOVES at 60 frames a second and a few at
 // 20 and 30, a pause and a hitch included: limbs keep their length, the model's ankles stay in the bindings and its
 // hands on the handle (unless one is let go or on the board), knees and elbows stay in human ranges and the knees ahead
 // of the shins, the head stays on the neck, hands and handle stay out of the body and the board, and nothing jumps from
 // one frame to the next. Style: heelside and toeside differ by a margin and switch mirrors regular; a landing has a
 // follow-through that settles, deeper when it is heavy and wobbling when it is off axis; and the idle motion is there,
-// small, and follows prefers-reduced-motion. Returns { bad, notes, ... }: what's wrong, and the numbers.
+// small, and follows prefers-reduced-motion. And filmed from the helmet, the lens does not cut the body open
+// (poseHelmetCut). Returns { bad, notes, ... }: what's wrong, and the numbers.
 const POSE_IDLE0 = typeof LOOSE !== 'undefined' ? LOOSE.idle : undefined;
 export function checkPose() {
   if (typeof poseParams === 'undefined' || typeof J === 'undefined' || typeof updateRiderVisual !== 'function') return ['the pose is missing (poseParams, J, updateRiderVisual)'];
@@ -1384,6 +1428,13 @@ export function checkPose() {
         if (peak > 4) bad.push(`springs: ${pk} reaches ${f2(peak)} over ${m} at ${fps} fps (blown up)`);
         if (rest > 0.05) bad.push(`springs: ${rk} is still ${f3(rest)} off what it follows at the end of ${m} at ${fps} fps (ringing)`);
       }
+    }
+    // the helmet camera: both edges from behind the boat, a cut out and back across the wakes, and riding switch
+    res.helmet = {};
+    for (const m of ['edges', 'cutToe', 'switch']) {
+      const h = poseHelmetCut(m); if (!h) { notes.push('helmet camera: no skinned rider (or no helmet camera) to film from, so not looked at'); break; }
+      res.helmet[m] = h;
+      if (h.cut > SP.helmet.frames || h.max > SP.helmet.max) bad.push(`helmet camera, ${m}: the lens cuts the body open in ${h.cut} of the ${h.frames} frames looked at, up to ${f3(h.max)} m of cut edge across the picture${at(h.at)}`);
     }
   } finally {
     Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
