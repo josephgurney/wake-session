@@ -572,7 +572,7 @@ export function shimmer(mode = 0, n = 6, from = 0.45) {
 // ======================================================================================================================
 // v0.10 cameras and lens (docs/superpowers/specs/2026-12-07-filmer-design.md). One block: keep it at the end of the file.
 // ======================================================================================================================
-/* global CAMS, CAM_ORDER, CAM_KEY, cycleCam, setCam, camEyes, lens, lensNdc, lensFrame, lensSplash, lensClear, LENS_DROPS, post, RIG, J,
+/* global CAMS, CAM_ORDER, CAM_KEY, cycleCam, setCam, camEyes, camLanding, _land, lens, lensNdc, lensFrame, lensSplash, lensClear, LENS_DROPS, post, RIG, J,
    rider, board, BOARD, SESSION, updateSessionHUD, updateBoatVisual, updateRiderVisual, updateEffects, updateCamera, SHAKE, DEG,
    waterAt, THREE, scene, QUALITY */
 
@@ -641,7 +641,10 @@ const camHeadShown = () => RIG.ready && RIG.bones.head ? RIG.bones.head.scale.x 
 // One frame of the game's camera, measured: how much of the frame's height the rider takes (top of the head to the
 // lowest of the board, as shown through the lens; `plain` before it; `stand` what they would take standing straight),
 // whether the head and the board are inside the frame, the lens's height over the water under it, its distance from
-// the hips and from the nearest of the body, and how much of the speed blur lands on them (head, hips, board).
+// the hips and from the nearest of the body, and how much of the speed blur lands on them (head, hips, board). And the
+// composition: where the horizon crosses the frame's centre line (a fraction of the frame's height up from the
+// bottom; under 0 it is off the bottom, NaN the lens points straight up or down), the middle of the rider (half way
+// from head to board, -1..1 each way) and the camera's roll in degrees.
 export function camMeasure(edge = CAM_SPEC.edge) {
   camera.updateMatrixWorld();
   const C = CAMS[cam.mode], B = camBodyPts(), see = {}, cp = camera.position; let lo = 9, hi = -9, plo = 9, phi = -9, shown = true, near = Infinity;
@@ -652,13 +655,17 @@ export function camMeasure(edge = CAM_SPEC.edge) {
   const a = see.hips, b = camSeen(B.hips.clone().setY(B.hips.y + 1), C.fish), stand = a && b ? Math.hypot((b.x - a.x) * camera.aspect, b.y - a.y) / 2 * CAM_SPEC.tall : NaN;
   return { share: shown ? (hi - lo) / 2 : NaN, plain: shown ? (phi - plo) / 2 : NaN, stand, head: inside(see.head), board: inside(see.nose) && inside(see.tail),
     clear: cp.y - waterAt(cp.x, cp.z, boatZ, simTime), dist: cp.distanceTo(B.hips), near, see,
+    horizon: (() => { const f = camera.getWorldDirection(new THREE.Vector3()), l = Math.hypot(f.x, f.z); if (l < 1e-3) return NaN;
+      const s = camSeen(new THREE.Vector3(cp.x + f.x / l * 1e4, cp.y, cp.z + f.z / l * 1e4), C.fish); return s ? (s.y + 1) / 2 : NaN; })(),
+    cx: see.head && see.deck ? (see.head.x + see.deck.x) / 2 : NaN, cy: see.head && see.deck ? (see.head.y + see.deck.y) / 2 : NaN,
+    roll: Math.asin(Math.max(-1, Math.min(1, new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).y))) / DEG,
     blurOn: Math.max(camBlurAt(see.head), camBlurAt(see.hips), camBlurAt(see.deck)) };
 }
 
 // The cameras, each filmed through camRider's ride both ways round. Every frame: camMeasure's numbers, that the
 // camera's matrices are finite, and how far it moved and turned since the frame before (relative to the boat).
 // What is held to what:
-//   Filmer     3.2-3.8 m from the hips riding and in the air, never within 2 m of head, hips or board; lens 0.5-0.9 m
+//   Filmer     3.2-3.8 m from the hips riding, never within 2 m of head, hips or board; lens 0.5-0.9 m
 //              over the water (0.3 at the very least, a bail included); 58-64 degrees; head and board in frame; the
 //              rider at least 35% of the frame's height while riding. That last one is held two ways. Riding upright
 //              (the edge not well over, not just landed) it is the rider as they are, head to board. In a hard cut
@@ -667,14 +674,22 @@ export function camMeasure(edge = CAM_SPEC.edge) {
 //              is held for a rider standing straight in the same place (the camera is as close and as tight as on
 //              any other frame), and what the squatting rider really takes is in the numbers (shareCut) and in notes.
 //   Classic, Long lens, Tower   head and board in frame; Classic and Long lens 0.3 m over the water
+//   Filmer in the air (a proper air, and the half second after it comes down for the distance): it may back off, to
+//              6.5 m at the most, so that it need not tip up: the horizon stays at least 17% of the way up the
+//              frame's centre line (so the water, the wake and the boat are under the rider); while they are more
+//              than a metre up the middle of the rider is no further than 0.4 of the half width from the centre
+//              line and the camera is level to 2.5 degrees; at the top of the air the middle of the rider is above
+//              the middle of the frame; and where they will come down is in the picture all the way down
 //   Filmer, Classic, Long lens   the speed blur stays off the rider wherever they are in the frame
 //   Helmet     the head hidden in the main picture only, and always behind the lens; no framing (it looks where the
-//              rider looks)
+//              rider looks). The reflection keeps the head, and so does the shadow, also when the main picture's
+//              render is the one that draws the shadow map (Low: no reflection goes before it)
 //   all        finite, no jump of the camera except at a cut (a change of camera, the reset after a bail)
 // In a bail the first bailGrace seconds may lose the head or the board (the body is thrown; the camera is easing back).
 // Returns { bad, modes, notes }: bad is what's wrong, modes the numbers per camera.
 export const CAM_SPEC = { share: 0.35, tall: 1.62, edge: 0.98, clear: 0.3, band: [0.5, 0.9], dist: [3.2, 3.8], near: 2, fov: [58, 64], bailGrace: 0.6,
-  step: 0.5, turn: 12, turnHelmet: 30, blurOn: 0.12 };   // step: metres a frame relative to the boat; turn: degrees a frame
+  step: 0.5, turn: 12, turnHelmet: 30, blurOn: 0.12,
+  air: { dist: 6.5, horizon: 0.17, centre: 0.4, roll: 2.5 } };   // step: metres a frame relative to the boat; turn: degrees a frame
 export function checkCamera() {
   if (typeof CAMS === 'undefined' || typeof lensNdc !== 'function' || typeof cycleCam !== 'function') return ['the cameras are missing (CAMS, cycleCam, lensNdc)'];
   const bad = [], notes = [], modes = {}, SP = CAM_SPEC, eyeP = new THREE.Vector3(), eyeF = new THREE.Vector3(), eyeU = new THREE.Vector3(), pct = v => (100 * v).toFixed(1) + '%', f2 = v => (+v).toFixed(2);
@@ -710,7 +725,9 @@ export function checkCamera() {
             share: m.share, plain: m.plain, stand: m.stand, head: m.head, board: m.board, clear: m.clear, dist: m.dist, near: m.near, fov: camera.fov, camNear: camera.near, hid: cam.hideHead,
             finite: camera.matrixWorld.elements.every(Number.isFinite) && camera.projectionMatrix.elements.every(Number.isFinite),
             step: prev ? Math.hypot(rel[0] - prev[0], rel[1] - prev[1], rel[2] - prev[2]) : 0, turn: prev ? 2 * Math.acos(Math.min(1, Math.abs(camera.quaternion.dot(pq)))) / DEG : 0,
-            side: cam.side, blur: cam.blur, drops: lens.n, blurOn: m.blurOn,
+            side: cam.side, blur: cam.blur, drops: lens.n, blurOn: m.blurOn, horizon: m.horizon, cx: m.cx, cy: m.cy, roll: Math.abs(m.roll), vy: R.vel.y, y: R.pos.y,
+            // where they will come down, for a rider on the way down: is it in the picture?
+            landIn: R.state === 'air' && R.vel.y < 0 ? (camLanding(), (s => !!s && Math.abs(s.x) <= SP.edge && Math.abs(s.y) <= SP.edge)(camSeen(_land, C.fish))) : true,
             // the helmet's: how far the middle of the head is behind the lens, along its line of sight
             behind: id === 'helmet' ? camEyes(eyeP, eyeF, eyeU).sub(cp).dot(camera.getWorldDirection(eyeF)) * -1 : 0 });
           prev = rel; pq.copy(camera.quaternion);
@@ -760,8 +777,20 @@ export function checkCamera() {
         if (sw.min < SP.share) notes.push(`filmer: squatting in a hard cut or over a landing the rider is ${pct(M.shareCut.min)} of the frame's height at the least (median ${pct(M.shareCut.median)}); ${pct(M.ridingUnder35)} of riding frames are under ${pct(SP.share)}. Standing in the same places they would be ${pct(ss.min)} or more.`);
         const off = f => f.ph !== 'bail' && (f.clear < SP.band[0] - 0.005 || f.clear > SP.band[1] + 0.005);
         if (F.some(off)) bad.push(`filmer: lens ${f2(M.clear.ridingMin)}-${f2(M.clear.ridingMax)} m over the water, want ${SP.band[0]}-${SP.band[1]}${first(off)}`);
-        const far = f => f.ph !== 'bail' && (f.dist < SP.dist[0] - 0.005 || f.dist > SP.dist[1] + 0.005);
-        if (F.some(far)) bad.push(`filmer: ${f2(M.dist.min)}-${f2(M.dist.max)} m from the rider, want ${SP.dist[0]}-${SP.dist[1]}${first(far)}`);
+        const inAir = f => f.ph === 'air' || f.ph === 'land' || f.ph === 'hop', far = f => f.ph !== 'bail' && (f.dist < SP.dist[0] - 0.005 || f.dist > (inAir(f) ? SP.air.dist : SP.dist[1]) + 0.005);
+        const dw = stat(f => f.ph === 'ride' || f.ph === 'cut', 'dist'); M.dist.ridingMin = +dw.min.toFixed(3); M.dist.ridingMax = +dw.max.toFixed(3);
+        if (F.some(far)) bad.push(`filmer: ${f2(M.dist.min)}-${f2(M.dist.max)} m from the rider, want ${SP.dist[0]}-${SP.dist[1]} riding and ${SP.air.dist} at the most for an air${first(far)}`);
+        // the air: the horizon and the water kept under the rider, the rider in the upper middle, level, the landing in view
+        const A = SP.air, peak = f => flying(f) && Math.abs(f.vy) < 1.5, high = f => flying(f) && f.y > 1, down = f => flying(f) && f.vy < 0, hz = stat(flying, 'horizon'), cxs = stat(high, 'cx'), cxa = stat(flying, 'cx'), cys = stat(flying, 'cy');
+        M.air = { frames: count(flying), highest: +stat(flying, 'y').max.toFixed(2), horizon: { min: +hz.min.toFixed(3), median: +hz.med.toFixed(3), max: +hz.max.toFixed(3), lost: count(f => flying(f) && !Number.isFinite(f.horizon)) },
+          centreX: [+cxs.min.toFixed(3), +cxs.max.toFixed(3)], centreXLow: [+cxa.min.toFixed(3), +cxa.max.toFixed(3)], centreY: [+cys.min.toFixed(3), +cys.max.toFixed(3)], centreYAtPeak: [+stat(peak, 'cy').min.toFixed(3), +stat(peak, 'cy').max.toFixed(3)],
+          sharePeak: mm(peak, 'share'), shareHigh: mm(high, 'share'), rollMax: +stat(high, 'roll').max.toFixed(2), dist: [+stat(flying, 'dist').min.toFixed(2), +stat(flying, 'dist').max.toFixed(2)],
+          landingOut: count(f => down(f) && !f.landIn), descending: count(down) };
+        if (M.air.horizon.lost || !(hz.min >= A.horizon)) bad.push(`filmer: in the air the horizon is ${pct(hz.min)} of the way up the frame at the least, want ${pct(A.horizon)} (the ground is lost)${first(f => flying(f) && !(f.horizon >= A.horizon))}`);
+        if (Math.max(-cxs.min, cxs.max) > A.centre) bad.push(`filmer: more than a metre up the rider is ${f2(Math.max(-cxs.min, cxs.max))} of the half width off the centre line, want ${A.centre} at most${first(f => high(f) && Math.abs(f.cx) > A.centre)}`);
+        if (!(stat(peak, 'cy').min >= 0)) bad.push(`filmer: at the top of an air the rider is below the middle of the frame${first(f => peak(f) && !(f.cy >= 0))}`);
+        if (M.air.rollMax > A.roll) bad.push(`filmer: in the air the camera is rolled ${f2(M.air.rollMax)} degrees, want ${A.roll} at most${first(f => high(f) && f.roll > A.roll)}`);
+        if (M.air.landingOut) bad.push(`filmer: where they will come down is out of the picture in ${M.air.landingOut} of ${M.air.descending} frames on the way down${first(f => down(f) && !f.landIn)}`);
         if (M.nearest < SP.near) bad.push(`filmer: within ${f2(M.nearest)} m of the rider, want ${SP.near} at least${first(f => f.near < SP.near)}`);
         if (M.fov[0] < SP.fov[0] - 0.01 || M.fov[1] > SP.fov[1] + 0.01) bad.push(`filmer: lens ${M.fov[0]}-${M.fov[1]} degrees, want ${SP.fov[0]}-${SP.fov[1]}`);
         // the side it films from: swapped only on a real change of line, never back and forth inside a third of a second
@@ -781,19 +810,44 @@ export function checkCamera() {
       lap(id);
     }
 
-    // the helmet hides the head in the main picture only: the reflection (drawn first) keeps it, and it is back after
+    // the helmet hides the head in the main picture only: the reflection keeps it, the shadow keeps it, and it is back
+    // after. What each draw was given is read where it is made: for the skinned rider the size of the head's bone in the
+    // matrices a mesh is drawn with (shadow pass, reflection, picture); for the primitive one whether the head is
+    // switched on as each render is called.
     resetRider(); cam.mode = CAMS.findIndex(c => c.id === 'helmet'); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
-    const drawn = [], rr = renderer.render, spy = function (s, c) { if (s === scene) drawn.push(camHeadShown()); return rr.call(this, s, c); };
-    renderer.render = spy;
-    try { renderReflection(); renderPost(); } finally { renderer.render = rr; }
-    if (!drawn.length || drawn[drawn.length - 1]) bad.push('helmet: the head is drawn in the main picture');
-    if (drawn.slice(0, -1).some(v => !v)) bad.push('helmet: the head is missing from the reflection');
+    const hb = RIG.ready && RIG.bones.head, rr = renderer.render, rb = renderer.renderBufferDirect;
+    const watch = fn => {
+      const seen = { shadow: [], refl: [], picture: [] };
+      if (hb) renderer.renderBufferDirect = function (c, sc, g, m, o, gr) {
+        if (o && o.isSkinnedMesh && o.skeleton) { const i = o.skeleton.bones.indexOf(hb), bm = o.skeleton.boneMatrices;
+          if (i >= 0) (sc === null ? seen.shadow : c === camera ? seen.picture : seen.refl).push(Math.hypot(bm[i * 16], bm[i * 16 + 1], bm[i * 16 + 2]) > 0.5); }
+        return rb.call(this, c, sc, g, m, o, gr);
+      };
+      else renderer.render = function (s, c) { if (s === scene) (c === camera ? seen.picture : seen.refl).push(camHeadShown()); return rr.call(this, s, c); };
+      try { fn(); } finally { renderer.render = rr; renderer.renderBufferDirect = rb; }
+      return seen;
+    };
+    const whole = a => a.every(v => v), none = a => a.length > 0 && a.every(v => !v), MH = modes.helmet;
+    // a frame as the game draws it: the reflection first where there is one, and the shadow map in whichever comes first
+    const fr = watch(() => { renderer.shadowMap.needsUpdate = true; renderReflection(); renderPost(); });
+    if (!none(fr.picture)) bad.push('helmet: the head is drawn in the main picture');
+    if (!whole(fr.refl)) bad.push('helmet: the head is missing from the reflection');
+    if (!whole(fr.shadow)) bad.push('helmet: the shadow is drawn without the head');
     if (!camHeadShown()) bad.push('helmet: the head stays hidden after the frame');
     if (!(post.uniforms.uFish.value > 0)) bad.push('helmet: no fisheye on its picture');
+    // ... and with nothing drawn before the main picture (Low has no reflection): that render draws the shadow map itself,
+    // so the head has to come off between its shadow pass and its picture
+    const lo = watch(() => { renderer.shadowMap.needsUpdate = true; renderPost(); });
+    if (MH) MH.shadow = { draws: lo.shadow.length, withHead: lo.shadow.filter(v => v).length, pictureDraws: lo.picture.length, pictureWithHead: lo.picture.filter(v => v).length, reflectionDraws: fr.refl.length };
+    if (!none(lo.picture)) bad.push('helmet: the head is drawn in the main picture when that render also draws the shadow map');
+    if (hb && !lo.shadow.length) notes.push('helmet: no shadow pass in the main render here, the shadow\'s head not checked');
+    else if (hb && !whole(lo.shadow)) bad.push(`helmet: the shadow is drawn without the head when the main picture's render draws the shadow map (${lo.shadow.filter(v => !v).length} of ${lo.shadow.length} draws)`);
+    else if (!hb) notes.push('helmet: the primitive rider\'s head is switched off for the whole of a render, so on Low its shadow has no head (the skinned rider\'s keeps it)');
+    if (!camHeadShown()) bad.push('helmet: the head stays hidden after a frame that drew its own shadow map');
     // any other view (the probe's overhead shots, a peek) gets a clean lens and the whole rider
-    camera.position.x += 3; drawn.length = 0; renderer.render = spy;
-    try { renderPost(); } finally { renderer.render = rr; camera.position.x -= 3; }
-    if (post.uniforms.uFish.value !== 0 || post.uniforms.uBlur.value !== 0 || post.uniforms.uDropN.value !== 0 || !drawn[0]) bad.push('a view that is not the game camera\'s gets its lens or loses the head');
+    camera.position.x += 3;
+    let other; try { other = watch(() => renderPost()); } finally { camera.position.x -= 3; }
+    if (post.uniforms.uFish.value !== 0 || post.uniforms.uBlur.value !== 0 || post.uniforms.uDropN.value !== 0 || !other.picture.length || !whole(other.picture)) bad.push('a view that is not the game camera\'s gets its lens or loses the head');
     lap('head');
   } finally {
     delete performance.now;

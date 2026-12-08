@@ -177,10 +177,13 @@ const post={bloomOn:true};
 }
 function renderPost(){
   // the game's own camera, as updateCamera left it? Then it wears its lens, and the helmet camera's head is hidden
-  // (in this picture only: the reflection and the shadow, drawn before it, keep the head)
+  // (in this picture only: the reflection and the shadow keep the head. The skinned head comes off inside the render,
+  // after its shadow pass, as the rider's meshes come up to be drawn: riderHeadLate in js/13-camera.js)
   const mine=camera.position.equals(lens.pos)&&camera.quaternion.equals(lens.quat), hide=mine&&cam.hideHead;
-  if(hide)riderHead(false);
+  const late=hide&&riderHeadLate(true);
+  if(hide&&!late)riderHead(false);
   renderer.setRenderTarget(post.sceneRT); renderer.render(scene,camera);
+  if(late)riderHeadLate(false);
   if(hide)riderHead(true);
   const q=post.quad, fm=post.finalMat=post.finalMats[quality], u=post.uniforms;
   if(post.bloomOn){
