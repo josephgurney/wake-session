@@ -16,8 +16,8 @@ class Spray{
     const attr=(name,size)=>{ const a=new THREE.InstancedBufferAttribute(new Float32Array(n*size),size); a.setUsage(THREE.DynamicDrawUsage); g.setAttribute(name,a); return a; };
     this.aP0=attr('aP0',3); this.aV0=attr('aV0',3); this.aT=attr('aT',4); g.instanceCount=n; this.geo=g;
     const m=new THREE.ShaderMaterial({transparent:true,depthWrite:false,
-      uniforms:{uClock:{value:0},uWaterT:{value:0},uBoat:{value:V3()},uWakePh:{value:0},uSun:{value:SUN},uViewH:{value:innerHeight},uFog:{value:FOG_COLOR},uFogNear:{value:FOG_NEAR},uFogFar:{value:FOG_FAR}},
-      vertexShader:`attribute vec3 aP0; attribute vec3 aV0; attribute vec4 aT;
+      uniforms:{uClock:{value:0},uWaterT:{value:0},uBoat:{value:V3()},uWakePh:{value:0},uSun:{value:SUN},uViewH:{value:innerHeight},uFog:{value:FOG_COLOR},uFogNear:{value:FOG_NEAR},uFogFar:{value:FOG_FAR},uSprayAmb:LOOK_U.uSprayAmb,uSpraySun:LOOK_U.uSpraySun},
+      vertexShader:`attribute vec3 aP0; attribute vec3 aV0; attribute vec4 aT; uniform vec3 uSprayAmb; uniform vec3 uSpraySun;
         uniform float uClock; uniform float uWaterT; uniform vec3 uBoat; uniform float uWakePh; uniform vec3 uSun; uniform float uViewH; uniform float uFogNear; uniform float uFogFar;
         varying vec2 vUv; varying float vA; varying float vKind; varying float vSeed; varying vec3 vLight; varying float vFog;
         ${WAKE_GLSL}
@@ -50,7 +50,7 @@ class Spray{
           vA=alpha*fade; vUv=position.xy; vKind=kind; vSeed=fract(aP0.x*3.17+aP0.z*1.31);
           vec3 V=normalize(cameraPosition-p);
           float back=pow(max(dot(-V,uSun),0.0),6.0);
-          vLight=vec3(0.55,0.63,0.72)+vec3(1.0,0.94,0.84)*(0.45+2.0*back);
+          vLight=uSprayAmb+uSpraySun*(0.45+2.0*back);   // the look's sky fill and sun
           if(kind>1.5) vLight*=0.9;
           vFog=smoothstep(uFogNear,uFogFar,-mv.z);
         }`,
@@ -112,9 +112,9 @@ function foamTex(){
   return new THREE.CanvasTexture(c);
 }
 const FOAM_N=1200, FOAM_LIFE=10;
-const foam=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),new THREE.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{uMap:{value:foamTex()}},
+const foam=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),new THREE.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{uMap:{value:foamTex()},uLaceCol:LOOK_U.uLaceCol},
   vertexShader:`varying vec2 vUv; varying float vA; void main(){ vUv=uv; vA=instanceColor.r; gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.0); }`,
-  fragmentShader:`uniform sampler2D uMap; varying vec2 vUv; varying float vA; void main(){ float a=texture2D(uMap,vUv).a*vA; if(a<0.004)discard; gl_FragColor=vec4(vec3(0.86,0.91,0.95),a); }`}),FOAM_N);
+  fragmentShader:`uniform sampler2D uMap; uniform vec3 uLaceCol; varying vec2 vUv; varying float vA; void main(){ float a=texture2D(uMap,vUv).a*vA; if(a<0.004)discard; gl_FragColor=vec4(uLaceCol,a); }`}),FOAM_N);
 foam.frustumCulled=false; scene.add(foam);
 const foamData=[]; for(let i=0;i<FOAM_N;i++){foamData.push({x:0,z:0,t:-1,s:1,yaw:0});}
 const _m4=new THREE.Matrix4(),_qFlat=new THREE.Quaternion().setFromAxisAngle(V3(1,0,0),-Math.PI/2),_qYaw=new THREE.Quaternion(),_qD=new THREE.Quaternion(),_col=new THREE.Color(),_sc=V3(),_pp=V3();

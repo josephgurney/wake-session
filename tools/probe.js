@@ -892,3 +892,57 @@ export function checkLens() {
   }
   return { bad, tiers, lookupsBefore: 4, gpuVsJs: +worst.toFixed(4), dropsClearS: +clearS.toFixed(2), reducedMotion: !SHAKE };
 }
+
+// ---------- light: checkLook (v0.10, docs/superpowers/plans/2026-12-07-filmer.md, task 3) ----------
+// Every look in LOOKS applied in turn from the follow camera, the game held still: no shader errors, no program compiled
+// by a look once each has been applied once, the sun a unit vector above the horizon, sky and fog colours finite and
+// different from look to look, the environment map replaced and the old one disposed, a drawn frame without white or
+// black patches on the water (the lower 45% of the frame), and the first look's pixels back exactly when it comes back.
+// Leaves the look it found. Returns { bad, looks }: what's wrong, and per look the bake time, programs compiled and the
+// share (%) of white and black pixels on the water.
+/* global LOOKS, LOOK_U, setLook, currentLook, envRT, SUN, FOG_COLOR */
+export function checkLook() {
+  const bad = [], looks = {}, gl = renderer.getContext(), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
+  const start = currentLook, names = [start, ...Object.keys(LOOKS).filter(n => n !== start)];
+  const errs = [], log = console.error; console.error = (...a) => { errs.push(a.join(' ').slice(0, 300)); };
+  const draw = () => { renderer.shadowMap.needsUpdate = true; renderReflection(); renderPost(); const px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+  const grid = px => { const s = []; for (let j = 1; j < 10; j++) for (let i = 1; i < 16; i++) { const k = (Math.floor(j * H / 10) * W + Math.floor(i * W / 16)) * 4; s.push(px[k], px[k + 1], px[k + 2]); } return s; };
+  const col = c => [c.r, c.g, c.b];
+  let first = null;
+  try {
+    cam.mode = 0; cam.snap = true; step(0.05);
+    for (const n of names) {
+      const old = envRT; let gone = false; const on = () => { gone = true; }; if (old) old.addEventListener('dispose', on);
+      const p0 = renderer.info.programs.length, t0 = performance.now();
+      if (setLook(n, { save: false }) !== true) bad.push(`setLook('${n}') refused`);
+      const ms = performance.now() - t0, px = draw(), p1 = renderer.info.programs.length;
+      if (old) old.removeEventListener('dispose', on);
+      if (currentLook !== n) bad.push(`${n}: currentLook is ${currentLook}`);
+      if (!(Math.abs(SUN.length() - 1) < 1e-6 && SUN.y > 0.05)) bad.push(`${n}: sun direction (${SUN.toArray().map(v => v.toFixed(3))}) not unit or not above the horizon`);
+      if (envRT === old || scene.environment !== envRT.texture) bad.push(`${n}: environment map not replaced`);
+      if (old && !gone) bad.push(`${n}: old environment map not disposed`);
+      let white = 0, black = 0, m = 0;
+      for (let y = 0; y < Math.floor(H * 0.45); y++) for (let x = 0; x < W; x++) { const k = (y * W + x) * 4; m++;   // rows from the bottom
+        if (Math.min(px[k], px[k + 1], px[k + 2]) >= 250) white++; else if (Math.max(px[k], px[k + 1], px[k + 2]) <= 2) black++; }
+      const wp = 100 * white / m, bp = 100 * black / m;
+      if (wp > 1) bad.push(`${n}: ${wp.toFixed(2)}% of the water pure white`);
+      if (bp > 0.1) bad.push(`${n}: ${bp.toFixed(2)}% of the water pure black`);
+      const sky = { fog: col(FOG_COLOR), zen: col(LOOK_U.uZen.value), hor: col(LOOK_U.uHor.value) };
+      for (const k in sky) if (!sky[k].every(Number.isFinite)) bad.push(`${n}: ${k} colour not finite`);
+      looks[n] = { bakeMs: +ms.toFixed(1), programsAdded: p1 - p0, whitePct: +wp.toFixed(3), blackPct: +bp.toFixed(3), sky };
+      if (!first) first = grid(px);
+    }
+    for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) for (const k of ['fog', 'zen', 'hor']) {
+      const a = looks[names[i]].sky[k], b = looks[names[j]].sky[k];
+      if (a.every((v, q) => Math.abs(v - b[q]) < 1e-3)) bad.push(`${names[i]} and ${names[j]} share the ${k} colour`);
+    }
+    // round again: nothing may compile now that every look has been drawn once, and the first look's pixels come back
+    const pN = renderer.info.programs.length;
+    for (const n of [...names.slice(1), start]) { setLook(n, { save: false }); draw(); }
+    if (renderer.info.programs.length !== pN) bad.push(`${renderer.info.programs.length - pN} program(s) compiled on switching looks again`);
+    const back = grid(draw()); let worst = 0; for (let i = 0; i < back.length; i++) worst = Math.max(worst, Math.abs(back[i] - first[i]));
+    if (worst > 1) bad.push(`switching back to ${start} left sampled pixels up to ${worst}/255 off`);
+  } finally { console.error = log; setLook(start, { save: false }); }
+  for (const e of errs) bad.push('console error: ' + e);
+  return { bad, looks };
+}

@@ -1,7 +1,7 @@
 // Runs the game headless and puts it through tools/probe.js's self-checks: the wake shape and the shaders' copy of it,
 // scoring, spray, trees, scenery, quality, crest spray, the freeze, the water grid, the foam, the jump bench's jump,
-// trick, crash and grab tables (benchAll) and the trough crossing. Prints a summary and exits 1 if anything fails or the
-// page logs an error.
+// trick, crash and grab tables (benchAll), the trough crossing and the looks (checkLook). Prints a summary and exits 1
+// if anything fails or the page logs an error.
 //   node tools/check.mjs                         three.js from jsDelivr, as the page loads it
 //   node tools/check.mjs --three path/to/three   offline: an unpacked three.js package of the same version
 //   node tools/check.mjs --json out.json         also write the raw results
@@ -98,6 +98,7 @@ if (boot === 'ok') {
     // put that one on, so their numbers stay comparable from version to version
     window.__bootCam = typeof CAMS === 'undefined' ? undefined : CAMS[cam.mode].id; cam.mode = 0; cam.snap = true;
     await window.__quiet(() => PRB.start(q));
+    setLook('midday', { save: false });   // the checks' pixel ranges were set under the midday light
   }, QUALITY);
   out.info.camera = await page.evaluate(() => window.__bootCam);
   console.log(`started on quality ${QUALITY} (${secs()})`);
@@ -122,6 +123,7 @@ if (boot === 'ok') {
   await page.evaluate(() => { [window.physics, window.gatherInput] = window.__phys; });
   await run('checkCamera', () => PRB.checkCamera());
   await run('checkLens', () => PRB.checkLens());
+  await run('checkLook', () => PRB.checkLook());
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });
