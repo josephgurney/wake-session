@@ -1036,6 +1036,7 @@ export const POSE_MOVES = {
   switch: [['settle', 0.5], ['out', -1, 6], ['coast'], ['jump', 1, { trick: { axis: 'spin', charge: 0.12, after: 'relax' } }], ['center'], ['settle', 1],
     ['steer', 1, 1.1], ['steer', -1, 1.4], ['settle', 1.2]],
   pause: [['settle', 1.2], ['steer', 1, 0.5], ['pause', 1], ['steer', 1, 0.4], ['hitch', 4], ['steer', -1, 1], ['settle', 1.5]],
+  hop: [['settle', 0.5], ['out', -1, 2], ['coast'], ['jump', 1, { mode: 'relaxed' }], ['settle', 2]],            // over the wake with the line slack: half a second off the water
 };
 // One of those, stepped a frame at a time (S.step() until it returns false). Like camRider: it drives the physics and
 // the pose itself and never draws. cam: a camera mode to film it with (the spray and the camera are stepped too).
@@ -1137,6 +1138,10 @@ export const POSE_SPEC = {
   mirror: { hipAcross: 0.025, chestTurn: 8, handleAlong: 0.04, knee: 8 },   // switch against regular, the most they differ by once mirrored
   land: { settle: [0.3, 1.0], rebound: 0.012, armDip: 0.04, chest: 8, heavyDrop: 0.05, wobble: 5 },
   idle: [0.003, 0.04],
+  // a straight air with no grab: the knees' mean flexion at the top (tuck), what that is over their least through the pop
+  // (draw) and over the last frame before the water (reach); how much more the back knee is folded than the front (poke);
+  // the chest's fold forward at the top (fold); and how much less a hop tucks than a jump (hop)
+  float: { tuck: 106, draw: 50, reach: 25, poke: 8, fold: 17, hop: 15 },
   helmet: { aspect: 16 / 9, len: 0.01, frames: 3, max: 0.06 },   // the picture's shape it is judged at; a frame counts as cut past `len` m of cut edge; the most frames a move may have, and the most in any one
 };
 // One move watched frame by frame: the worst of each thing POSE_SPEC holds a body to, and where it happened.
@@ -1263,6 +1268,19 @@ function poseLanding(move) {
     headTilt: f3(Math.max(...on.rows.filter(r => r.t < 1.2).map(r => r.headTilt))), settle: f3(settle),
     abs: { dip: f3(end.hipH - low.hipH), dipAt: f3(low.t), settle: f3(absSettle) } };
 }
+// The float: the first air of a move, frame by frame. knees is the two knees' mean flexion: pop, the least of it in the
+// first 0.3 s off the water; top, at the top of the jump (with poke: the back knee's flexion over the front's; fold: the
+// chest's lean forward; handle: the handle's distance from the lead hip); land, on the last frame before the water.
+function poseFloat(move) {
+  const S = poseRider(move), J = PJ(), f2 = v => +v.toFixed(2); let pop = 999, top = null, land = 0, vyTop = 99, T = 0;
+  while (S.step()) {
+    if (R.state !== 'air') { if (top) break; continue; }
+    const d = poseDesc(), knees = (d.kneeF + d.kneeB) / 2; T = R.airT; land = knees;
+    if (R.airT < 0.3) pop = Math.min(pop, knees);
+    if (Math.abs(R.vel.y) < vyTop) { vyTop = Math.abs(R.vel.y); top = { knees: f2(knees), poke: f2(d.kneeB - d.kneeF), fold: f2(d.torsoPitch), hipH: +d.hipH.toFixed(3), handle: +J.handle.distanceTo(J.hipF).toFixed(3), headPitch: f2(d.headPitch) }; }
+  }
+  return top ? { airT: +T.toFixed(3), pop: f2(pop), top, land: f2(land), result: R.state } : null;
+}
 // The spring channels over a move, a row a frame: [t, state, ...values] with the names in .names, and what each was
 // heading for in .targets (null on a build without the spring layer). For printing or plotting how they settle at a
 // given frame rate.
@@ -1319,7 +1337,9 @@ function poseHelmetCut(move) {
 // hands on the handle (unless one is let go or on the board), knees and elbows stay in human ranges and the knees ahead
 // of the shins, the head stays on the neck, hands and handle stay out of the body and the board, and nothing jumps from
 // one frame to the next. Style: heelside and toeside differ by a margin and switch mirrors regular; a landing has a
-// follow-through that settles, deeper when it is heavy and wobbling when it is off axis; and the idle motion is there,
+// follow-through that settles, deeper when it is heavy and wobbling when it is off axis; a straight air draws the knees
+// up to the top of the jump, back knee more than front, with the chest folded over the board, and lets them out for
+// the water, where a hop hardly tucks (poseFloat); and the idle motion is there,
 // small, and follows prefers-reduced-motion. And filmed from the helmet, the lens does not cut the body open
 // (poseHelmetCut). Returns { bad, notes, ... }: what's wrong, and the numbers.
 const POSE_IDLE0 = typeof LOOSE !== 'undefined' ? LOOSE.idle : undefined;
@@ -1402,6 +1422,20 @@ export function checkPose() {
       if (!(rough.wobble >= clean.wobble + LD.wobble)) bad.push(`off-axis landing: the chest swings ${f2(rough.wobble)} degrees side to side against ${f2(clean.wobble)} for a clean one, want ${LD.wobble} more`);
       if (!(rough.handOff.hold < 0.5 && rough.handOff.out > 0.4)) bad.push(`off-axis landing: no arm goes out (least hold ${f2(rough.handOff.hold)}, reach ${f2(rough.handOff.out)} m)`);
       if (!(rough.settle <= 1.3)) bad.push(`off-axis landing: settles in ${f2(rough.settle)} s, want 1.3 at most`);
+    }
+    // the float: a straight air off the wake, and a hop over it with the line slack
+    const FL = SP.float, big = poseFloat('pop'), hop = poseFloat('hop');
+    res.float = { jump: big, hop };
+    if (!big || !(big.airT > 0.9) || big.result !== 'riding') bad.push(`the float: the scripted jump was not a ridden air of 0.9 s or more (the script, not the body)`);
+    else {
+      const t = big.top, T = f2(big.airT);
+      if (!(t.knees >= FL.tuck)) bad.push(`the float: at the top of a ${T} s air the knees are folded ${f2(t.knees)} degrees, want ${FL.tuck} at least (the board does not come up to the body)`);
+      if (!(t.knees - big.pop >= FL.draw)) bad.push(`the float: the knees draw up ${f2(t.knees - big.pop)} degrees from the pop (${f2(big.pop)}) to the top (${f2(t.knees)}), want ${FL.draw} at least`);
+      if (!(t.knees - big.land >= FL.reach)) bad.push(`the float: the legs let out ${f2(t.knees - big.land)} degrees from the top (${f2(t.knees)}) to the water (${f2(big.land)}), want ${FL.reach} at least`);
+      if (!(t.poke >= FL.poke)) bad.push(`the float: at the top the back knee is folded ${f2(t.poke)} degrees more than the front, want ${FL.poke} at least (the board sits level under the body)`);
+      if (!(t.fold >= FL.fold)) bad.push(`the float: at the top the chest is folded ${f2(t.fold)} degrees forward, want ${FL.fold} at least (bolt upright)`);
+      if (!hop || !(hop.airT < 0.7)) notes.push('the float: the scripted hop was not a short air, so not compared');
+      else if (!(t.knees - hop.top.knees >= FL.hop)) bad.push(`the float: a hop of ${f2(hop.airT)} s folds the knees ${f2(hop.top.knees)} degrees against ${f2(t.knees)} for a jump of ${T} s, want ${FL.hop} less (it should hardly tuck)`);
     }
     // idle: the same ride with the idle motion on and off; what differs is the idle motion
     const hasIdle = typeof LOOSE !== 'undefined' && 'idle' in LOOSE, ride = on => { if (hasIdle) LOOSE.idle = on; const S = poseRider('cruise'), a = [], P = new Float64Array(POSE_J.length * 3); while (S.step()) if (S.t > 2) a.push(poseJoints(P, false).slice()); return a; };

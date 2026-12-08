@@ -43,9 +43,9 @@ function updateRiderVisual(dt){
   let tl=9;
   if(R.state==='air'){ const vy=R.vel.y, h=Math.max(0,R.pos.y-waterAt(R.pos.x,R.pos.z,boatZ,simTime)); tl=(vy+Math.sqrt(vy*vy+2*G*h))/G;
     _v.set(R.pos.x+R.vel.x*tl,R.pos.y-h,R.pos.z+R.vel.z*tl);
-    // as shown: up the line of flight while rising, the landing from the top of the jump on
+    // as shown: up the line of flight off the lip, and the landing by the top of the jump
     _v2.set(Math.sin(R.travelYaw),0,Math.cos(R.travelYaw)).multiplyScalar(15).add(R.pos).lerp(pyl,0.2); _v2.y=R.pos.y+0.6;
-    rider.worldToLocal(poseD.look.copy(_v2).lerp(_v,smoothstep(1,-1.5,vy))); }
+    rider.worldToLocal(poseD.look.copy(_v2).lerp(_v,smoothstep(3,-0.5,vy))); }
   else { _v.set(Math.sin(R.travelYaw),0,Math.cos(R.travelYaw)).multiplyScalar(15).add(R.pos).lerp(pyl,0.35); _v.y=1.3; rider.worldToLocal(poseD.look.copy(_v)); }
   rider.worldToLocal(poseParams.look.copy(_v));
   // a bail lets go of the handle, which floats where it fell
