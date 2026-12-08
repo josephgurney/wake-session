@@ -157,7 +157,7 @@ const handle=new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.018,0.36,8),mat(0
 const ropeSegs=[]; {const m=mat(0xe8e4d8,{roughness:0.9});for(let i=0;i<16;i++){const s=new THREE.Mesh(new THREE.CylinderGeometry(0.011,0.011,1,5),m);scene.add(s);ropeSegs.push(s);}}
 
 // joints, all in rider space: board along z (nose +z), chest facing -x, feet locked in the bindings
-const makeJoints=()=>({hips:V3(),hipF:V3(),hipB:V3(),kneeF:V3(),kneeB:V3(),footF:V3(0,0.07,0.26),footB:V3(0,0.07,-0.26),sh:V3(),shF:V3(),shB:V3(),elF:V3(),elB:V3(),handF:V3(),handB:V3(),head:V3(),C:V3(),torsoDir:V3(),axis:V3(),handle:V3(),handleAxis:V3(),look:V3(),headUp:V3(0,1,0),headLeft:V3(0,0,1),poleF:V3(),poleB:V3(),kneePoleF:V3(),kneePoleB:V3(),ropeH:V3(0,0,1),phi:0,holdF:1,holdB:1,boardQ:new THREE.Quaternion(),grabPt:V3()});
+const makeJoints=()=>({hips:V3(),hipF:V3(),hipB:V3(),kneeF:V3(),kneeB:V3(),footF:V3(0,0.07,0.26),footB:V3(0,0.07,-0.26),sh:V3(),shF:V3(),shB:V3(),elF:V3(),elB:V3(),handF:V3(),handB:V3(),head:V3(),C:V3(),torsoDir:V3(),axis:V3(),handle:V3(),handleAxis:V3(),look:V3(),headUp:V3(0,1,0),headLeft:V3(0,0,1),poleF:V3(),poleB:V3(),kneePoleF:V3(),kneePoleB:V3(),ropeH:V3(0,0,1),phi:0,holdF:1,holdB:1,gripS:1,boardQ:new THREE.Quaternion(),grabPt:V3()});
 const J=makeJoints();   // the physics pose (see JD below for the pose that is shown)
 const FACING=-1; // regular stance: chest faces local -x
 const COM_H=0.9;  // the centre of mass, this far above the board standing: in the air the body turns about it, not the feet
@@ -362,8 +362,8 @@ const JD=makeJoints();
 //   ext   how long the arms are (1 = the reach)      level  how far the shoulders stay level with the horizon (0..1)
 //   drop  the lead shoulder low (-) or high, rad
 const POSE_N=13, POSTURES=new Float32Array([
-  /* heelside riding */  0.05,-0.02, 0.10, 0.34,-0.28,   0.00, 1.00, 0.40, 0.03,-0.02, 1.01, 0.8,  0,
-  /* heelside loaded */  0.08,-0.04, 0.18, 0.40,-0.34,   0.05, 1.00, 0.34, 0.05,-0.05, 1.03, 0.8,  0,
+  /* heelside riding */  0.05,-0.02, 0.04, 0.30,-0.12,   0.00, 1.00, 0.40, 0.03,-0.02, 1.01, 0.8,  0,
+  /* heelside loaded */  0.08,-0.04, 0.14, 0.34,-0.10,   0.05, 1.00, 0.34, 0.05,-0.05, 1.03, 0.8,  0,
   /* flat riding     */  0.00, 0.00,-0.08, 0.30,-0.15,  -0.02, 0.70, 0.33, 0.00, 0.03, 0.94, 0.6,  0,
   /* flat loaded     */  0.03,-0.02, 0.20, 0.36,-0.26,   0.06, 0.72, 0.30, 0.03,-0.03, 0.98, 0.6,  0,
   /* toeside riding  */ -0.09, 0.01, 0.00, 0.24, 0.10,  -0.15, 0.22, 0.22,-0.05, 0.02, 0.90, 0.5, -0.05,
@@ -419,7 +419,7 @@ const poseD={crouch:0.3,pull:0,bail:0,dt:1/60,handleFree:false,armReach:0.57*0.9
   grab:{name:null,reach:0,tweak:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},
   hipX:0,hipZ:0,hipY:0,tilt:0,kneeF:0.3,kneeB:-0.15,pitch:0,psi:0,level:0.6,drop:0,lead:1,aimF:0.33,aimN:0,aimU:0.03,ext:0.94,armOut:0,armUp:0,holdF:1,holdB:1,
   freeF:V3(),freeB:V3(),offKind:0,off:0,tl:9,leadYaw:0,leadPitch:0,leadW:0,idleYaw:0,idlePitch:0,idleSide:0,snap:true};
-const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,offT:0,offKind:0,headSide:1,ragT:-1,ragW:0};
+const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,offT:0,offKind:0,headSide:1,ragT:-1,ragW:0};
 const RAG_JOINTS=['hips','hipF','hipB','kneeF','kneeB','sh','shF','shB','elF','elB','handF','handB','head'], RAG_DIRS=['C','torsoDir','axis','look','headUp','headLeft'];
 const ragOff=RAG_JOINTS.map(()=>V3()), ragDir=RAG_DIRS.map(()=>V3());
 const _l1=V3(),_l2=V3(),_l3=V3(),_l4=V3(),_l5=V3(),_l6=V3(),_ik1=V3(),_ik2=V3();
@@ -465,7 +465,7 @@ function looseUpdate(dt,tl,fresh){
   // ---- targets ----
   SPT[S_EK]=e; SPT[S_ES]=e; SPT[S_LD]=riding?R.load:0; SPT[S_TN]=tn; SPT[S_AIR]=air?1:0;
   SPT[S_HIPY]=SPT[S_CP]=SPT[S_AU]=SPT[S_WOB]=SPT[S_KF]=SPT[S_KB]=SPT[S_ARM]=0;
-  if(snap){ for(let i=0;i<=S_ARM;i++)springSnap(i); LS.toeT=LS.offT=0; LS.feet=false; LS.takeLoad=0; }
+  if(snap){ for(let i=0;i<=S_ARM;i++)springSnap(i); LS.toeT=LS.offT=0; LS.toeOff=false; LS.feet=false; LS.takeLoad=0; }
   else for(let i=0;i<=S_ARM;i++)if(i!==S_PSI&&i!==S_SIDE)springStep(i);
   const eK=SPX[S_EK], eS=SPX[S_ES], l=clamp(SPX[S_LD],0,1), airW=clamp(SPX[S_AIR],0,1), tnS=SPX[S_TN];
   postureBlend(eK,eS,l,airW);
@@ -478,7 +478,9 @@ function looseUpdate(dt,tl,fresh){
   let crouchT;
   if(riding)crouchT=0.42+0.4*R.load+0.55*R.landComp+0.12*Math.abs(R.steer)+clamp((R.fw.y/G-1)*0.25,-0.12,0.3)+PV[2]
     +A*0.022*(Math.sin(2.3*t)+0.6*Math.sin(3.37*t+1.1));
-  else if(air)crouchT=R.grab.name?0.55+0.75*R.shape:0.36+0.94*R.shape;
+  else if(air){ // the float: knees come up softly over the top of the jump, more by the stick, and all the way for a grab
+    const top=1-smoothstep(0.5,4.5,Math.abs(R.vel.y));
+    crouchT=R.grab.name?0.55+0.75*R.shape:0.34+0.3*top*(1-R.shape)+0.96*R.shape; }
   else crouchT=0.6;
   crouchT=lerp(lerp(crouchT,0.14,pop),0.3,reach);
   if(snap)p.crouch=clamp(crouchT,0,1.6); else p.crouch=damp(p.crouch,clamp(crouchT,0,1.6),pop>0?16:riding?9:8,dt);
@@ -504,9 +506,11 @@ function looseUpdate(dt,tl,fresh){
   p.psi=SPX[S_PSI];
   // hands: the pass round the back as before, eased; the trailing hand comes off on a relaxed toeside, and after a
   // heavy landing (toward the water) or one off axis (out, for balance)
-  if(riding&&eS<-0.55&&l<0.1&&!R.loading&&tnS<1.2&&R.landComp<0.05)LS.toeT=Math.min(1,LS.toeT+dt); else LS.toeT=Math.max(0,LS.toeT-4*dt);
+  const easy=riding&&l<0.15&&!R.loading&&R.landComp<0.05;
+  if(easy&&eS<-0.55&&tnS<1.2)LS.toeT=Math.min(1,LS.toeT+dt); else LS.toeT=Math.max(0,LS.toeT-4*dt);
+  if(LS.toeT>=0.6)LS.toeOff=true; else if(!(easy&&eS<-0.35&&tnS<1.9))LS.toeOff=false;
   LS.offT=Math.max(0,LS.offT-dt);
-  const offLand=LS.offT>0?smoothstep(0,0.1,LS.offT):0, offToe=smoothstep(0.45,0.8,LS.toeT), off=Math.max(offLand,offToe);
+  const offLand=LS.offT>0?smoothstep(0,0.1,LS.offT):0, offToe=LS.toeOff?1:0, off=Math.max(offLand,offToe);
   p.off=off; p.offKind=offLand>offToe?LS.offKind:0;
   SPT[S_HOLDF]=(1-P.pull*(1-holdWeight(phi)))*(lead<0?1-off:1); SPT[S_HOLDB]=(1-P.pull*(1-holdWeight(-phi)))*(lead<0?1:1-off);
   if(snap){ springSnap(S_HOLDF); springSnap(S_HOLDB); } else { springStep(S_HOLDF); springStep(S_HOLDB); }
@@ -536,34 +540,44 @@ function placeGripD(p,sh,shF,shB,shHalf,reach,armMax){
     // out of the body: no nearer the body line than a forearm's width
     _g1.subVectors(Jx.handle,Jx.hips); _g1.addScaledVector(B,-_g1.dot(B)); const r=_g1.length();
     if(r<1e-3)Jx.handle.addScaledVector(Cp,0.2); else if(r<0.2)Jx.handle.addScaledVector(_g1,(0.2-r)/r);
-    // and over the thighs: sat deep, the handle rides just above the lap and the rope clears the knees
-    ropeOverThigh(Jx,p,Jx.hipF,Jx.kneeF); ropeOverThigh(Jx,p,Jx.hipB,Jx.kneeB);
     // no further from the shoulders than the arms are long
     _g1.subVectors(Jx.handle,sh); const far=_g1.length(), most=Math.sqrt(Math.max(0.01,armMax*armMax*0.98-d*d)); if(far>most)Jx.handle.copy(sh).addScaledVector(_g1,most/far);
+    // and over the thighs: sat deep, the handle rides just above the lap and the rope clears the knees
+    ropeOverThigh(Jx,p,Jx.hipF,Jx.kneeF); ropeOverThigh(Jx,p,Jx.hipB,Jx.kneeB); ropeOverThigh(Jx,p,Jx.hipF,Jx.kneeF);
     _g2.copy(Jx.hips).addScaledVector(torso,0.12).addScaledVector(Jx.ropeH,WAIST_R);   // pulled in: at the waist, rope side
     Jx.handle.lerp(_g2,pull);
-    _g3.crossVectors(torso,Jx.ropeH).normalize(); if(_g3.dot(axis)<0)_g3.negate();      // the bar lies square to the rope
+    _g3.crossVectors(torso,Jx.ropeH).normalize(); const sq=_g3.dot(axis); if(sq<0)_g3.negate();   // the bar lies square to the rope
     Jx.handleAxis.copy(axis).lerp(_g3,pull).normalize();
+    // which end is whose flips as the rope passes a shoulder: there the one hand holding has the bar by its middle
+    Jx.gripS=lerp(1,clamp(Math.abs(sq)*3,0,1),smoothstep(0.7,1,pull)*(1-gr));
     if(gr>0){ _g2.copy(Jx.hips).addScaledVector(torso,0.1).addScaledVector(Jx.C,0.2).addScaledVector(axis,0.1);
       _g3.crossVectors(p.axis,Jx.ropeH).normalize(); if(_g3.dot(axis)<0)_g3.negate();
       Jx.handle.lerp(_g2,gr); Jx.handleAxis.lerp(_g3,gr).normalize(); }
   }
+  const gh=GRIP_HALF*Jx.gripS;
   Jx.holdF=p.handleFree?0:p.holdF; Jx.holdB=p.handleFree?0:p.holdB;
   if(gr>0&&!p.handleFree){ if(front)Jx.holdB=lerp(Jx.holdB,1,gr); else Jx.holdF=lerp(Jx.holdF,1,gr); }
   // a holding arm is only so long: the bar comes to the hand, not the hand off the bar
   if(!p.handleFree&&gr<1){ const lim=armMax*0.995;
-    _g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,GRIP_HALF).sub(shF); let L=_g2.length(); if(L>lim)Jx.handle.addScaledVector(_g2,-(1-lim/L)*Jx.holdF*(1-gr));
-    _g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,-GRIP_HALF).sub(shB); L=_g2.length(); if(L>lim)Jx.handle.addScaledVector(_g2,-(1-lim/L)*Jx.holdB*(1-gr)); }
-  Jx.handF.copy(shF).add(p.freeF).lerp(_g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,GRIP_HALF),Jx.holdF);
-  Jx.handB.copy(shB).add(p.freeB).lerp(_g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,-GRIP_HALF),Jx.holdB);
+    _g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,gh).sub(shF); let L=_g2.length(); if(L>lim)Jx.handle.addScaledVector(_g2,-(1-lim/L)*Jx.holdF*(1-gr));
+    _g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,-gh).sub(shB); L=_g2.length(); if(L>lim)Jx.handle.addScaledVector(_g2,-(1-lim/L)*Jx.holdB*(1-gr)); }
+  Jx.handF.copy(shF).add(p.freeF).lerp(_g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,gh),Jx.holdF);
+  Jx.handB.copy(shB).add(p.freeB).lerp(_g2.copy(Jx.handle).addScaledVector(Jx.handleAxis,-gh),Jx.holdB);
+  // a hand on its way to or from the bar goes round the body, not through it
+  if(Jx.holdF<1)outOfBody(Jx,Jx.handF,0.17,1-Jx.holdF); if(Jx.holdB<1)outOfBody(Jx,Jx.handB,0.17,1-Jx.holdB);
   if(gr>0)(front?Jx.handF:Jx.handB).lerp(Jx.grabPt,gr);
   if(p.bail>0){Jx.handF.copy(shF).add(_hd.set(Math.sin(p.bail*11)*0.5,0.2+Math.cos(p.bail*8)*0.4,0.3));Jx.handB.copy(shB).add(_hd.set(Math.cos(p.bail*9)*0.5,0.1+Math.sin(p.bail*10)*0.4,-0.3));}
   _hd.subVectors(Jx.handF,shF); let L=_hd.length(); if(L>armMax)Jx.handF.copy(shF).addScaledVector(_hd,armMax/L);
   _hd.subVectors(Jx.handB,shB); L=_hd.length(); if(L>armMax)Jx.handB.copy(shB).addScaledVector(_hd,armMax/L);
 }
+// pushes a point out from the line of the spine (hips to shoulders) to r, as far as w says
+function outOfBody(Jx,v,r,w){
+  const a=_l5.subVectors(Jx.sh,Jx.hips), o=_l6.subVectors(v,Jx.hips); o.addScaledVector(a,-clamp(o.dot(a)/a.lengthSq(),0,1));
+  const d=o.length(); if(d<r&&d>1e-4)v.addScaledVector(o,(r-d)/d*w);
+}
 // Lifts the handle until the first metre of rope is a thigh's thickness clear of this thigh (hip to knee): the nearest
 // points of the two segments, and up the body line by what is missing.
-const ROPE_CLEAR=0.095, HANDLE_SIDE=68*DEG;
+const ROPE_CLEAR=0.105, HANDLE_SIDE=100*DEG;
 function ropeOverThigh(Jx,p,hip,knee){
   const d1=_l5.subVectors(p.pylon,Jx.handle).normalize(), d2=_l6.subVectors(knee,hip), r=_g2.subVectors(Jx.handle,hip);
   const e=d2.lengthSq(), f=d2.dot(r), c=d1.dot(r), b=d1.dot(d2), den=e-b*b; if(e<1e-6)return;
@@ -631,7 +645,7 @@ function solveLoose(p){
     if(s===trail&&p.off>0){
       if(p.offKind===1)_l3.set(-FACING*0.3,-0.46,s*0.16);                                                    // toward the water behind the heels
       else if(p.offKind===2)_l3.copy(axis).multiplyScalar(s*0.5).addScaledVector(C,0.1).addScaledVector(torsoDir,0.08);   // out, a little up
-      else _l3.copy(axis).multiplyScalar(s*0.2).addScaledVector(C,0.06).addScaledVector(torsoDir,-0.5);    // hanging by the hip
+      else _l3.copy(axis).multiplyScalar(s*0.34).addScaledVector(C,-0.1).addScaledVector(torsoDir,-0.4);   // trailing easy, out and a little behind
       t.lerp(_l3,p.off);
     }
     const i=s>0?S_FX:S_GX; SPT[i]=t.x; SPT[i+1]=t.y; SPT[i+2]=t.z;
@@ -639,13 +653,16 @@ function solveLoose(p){
     (s>0?p.freeF:p.freeB).set(SPX[i],SPX[i+1],SPX[i+2]);
   }
   placeGripD(p,Jx.sh,Jx.shF,Jx.shB,0.19,p.armReach,0.57);   // (0.57: the stick arm, straight)
-  // elbows hang down, a little out and back (a hand passing close under its shoulder still has somewhere to put its
-  // elbow); an arm reaching for the board takes its elbow out and back, clear of the chest
-  const poleF=Jx.poleF.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,0.45).addScaledVector(C,-0.5*k);
-  const poleB=Jx.poleB.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,-0.45).addScaledVector(C,-0.5*k);
+  // Elbows hang down and a little out; an arm reaching for the board takes its elbow out and back, clear of the chest.
+  // Whatever way an elbow is told to point, there is a place for the hand (in line with it) where that says nothing
+  // and the elbow would flip; so each elbow follows its bidding only as fast as the bidding is clear, and otherwise
+  // stays where it was.
+  const poleF=_l2.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,0.45).addScaledVector(C,-0.2*k);
+  const poleB=_l3.copy(torsoDir).multiplyScalar(-0.8).addScaledVector(axis,-0.45).addScaledVector(C,-0.2*k);
   if(gr>0){ const front=GRAB_STYLE[gp.name].front; _pt.copy(axis).multiplyScalar(front?1:-1).addScaledVector(C,-0.6).addScaledVector(torsoDir,-0.2).normalize();
     (front?poleF:poleB).lerp(_pt,gr); }
-  ik2n(Jx.shF,Jx.handF,0.29,0.28,poleF,Jx.elF); ik2n(Jx.shB,Jx.handB,0.29,0.28,poleB,Jx.elB);
+  elbowPole(Jx.poleF,poleF,Jx.shF,Jx.handF,Jx.elF,p.dt,snap); elbowPole(Jx.poleB,poleB,Jx.shB,Jx.handB,Jx.elB,p.dt,snap);
+  ik2n(Jx.shF,Jx.handF,0.29,0.28,Jx.poleF,Jx.elF); ik2n(Jx.shB,Jx.handB,0.29,0.28,Jx.poleB,Jx.elB);
   // The head. It turns toward what the rider watches as far as a neck allows (yaw and pitch against the chest, sprung);
   // through a rotation it leads, over the shoulder the body is turning toward, until the landing comes into view; and
   // it keeps its eyes level with the horizon while the body leans under it, as far as a neck tilts.
@@ -662,6 +679,15 @@ function solveLoose(p){
   const lev=0.8*smoothstep(0.1,0.6,torsoDir.dot(p.up)), u1=_l3.copy(torsoDir).lerp(p.up,lev); u1.addScaledVector(look,-u1.dot(look));
   if(u1.lengthSq()>1e-4){ u1.normalize(); const ang=Math.acos(clamp(u0.dot(u1),-1,1)), lim=30*DEG; u0.lerp(u1,ang>lim?lim/ang:1).normalize(); }
   Jx.headUp.copy(u0); Jx.headLeft.crossVectors(u0,look);
+}
+// out: the way this elbow points this frame. want: the way it is told to; el: where the elbow was last frame.
+function elbowPole(out,want,sh,hand,el,dt,snap){
+  const d=_l5.subVectors(hand,sh), L=d.length(); if(L<1e-5){ out.copy(want); return; } d.multiplyScalar(1/L);
+  const wl=want.length()||1; want.addScaledVector(d,-want.dot(d)); const m=want.length()/wl;   // how clear the bidding is, 0..1
+  const was=_l6.subVectors(el,sh); was.addScaledVector(d,-was.dot(d)); const wm=was.length();
+  if(snap||wm<0.02||m>0.999){ out.copy(want); return; }
+  if(m<1e-4){ out.copy(was); return; }
+  out.copy(was).multiplyScalar(1/wm).lerp(want.multiplyScalar(1/(m*wl)),1-Math.exp(-40*m*m*dt));
 }
 function grabFold(Jx,from,toward,C,f,gr,side){ const torsoDir=Jx.torsoDir.copy(from).addScaledVector(toward,f*gr).addScaledVector(C,0.3*gr).normalize();
   _hy.crossVectors(torsoDir,C).normalize(); return _hx.copy(Jx.hips).addScaledVector(torsoDir,0.5).addScaledVector(_hy,side).distanceTo(Jx.grabPt); }

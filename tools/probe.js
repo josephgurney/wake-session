@@ -1160,7 +1160,9 @@ function poseWatch(move, fps = 60) {
     // hands on the handle, unless one is let go on purpose or on the board
     for (const [hand, hold, sgn, grabbing] of [['handF', J.holdF, 1, gFront], ['handB', J.holdB, -1, gr > 0 && !gFront]]) {
       if (hold < 0.98 || (grabbing && gr > 0.02)) continue;
-      worst('hand', J[hand].distanceTo(a.copy(J.handle).addScaledVector(J.handleAxis, sgn * GRIP_HALF)));
+      // on the bar: its own end of it, or with one hand alone anywhere along it
+      const along = Math.max(0, Math.min(GRIP_HALF, sgn * a.subVectors(J[hand], J.handle).dot(J.handleAxis)));
+      worst('hand', J[hand].distanceTo(a.copy(J.handle).addScaledVector(J.handleAxis, sgn * (Math.min(J.holdF, J.holdB) > 0.5 ? GRIP_HALF : along))));
     }
     // the model's own legs and arms: ankles in the bindings, wrists a palm short of the grip, knees and elbows in range
     const knee = [], elbow = [];
