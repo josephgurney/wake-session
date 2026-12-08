@@ -1708,24 +1708,26 @@ function boardWiggle(fps, kind) {
   S.run(10, () => f(S.t - t0), () => { top = Math.max(top, S.speed()); return !S.bailed; }); S.run(2, B_NONE); let v = 0, n = 0; S.run(1, B_NONE, () => { v += S.speed(); n++; });
   return { bailed: S.bailed, switched: R.switchStance, speed: r3(v / n), z: r3(R.pos.z), top: r3(top), peakT: r3(S.peakT) };
 }
-// Leaving the lip with the board turned: the cut in, the slide held from just before the wake. Nothing may jump, and the
-// air starts from where the board was.
+// Leaving the lip with the board turned: a hard cut in from 6 m, unloaded, and the slide thrown in the last metre or so
+// before the crest. Nothing may jump, and the air starts from where the board was. Then a slide held and the R key: the
+// board's state goes with the reset.
 function boardLip(fps) {
-  const S = boardSim(fps); let phase = 'settle', spin0 = null, slide0 = null, was = 'riding'; const inp = { steer: 0, slide: 0 };
-  while (S.t < 30) {
-    const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d); inp.steer = 0; inp.slide = 0;
-    if (phase === 'settle') { if (S.t > 1) phase = 'cut'; }
-    else if (phase === 'cut') { inp.steer = -1; if (R.pos.x < -(xc + 4)) phase = 'hold'; }
+  const S = boardSim(fps); let phase = 'settle', spin0 = null, slide0 = null, d = 0, prevSlide = 0;
+  S.pre = () => {
+    d = boatZ - STERN_OFF - R.pos.z; const xc = crestX(d); R.steerIn = 0; R.slideIn = 0; prevSlide = R.slide || 0;
+    if (phase === 'settle') { if (simTime > 1) phase = 'cut'; }
+    else if (phase === 'cut') { R.steerIn = -1; if (R.pos.x < -(xc + 6)) phase = 'hold'; }
     else if (phase === 'hold') { if (Math.abs(R.vel.x) < 0.5) phase = 'edge'; }
-    else if (phase === 'edge') { inp.steer = R.pos.x < -(xc + 1.6) ? 1 : 0; if (R.pos.x > -(xc + 1.6)) inp.slide = -1; if (R.state !== 'riding') phase = 'go'; }
-    const sl = R.slide; was = R.state; S.step(inp);
-    if (was === 'riding' && R.state === 'air' && spin0 === null) { spin0 = R.spin; slide0 = sl * B_DEG; }
-    if (phase === 'go' && R.state !== 'air') break;
-    if (phase === 'edge' && R.pos.x > 0) break;
-  }
-  const out = { took: spin0 !== null, slideAtLip: r3(slide0), spinStart: r3(spin0), ended: R.state, turn: Math.round(S.turn), turnAt: S.turnAt, slideAfter: r3((R.slide || 0) * B_DEG), feet: r3(S.feet) };
-  if (R.state === 'bail') { S.run(3.2, B_NONE); S.run(0.5, B_NONE); }   // the boat comes round
-  out.afterReset = { state: R.state, slide: r3(R.slide), press: r3(R.press), reach: r3(R.reach) };
+    else if (phase === 'edge') { if (R.pos.x < -(xc + 1.4)) R.steerIn = 1; else R.slideIn = -1; if (R.state !== 'riding') phase = 'go'; else if (R.pos.x > 1) phase = 'missed'; }
+  };
+  S.post = was => { if (was === 'riding' && R.state === 'air' && spin0 === null) { spin0 = R.spin; slide0 = prevSlide * B_DEG; } };
+  while (S.t < 30 && phase !== 'missed' && !(phase === 'go' && R.state !== 'air')) S.step(B_NONE);
+  S.pre = S.post = null;
+  const out = { took: spin0 !== null, slideAtLip: r3(slide0), spinStart: r3(spin0), ended: R.state, turn: Math.round(S.turn), turnAt: S.turnAt, feet: r3(S.feet) };
+  if (R.state === 'bail') S.run(3.5, B_NONE); else S.run(1.5, B_NONE);
+  out.slideAfter = r3((R.slide || 0) * B_DEG);
+  const T = boardSim(fps); T.run(1, B_NONE); T.run(0.6, { slide: 1, press: 1, handle: 1 }); const held = Math.abs(R.slide) * B_DEG; resetRider();
+  out.afterReset = { held: r3(held), state: R.state, slide: r3(R.slide), press: r3(R.press || 0), reach: r3(R.reach || 0), sw: R.switchStance };
   return out;
 }
 // The body through the board's moves, held to what checkPose holds it to (poseWatch, POSE_SPEC): the moves are plain
@@ -1844,7 +1846,7 @@ export async function checkBoard() {
       else { if (!(Math.abs(L.spinStart - L.slideAtLip) < 25)) bad.push(`off the lip in a slide${at}: the board was ${f2(L.slideAtLip)} degrees off the line and the air starts ${f2(L.spinStart)} degrees round, want them to agree`);
         if (L.turn > SP.turn) bad.push(`off the lip in a slide${at}: the board turns at ${L.turn} degrees a second in the world (at ${L.turnAt} s), want ${SP.turn} at most (a snap)`); }
       if (Math.abs(L.slideAfter) > 1) bad.push(`off the lip in a slide${at}: ${f2(L.slideAfter)} degrees of slide left over afterwards`);
-      const A = L.afterReset; if (A.state !== 'riding' || A.slide || A.press || A.reach) bad.push(`after the boat comes round${at}: state ${A.state}, slide ${A.slide}, press ${A.press}, reach ${A.reach}; want riding and all three zero`);
+      const A = L.afterReset; if (A.state !== 'riding' || A.slide || A.press || A.reach || A.sw) bad.push(`a reset in the middle of a slide${at} (${f2(A.held)} degrees round): state ${A.state}, slide ${A.slide}, press ${A.press}, reach ${A.reach}${A.sw ? ', switch' : ''}; want riding regular and all three zero`);
     }
     // frame rate: the same numbers at 30 and 20 as at 60
     const F = SP.fps, A = res.at60;

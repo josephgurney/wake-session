@@ -6,6 +6,7 @@ let boatZ=0, simTime=0, started=false, booted=false, muted=false; // booted: the
 const R={
   state:'riding', pos:V3(), vel:V3(0,0,BOAT_SPEED), steer:0, steerIn:0, steerStick:false, flipIn:0, rollIn:0,
   travelYaw:0, boardYaw:0, switchStance:false,
+  slide:0, slideVel:0, slideIn:0, heel:0, catchT:0, surf:0, surfT:0, butterT:0, butterSaid:false,
   spin:0, spinVel:0, flip:0, flipVel:0, roll:0, rollVel:0,
   load:0, loading:false, popRequest:false, ropeTaut:true, tension:0, overload:0, popArm:0, popT:0,
   vySurf:0, airT:0, bailT:0, maxH:0, takeoffU:0, takeoffWake:false, takeoffYaw:0,
@@ -40,10 +41,47 @@ function edgeStep(dt){
   const rate=lerp(EDGE_FAST,EDGE_SLOW,smoothstep(EDGE_WORK-0.1,EDGE_WORK+0.1,Math.abs(R.steer)/top))*(sw?SWITCH_BUILD:1)*(R.steerStick?EDGE_STICK:1);
   R.steer=moveToward(R.steer,want,rate*dt);
 }
+// ---------- the board's own heading ----------
+// R.slide is the board's yaw off the carve line (radians, + to the left, the way a + edge turns it), R.slideVel its rate,
+// R.slideIn the input (-1..1, + swings the nose to the right). The rider's frame is the board, so a slide turns the
+// feet under a body that stays with the line (the pose's business, js/08-rider.js). Riding plain, all of it is zero and
+// none of it runs.
+const HALF_PI=Math.PI/2;
+// How much of a lean still falls on the edge it fell on in line, as the board comes round: all of it as far as square,
+// then over to the other edge by the time the stance changes hands, so that changing hands changes nothing.
+function slideLean(a){ const x=Math.abs(a); return x<=HALF_PI?1:Math.cos(Math.PI*clamp((x-HALF_PI)/(HALF_PI-SLIDE_WRAP),0,1)); }
+function boardStep(dt){
+  const free=!R.loading&&R.popT<=0, sIn=free?R.slideIn:0;   // a rider loading the line, or popping, is doing neither
+  if(sIn===0&&R.slide===0&&R.slideVel===0)return;
+  // home: the nearest way of riding in line. fin: how hard the edge holds the board there, while it is more along than across
+  const a=R.slide, home=Math.abs(a)>HALF_PI?(a>0?Math.PI:-Math.PI):0, fin=Math.abs(R.steer)*Math.max(0,Math.cos(2*a));
+  let acc;
+  if(sIn!==0)acc=SLIDE_W*SLIDE_W*(-sIn*SLIDE_HOLD-a)-2*SLIDE_W*R.slideVel-SLIDE_FIN*SLIDE_FIN*fin*(a-home);
+  else { const w=Math.sqrt(SLIDE_BACK*SLIDE_BACK+SLIDE_FIN*SLIDE_FIN*fin); acc=-w*w*(a-home)-2*w*R.slideVel; }
+  R.slideVel=clamp(R.slideVel+clamp(acc,-SLIDE_ACC,SLIDE_ACC)*dt,-SLIDE_RATE,SLIDE_RATE);
+  R.slide=a+R.slideVel*dt;
+  if(Math.abs(R.slide)>Math.PI-SLIDE_WRAP){   // nearly backwards: from here it is the other stance, a little short of in line
+    const d=R.slide>0?1:-1; R.slide-=d*Math.PI; R.switchStance=!R.switchStance;
+    if(R.surf*d<0)R.surf=0; R.surf+=d; R.surfT=0; }
+  if(sIn===0&&Math.abs(R.slide)<2e-4&&Math.abs(R.slideVel)<2e-3){ R.slide=0; R.slideVel=0; }
+  // the callouts: a slide held square is a butter slide; half turns count once the board is back in line
+  const s=Math.sin(R.slide), across=s*s;
+  if(across>0.75){ R.butterT+=dt; if(R.butterT>=BUTTER_TIME&&!R.butterSaid){ R.butterSaid=true; surfaceTrick('Butter Slide',BUTTER_PTS,'Smooth. Held it square.'); } }
+  else if(across<0.25){ R.butterT=0; R.butterSaid=false; }
+  if(R.surf!==0){
+    if(across<0.05&&sIn===0&&Math.abs(R.slideVel)<0.8){ R.surfT+=dt;
+      if(R.surfT>=SURF_SETTLE){ const n=Math.abs(R.surf); surfaceTrick(`Surface ${180*n}`,SURF_PTS[Math.min(n,SURF_PTS.length-1)],n%2===0?'All the way round, on the water':R.switchStance?'Riding switch now':'Back the right way round'); R.surf=0; } }
+    else R.surfT=0; }
+}
+function surfaceTrick(name,pts,sub){
+  SESSION.score+=pts; if(pts>SESSION.best){ SESSION.best=pts; SESSION.bestName=name; }
+  showTrick(name,`+${pts}`,sub,false); updateSessionHUD();
+}
+function boardClear(){ R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; }
 function resetRider(){
   const p=pylonPos();
   R.state='riding'; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
-  R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0;
+  R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0; boardClear();
   R.load=0; R.loading=false; R.popRequest=false; R.airT=0; R.vySurf=0; R.bailT=0; R.landComp=0; R.tension=0; R.overload=0; R.popArm=0; R.popT=0;
   clearGrabs();
   R.renderQuat.identity(); R.baseQuat.identity(); RAG.on=false;
@@ -57,6 +95,11 @@ function takeoff(vy,popped){
   for(const k in R.L){ R.L[k]=0; R.charge[k]=0; R.chargeT[k]=0; } R.shape=0.3;
   R.rotPower=clamp(0.55+0.1*vy,0.6,1.15); // a bigger pop leaves more to turn with
   clearGrabs();
+  // leaving the water with the board turned: the air starts from where the board is, turning as it was
+  if(R.slide!==0||R.slideVel!==0){ const Lm=ROT.spin.Lmax*R.rotPower;
+    R.spin=R.slide/DEG; R.baseQuat.premultiply(_slq.setFromAxisAngle(UP,-R.slide));
+    R.L.spin=clamp(R.slideVel/DEG*lerp(ROT.spin.open,ROT.spin.tight,R.shape),-Lm,Lm); }
+  boardClear();
   if(AC){sprayBurst(R.pos,18,0.6);}
 }
 function stepRider(dt){
@@ -70,14 +113,26 @@ function stepRider(dt){
     edgeStep(dt);
     const vx=R.vel.x,vz=R.vel.z; const sp=Math.hypot(vx,vz);
     if(sp>0.5)R.travelYaw=Math.atan2(vx,vz);
-    const yaw=R.travelYaw+R.steer*EDGE_MAX; R.boardYaw=yaw;
+    boardStep(dt);
+    // the board points down the carve line plus its slide; turned across the flow the edge has less to turn it with
+    const ss=Math.sin(R.slide), across=ss*ss;
+    const yaw=R.travelYaw+R.steer*EDGE_MAX*(1-across)+R.slide; R.boardYaw=yaw;
     const hx=Math.sin(yaw),hz=Math.cos(yaw),nx=Math.cos(yaw),nz=-Math.sin(yaw);
     const vlat=vx*nx+vz*nz;
     const grip=GRIP*(0.3+0.7*Math.abs(R.steer));
-    const aLat=clamp(-grip*vlat,-A_MAX,A_MAX);
+    const aLat=clamp(-grip*vlat,-A_MAX,A_MAX)*(1-(1-SLIDE_GRIP)*across);   // the side force, less of it the further across
     R.vel.x+=nx*aLat*dt; R.vel.z+=nz*aLat*dt;
-    const along=vx*hx+vz*hz; const dragA=DRAG*along*Math.abs(along)+(0.5+Math.abs(aLat)/EDGE_LD)*Math.sign(along);
+    const along=vx*hx+vz*hz; const dragA=DRAG*along*Math.abs(along)+(0.5+Math.abs(aLat)/EDGE_LD)*clamp(along*4,-1,1);
     R.vel.x-=hx*dragA*dt; R.vel.z-=hz*dragA*dt;
+    const scrub=SCRUB*across, ux=sp>0.5?vx/sp:0, uz=sp>0.5?vz/sp:0;   // and what it lost in grip it scrubs, against the way it is going
+    R.vel.x-=ux*scrub*dt; R.vel.z-=uz*scrub*dt;
+    // Which edge the weight is on, toward the board's +x side of the line (R.heel: on the heel edge, 1 all of it): the
+    // lean that was built, and sliding, some of it kept on the trailing edge unasked. Too much on the edge that leads,
+    // for too long, and it digs in: the board stops and the rider goes on over it.
+    const lean=R.steer*slideLean(R.slide)-clamp(vlat/2,-1,1)*SLIDE_TRAIL*across;
+    R.heel=R.switchStance?-lean:lean;
+    const catching=across>0.5&&Math.abs(vlat)>CATCH_SPEED&&lean*vlat>CATCH_LEAN*Math.abs(vlat);
+    R.catchT=catching?R.catchT+dt:Math.max(0,R.catchT-2*dt);
     applyRope(pyl,dt); R.vel.y=0; R.pos.x+=R.vel.x*dt; R.pos.z+=R.vel.z*dt;
     if(R.loading)R.load=Math.min(1,R.load+dt/0.7);
     const hNow=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
@@ -86,7 +141,7 @@ function stepRider(dt){
     R.pos.y=hNow; surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,R.nrm);
     // force the water puts on the board, per kg: grip, drag and support (including the shove up a wake face).
     // For the rider to balance, their centre of mass has to sit on this line, so the pose leans along it.
-    _fw.set(nx*aLat-hx*dragA, G+clamp(aReq,-G,3*G), nz*aLat-hz*dragA); R.fw.lerp(_fw,1-Math.exp(-dt/0.06));
+    _fw.set(nx*aLat-hx*dragA-ux*scrub, G+clamp(aReq,-G,3*G), nz*aLat-hz*dragA-uz*scrub); R.fw.lerp(_fw,1-Math.exp(-dt/0.06));
     R.landComp=Math.max(0,R.landComp-dt*2.2);
     // Pop: let go on the way up a wake and the legs extend through the lip, adding 0.5-2.25 m/s for the next
     // ~0.35 s; let go on flat water and it's an ollie. The wake does most of the lifting: when the surface
@@ -101,6 +156,8 @@ function stepRider(dt){
     if(R.state==='riding' && vyUp>(R.popT>0?1.5:2.2) && aReq<-G){
       const pop=R.popT>0?R.popArm:0, vy=vyUp-((R.loading||pop>0)?0:ABSORB)+pop;
       if(vy>0.8){ takeoff(vy,pop>0); R.popT=0; } }
+    if(R.state==='riding' && R.catchT>CATCH_TIME){   // thrown downstream: over the toes onto the face, over the heels onto the back
+      const down=vlat>0?CATCH_THROW:-CATCH_THROW; bail(`Caught your ${R.heel>0?'heel':'toe'} edge`,V3(nx*down,0,nz*down),_impact.copy(R.vel).multiplyScalar(CATCH_KEEP)); return; }
     if(R.state==='riding' && R.overload>0.05) bail('Lost the handle');
     return;
   }
@@ -152,7 +209,7 @@ function stepRider(dt){
     if(R.airT>0.08 && _brd.y<=hBoard && R.vel.y<0){ R.pos.copy(_brd); land(hBoard); } // back on the water where the board is
   }
 }
-const _aq=new THREE.Quaternion(), _ax1=V3(), _ax2=V3(), _brd=V3();
+const _aq=new THREE.Quaternion(), _slq=new THREE.Quaternion(), _ax1=V3(), _ax2=V3(), _brd=V3();
 const overUnder=(a,n)=>n===0||Math.abs(a)<Math.abs(n)?'Under':'Over'; // nearest whole turn is none: it never got round
 function headFirst(){
   const flipN=Math.round(R.flip/360)*360, rollN=Math.round(R.roll/360)*360;
@@ -246,7 +303,7 @@ function scoreTrick(t){
 function bail(reason,fall,vel){
   ragStart(fall,vel||R.vel,reason); // the ragdoll takes over from the pose, with the rider's speed and spin
   R.grab.name=null; R.grab.t=0;
-  R.state='bail'; R.bailT=0; R.wet=1; SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
+  R.state='bail'; R.bailT=0; R.wet=1; boardClear(); SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
   sprayBurst(R.pos,40,1.0); if(AC)playSplash(1.0);
   showTrick(reason,'','No Risk, No Story. The boat\'s coming round.',true);
   updateSessionHUD();

@@ -36,11 +36,28 @@ const EDGE_ROLL=40*DEG;      // visual edge angle at full input
 const GRIP=8.5, A_MAX=8.5, DRAG=0.03, EDGE_LD=3.0; // the edge's side force comes with drag, like a keel: lift/drag ratio
 // An edge is built, not switched on: quick to a working angle (EDGE_WORK of full, at EDGE_FAST a second), then the rest
 // comes as the rider leans further out against the line, at EDGE_SLOW; it lets go at EDGE_RELEASE. So a tap is a small
-// edge and a full one takes most of a second of commitment (0.22 s to 60 percent, 0.84 s to full, 0.17 s to let go).
+// edge and a full one takes most of a second of commitment (0.24 s to 60 percent, 0.84 s to full, 0.16 s to let go).
 // A stick, which is already proportional, builds EDGE_STICK times as fast as a key. Riding switch it builds slower and
 // never gets to quite as much. These four set what a cut reaches: tools/jump_bench.py holds them to its ranges.
-const EDGE_FAST=3.0, EDGE_SLOW=0.6, EDGE_WORK=0.55, EDGE_RELEASE=6, EDGE_STICK=1.25;
+const EDGE_FAST=2.8, EDGE_SLOW=0.62, EDGE_WORK=0.55, EDGE_RELEASE=6, EDGE_STICK=1.25;
 const SWITCH_BUILD=0.8, SWITCH_EDGE=0.95;
+// The board has a heading of its own: R.slide, radians off the carve line, turned by the slide input. Across the flow
+// the fins let go: the side force falls to SLIDE_GRIP of itself and the board scrubs (SCRUB m/s2 square on), so the
+// rider slows toward the boat's speed and the line does the towing, at about 0.7 body weights. A held input takes the
+// board out to SLIDE_HOLD, just past square, and keeps it there (a butter slide); let go past square and it comes on
+// round to riding the other way up (a surface 180: at SLIDE_WRAP short of backwards the stance changes hands), let go
+// short of square and it swings back. SLIDE_W is how hard the rider turns it (rad/s, as a critically damped spring),
+// SLIDE_RATE and SLIDE_ACC the most it turns at; SLIDE_BACK brings a flat board back in line, and an edge that is
+// biting holds it there much harder (SLIDE_FIN), so a slide input on a hard edge is a slash, not a slide.
+const SLIDE_HOLD=100*DEG, SLIDE_W=9, SLIDE_RATE=6.3, SLIDE_ACC=60, SLIDE_BACK=8, SLIDE_FIN=24, SLIDE_WRAP=10*DEG;
+const SLIDE_GRIP=0.15, SCRUB=5.5;
+// Catching an edge. Sliding, the rider keeps SLIDE_TRAIL of their weight on the trailing edge unasked. Lean the other
+// way, onto the edge that leads, by more than CATCH_LEAN while the board is more across than along and moving sideways
+// at CATCH_SPEED m/s or more, for CATCH_TIME, and it digs in: the board stops, taking some of the speed with it (the
+// body leaves with CATCH_KEEP of it), and the rider is thrown downstream over it (CATCH_THROW times a landing's kick).
+const SLIDE_TRAIL=0.3, CATCH_LEAN=0.3, CATCH_SPEED=4, CATCH_TIME=0.15, CATCH_KEEP=0.65, CATCH_THROW=1.4;
+// Small flat points for the surface moves, by half turns; a butter slide is one held BUTTER_TIME within 30 degrees of square
+const SURF_PTS=[0,50,150,250,400], BUTTER_PTS=80, BUTTER_TIME=0.8, SURF_SETTLE=0.25;
 // Rotation in the air. Angular momentum is set at the lip and then conserved: rotation inputs in the takeoff window turn
 // the body (charge L, harder off a bigger pop); after that the same inputs only change body shape. Holding the rotation
 // tucks (spins about 1.7x faster, inverts nearly 3x), letting go relaxes, pushing the other way opens up to slow it for
