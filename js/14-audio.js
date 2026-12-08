@@ -195,6 +195,8 @@ for(const el of settingsEl.querySelectorAll('input[name="set-light"]')){
   el.checked=el.value===currentLook;
   el.addEventListener('change',()=>{ if(el.checked)setLook(el.value); });
 }
+// controls: Flick or Simple (js/15-input.js keeps the choice, and puts the switch where it was left)
+for(const el of settingsEl.querySelectorAll('input[name="set-controls"]'))el.addEventListener('change',()=>{ if(el.checked)setScheme(el.value,true); });
 function openSettings(){
   if(settingsEl.open)return;
   // let go of everything held, so nothing pops or grabs when the ride starts again

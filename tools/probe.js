@@ -2045,7 +2045,7 @@ function flickRig() {
   F.names = () => F.shown.map(s => s[0]).join(' | ');
   // where the thumbs land: the right one well inside the pad (or where the pad should be), the left one under the cards
   const zone = document.getElementById('flick-pad'), zr = zone && zone.getClientRects().length ? zone.getBoundingClientRect() : null;
-  F.zone = zr; F.pad0 = zr ? [zr.left + zr.width * 0.55, zr.top + zr.height * 0.55] : [W * 0.78, H * 0.62]; F.stick0 = [W * 0.2, H * 0.66];
+  F.zone = zr; F.pad0 = zr ? [zr.left + zr.width * 0.72, zr.top + zr.height * 0.6] : [W * 0.86, H * 0.7]; F.stick0 = [W * 0.2, H * 0.66];
   // the rider's box on the screen as the game's camera shows it: head, hips and the board's tips, through the lens
   F.box = () => { camera.updateMatrixWorld(); const B = camBodyPts(), b = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
     for (const k in B) { const s = camSeen(B[k], CAMS[cam.mode].fish); if (!s) continue; const x = (s.x + 1) / 2 * W, y = (1 - s.y) / 2 * H; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.y1 = Math.max(b.y1, y); }
@@ -2114,7 +2114,7 @@ function flickCut(F, dev, o = {}) {
     if (phase === 'out') { dev.steer(-1); if (R.pos.x < -(xc + 6)) { phase = 'coast'; dev.steer(0); } }
     else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; dev.steer(1); dev.load(true, o.rot); } }
     else if (phase === 'in') {
-      if (o.rot && (-xc - R.pos.x) / Math.max(R.vel.x, 0.1) < 0.2) dev.lipSoon(o.rot, way);   // a fifth of a second from the crest
+      if (o.rot && (-xc - R.pos.x) / Math.max(R.vel.x, 0.1) < 0.12) dev.lipSoon(o.rot, way);   // an eighth of a second from the crest
       if (R.state === 'air') { dev.load(false); dev.steer(0); phase = 'air'; }
       else if (R.vySurf > 1.5 && R.pos.x < 0) { dev.lipNow(o.rot, way); dev.load(false); dev.steer(0); phase = 'off'; }
     }
@@ -2214,8 +2214,7 @@ export async function checkFlick() {
 
     // ---- the switch, and what is on the glass
     row('settings has Controls: Flick / Simple', hasSwitch, hasSwitch ? 'there' : 'no input[name="set-controls"] in the settings dialog');
-    const stored = keep.store['tyc-controls'];
-    if (hasSwitch) { pick('simple'); let saved = null; try { saved = localStorage.getItem('tyc-controls'); } catch (_) { /* */ } row('the choice of controls is saved in the browser', saved === 'simple', `tyc-controls is ${JSON.stringify(saved)} after picking Simple`); }
+    { pick('simple'); let saved = null; try { saved = localStorage.getItem('tyc-controls'); } catch (_) { /* */ } row('the choice of controls is saved in the browser', hasSwitch && saved === 'simple', hasSwitch ? `tyc-controls is ${JSON.stringify(saved)} after picking Simple` : 'no switch to pick with'); }
     const onFlick = pick('flick');
     { const fr = document.querySelector('input[name="set-controls"][value="flick"]'), dflt = !!fr && fr.defaultChecked;
       row('Flick can be picked, and is what a new player gets', onFlick && dflt, onFlick ? `picked; ${dflt ? 'Flick is the one checked in the page as it is served' : 'but Simple is the one checked in the page as it is served'}` : 'no Flick to pick'); }

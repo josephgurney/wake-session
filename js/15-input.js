@@ -29,6 +29,27 @@ addEventListener('keyup',e=>{ keys[e.code]=false; if(!settingsEl.open)onUp(e.cod
 addEventListener('blur',()=>{ for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; });
 document.getElementById('go').addEventListener('click',begin);
 canvas.addEventListener('pointerdown',()=>{ if(started)canvas.focus(); });
+// ---------- the two schemes ----------
+// Flick (the default): two thumbs on the glass, or two sticks, and the keyboard as it always was. Simple: the buttons
+// v0.12 had. The choice is the player's, in Settings, and is kept. Simple is v0.12's own code below, input for input
+// (tools/probe.js checkFlick holds it to v0.12's frames), so nothing in it changes.
+const SCHEME_KEY='tyc-controls';
+let scheme='flick';
+try{ if(localStorage.getItem(SCHEME_KEY)==='simple')scheme='simple'; }catch(_){}
+function setScheme(v,save){
+  v=v==='simple'?'simple':'flick';
+  if(v!==scheme){ scheme=v;
+    // nothing held carries over from one scheme to the other
+    R.loading=false; R.popRequest=false; for(const k in R.grabHeld)R.grabHeld[k]=false;
+    touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; touch.setHandle(0);
+    gpLoading=false; airHeld.slide=airHeld.press=false; }
+  document.body.classList.toggle('flick',scheme==='flick'); document.body.classList.toggle('simple',scheme==='simple');
+  for(const el of document.querySelectorAll('input[name="set-controls"]'))el.checked=el.value===scheme;
+  if(save){ try{ localStorage.setItem(SCHEME_KEY,scheme); }catch(_){} }
+}
+function gatherInput(){ gatherSimple(); }
+
+// ---------- Simple: v0.12, as it was ----------
 let gpLoading=false, gpPrevButtons=[]; const GP={steer:0,flip:0,roll:0,handle:0};
 function pollGamepad(){
   const gps=navigator.getGamepads?navigator.getGamepads():[]; let gp=null; for(const g of gps){ if(g && g.connected){gp=g;break;} }
@@ -51,7 +72,7 @@ function pollGamepad(){
   GP.steer=-lsx; GP.flip=-lsy; GP.roll=rsx; GP.handle=(b(2)?1:0)-(b(1)?1:0);   // X pulls the handle in, B lets it out
   return GP;
 }
-function gatherInput(){
+function gatherSimple(){
   for(const k in R.grabHeld)R.grabHeld[k]=!!keys[Object.keys(GRAB_KEYS).find(c=>GRAB_KEYS[c]===k)]||touch.grab[k];
   const g=pollGamepad();
   R.steerIn=clamp((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0)+g.steer+touch.steer,-1,1);
@@ -106,3 +127,4 @@ function enableTouch(){ if(touch.active)return; touch.active=true; document.body
   window.addEventListener('pointerdown',e=>{ if(e.pointerType==='touch')enableTouch(); },{passive:true});
   window.addEventListener('blur',()=>{ touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; });
 }
+setScheme(scheme,false);   // the class on the page and the switch in Settings, from what was kept
