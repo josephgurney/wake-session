@@ -339,7 +339,7 @@ function land(h,lf=-1){
   const rollN=Math.round(R.roll/360)*360, rollErr=Math.abs(R.roll-rollN);
   const d=boatZ-STERN_OFF-R.pos.z, u=R.pos.x, xc=crestX(d);
   const inside=Math.abs(u)<xc-0.4;
-  R.lastLanding={vn,spinErr,flipErr,rollErr,inside};
+  R.lastLanding={vn,spinErr,flipErr,rollErr,inside}; replayEvent(RPV_LAND,vn,0);
   // which edge leads: the board slides toward its toe side or its heel side
   _toe.set(FACING,0,0).applyQuaternion(R.quat); _toe.y=0; _toe.normalize();
   const toeLeads=R.vel.x*_toe.x+R.vel.z*_toe.z>0;

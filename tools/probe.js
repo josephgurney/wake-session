@@ -3487,7 +3487,7 @@ export const CLIPS_SPEC = {
   mem: 4e6,                       // bytes the whole recording may take
   perStep: 0.2,                   // ms of recording per physics frame at most
   fid: 1,                         // mm: a replayed pose against the live one it was recorded from
-  hot: ['replayRecord'],          // what runs every frame while riding: no objects made in the source
+  hot: ['replayRecord', 'rpV', 'rpQ', 'replayEmit', 'replayFoam', 'replayEvent'],          // what runs every frame while riding: no objects made in the source
   target: 44,                     // px: every button on the replay bar
   trim: [2, 15],                  // s: the shortest and longest clip
   clip: { w: 720, h: 1280, fps: 30, card: 1.5, minBytes: 1e5 },
@@ -3495,7 +3495,7 @@ export const CLIPS_SPEC = {
   daily: { table: 30, distinct: 20 },
 };
 export async function checkClips() {
-  const need = [['REPLAY', typeof REPLAY], ['replayRecord', typeof replayRecord], ['replayOpen', typeof replayOpen], ['replayClose', typeof replayClose]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  const need = [['REPLAY', typeof REPLAY], ['replayRecord', typeof replayRecord]].filter(([, t]) => t === 'undefined').map(([n]) => n);
   if (need.length) return { bad: [`v0.17 Clips is missing: ${need.join(', ')} (js/19-replay.js): there is nothing to check`], n: 0, failed: 1, rows: [] };
   const SP = CLIPS_SPEC, bad = [], rows = [], notes = [], res = { spec: SP }, f2 = v => v == null ? 'never' : (+v).toFixed(2);
   const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
@@ -3545,7 +3545,8 @@ export async function checkClips() {
         row('recording a hundred thousand frames does not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
     }
     // fidelity: each pose recorded, then shown again, against the live one at the same moment
-    { const here = new Float64Array(18), worst = {}; let all = 0;
+    if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
+    else { const here = new Float64Array(18), worst = {}; let all = 0;
       replayOpen();
       for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
       replayClose(); res.fidelity = worst;

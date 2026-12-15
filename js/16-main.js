@@ -9,6 +9,7 @@ function showTrick(name,pts,sub,isBail){
   const t=el.trick; t.classList.remove('show','bail'); void t.offsetWidth;
   t.querySelector('.name').textContent=name; t.querySelector('.pts').textContent=pts; t.querySelector('.sub').textContent=sub;
   if(isBail)t.classList.add('bail'); t.classList.add('show');
+  replayEvent(RPV_TRICK,0,0,name,pts,sub,isBail);   // the replay keeps what was said, for a clip's captions
 }
 const fade={active:false,t:0,cb:null};
 function fadeOut(cb){ fade.active=true; fade.t=0; fade.cb=cb; }
@@ -195,6 +196,7 @@ function frame(now){
 function tick(dt){
   if(!paused){ gatherInput(); physics(dt); }   // Settings pauses the ride: the world holds still, sound and music play on
   updateBoatVisual(dt); updateRiderVisual(paused?0.0001:dt); if(!paused)updateEffects(dt); updateCamera(dt,false); updateAudio(dt); djUpdate(dt); updateHUD(dt); updateFade(dt);
+  if(!paused)replayRecord(dt);   // the last 20 s, kept for the replay (js/19-replay.js); reads the game, changes nothing
   // scrolling world
   // the grid stays on the boat's track (its fine band is the wake) and reaches out the way the camera looks: ahead for
   // the chase cameras, back down the wake from the tower. Snapped to its own spacing, so vertices never swim.
