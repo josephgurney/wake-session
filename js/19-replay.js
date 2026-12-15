@@ -390,14 +390,14 @@ RPU.cam.addEventListener('click',replayNextCam);
 for(const b of RPU.bar.querySelectorAll('[data-speed]'))b.addEventListener('click',()=>replaySpeed(+b.dataset.speed));
 // the free camera: drag the picture to look round, the wheel or a pinch to come in and out
 { const pts=new Map(); let pinch=0;
-  canvas.addEventListener('pointerdown',e=>{ if(!REPLAY.on||REPLAY.cam>=0)return; pts.set(e.pointerId,e); try{ canvas.setPointerCapture(e.pointerId); }catch(_){} pinch=0; });
-  canvas.addEventListener('pointermove',e=>{ if(!REPLAY.on||!pts.has(e.pointerId))return; const p=pts.get(e.pointerId);
+  canvas.addEventListener('pointerdown',e=>{ if(!REPLAY.on||CLIP.busy||REPLAY.cam>=0)return; pts.set(e.pointerId,e); try{ canvas.setPointerCapture(e.pointerId); }catch(_){} pinch=0; });
+  canvas.addEventListener('pointermove',e=>{ if(!REPLAY.on||CLIP.busy||!pts.has(e.pointerId))return; const p=pts.get(e.pointerId);
     if(pts.size===1){ REPLAY_CAM.yaw-=(e.clientX-p.clientX)*0.008; REPLAY_CAM.pitch=Math.max(-0.2,Math.min(1.4,REPLAY_CAM.pitch+(e.clientY-p.clientY)*0.006)); }
     pts.set(e.pointerId,e);
     if(pts.size===2){ const it=pts.values(), a=it.next().value, b=it.next().value, d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY); if(pinch>0)REPLAY_CAM.dist=Math.max(2,Math.min(14,REPLAY_CAM.dist*pinch/d)); pinch=d; }
     if(!REPLAY.playing)replaySeek(REPLAY.t); });
   const up=e=>{ pts.delete(e.pointerId); pinch=0; }; canvas.addEventListener('pointerup',up); canvas.addEventListener('pointercancel',up);
-  canvas.addEventListener('wheel',e=>{ if(!REPLAY.on||REPLAY.cam>=0)return; e.preventDefault(); REPLAY_CAM.dist=Math.max(2,Math.min(14,REPLAY_CAM.dist*Math.exp(e.deltaY*0.001))); if(!REPLAY.playing)replaySeek(REPLAY.t); },{passive:false}); }
+  canvas.addEventListener('wheel',e=>{ if(!REPLAY.on||CLIP.busy||REPLAY.cam>=0)return; e.preventDefault(); REPLAY_CAM.dist=Math.max(2,Math.min(14,REPLAY_CAM.dist*Math.exp(e.deltaY*0.001))); if(!REPLAY.playing)replaySeek(REPLAY.t); },{passive:false}); }
 // keys: G opens it from the water; in it, Space plays and pauses, the arrows go a frame (Shift: ten), 1 2 3 are the speeds, C or V the next camera, G, B or Esc go back
 addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
@@ -405,6 +405,7 @@ addEventListener('keydown',e=>{
   const onBtn=e.target&&e.target.closest&&e.target.closest('button'), thumb=e.target&&e.target.classList&&e.target.classList.contains('rp-thumb');
   let used=true;
   if(e.code==='Escape'||e.code==='KeyG'||e.code==='KeyB')replayExit();
+  else if(CLIP.busy&&!(onBtn&&(e.code==='Space'||e.code==='Enter')))used=true;   // while a clip is drawn, only Esc and the Cancel button do anything
   else if(e.code==='Space'||e.code==='Enter'){ if(onBtn){ used=false; } else replayPlay(!REPLAY.playing); }
   else if(thumb)used=false;
   else if(e.code==='ArrowLeft'||e.code==='ArrowRight'){ const d=(e.code==='ArrowLeft'?-1:1)*(e.shiftKey?10:1); replayPlay(false); replayStep(d); replayUI(); }
@@ -423,6 +424,7 @@ function replayPad(){
   if(!rpPads)return; const gps=navigator.getGamepads(); let gp=null; for(let i=0;i<gps.length;i++){ if(gps[i]&&gps[i].connected){ gp=gps[i]; break; } } if(!gp)return;
   const P=RPU.pad, now=i=>!!(gp.buttons[i]&&(gp.buttons[i].pressed||gp.buttons[i].value>0.5)), edge=i=>{ const v=now(i); const r=v&&!P[i]; P[i]=v?1:0; return r; };
   if(edge(11)){ if(REPLAY.on)replayExit(); else replayScreen(); }
+  if(CLIP.busy)return;
   if(!REPLAY.on){ for(const i of [0,1,2,3,4,5])edge(i); return; }
   if(edge(0))replayPlay(!REPLAY.playing); if(edge(1))replayExit(); if(edge(4)){ replayPlay(false); replayStep(-1); replayUI(); } if(edge(5)){ replayPlay(false); replayStep(1); replayUI(); }
   if(edge(2))replaySpeed(REPLAY.speed===1?0.5:REPLAY.speed===0.5?0.25:1); if(edge(3))replayNextCam();

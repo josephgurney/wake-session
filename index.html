@@ -285,7 +285,7 @@ body.touch #settings .kbd-only{display:none}
 body.riderscreen #hud,body.riderscreen #touch{visibility:hidden}
 /* the Replay screen (v0.17; js/19-replay.js): the picture stays clear above a bar along the bottom (the timeline across it, the
    transport in the middle, cameras and speed to the left, Photo, Make a clip and Back to the water to the right) */
-body.replaying #hud,body.replaying #touch,body.replaying #trick,body.replaying #camtag,body.replaying #controls,body.replaying #bug{visibility:hidden}
+body.replaying #replay-open,body.replaying #hud,body.replaying #touch,body.replaying #trick,body.replaying #camtag,body.replaying #controls,body.replaying #bug{visibility:hidden}
 #replay{position:fixed;left:0;right:0;bottom:0;z-index:8;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding:4px max(12px,var(--safe-r)) calc(8px + var(--safe-b)) max(12px,var(--safe-l));color:var(--ink);background:rgba(31,27,72,.93);border-top:1px solid var(--glass-edge);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);touch-action:none}
 #replay[hidden],#rp-cap[hidden],#rp-prog[hidden]{display:none}
 #rp-line{position:relative;height:44px;flex:none;touch-action:none;cursor:pointer}
@@ -316,7 +316,7 @@ body.replaying #hud,body.replaying #touch,body.replaying #trick,body.replaying #
 #rp-bar{height:10px;margin:10px 0;border-radius:5px;background:rgba(255,255,255,.18);overflow:hidden}
 #rp-bar i{display:block;height:100%;width:100%;transform-origin:0 50%;transform:scaleX(0);background:var(--pink)}
 #rp-prog .acts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
-#hud-btns #replay-open{pointer-events:auto;font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:7px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#replay-open{position:fixed;z-index:7;left:50%;top:calc(8px + var(--safe-t));transform:translateX(-50%);box-sizing:border-box;min-height:44px;white-space:nowrap;font-family:var(--display);font-weight:700;font-size:16px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(31,27,72,.78);border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:0 16px;cursor:pointer;-webkit-tap-highlight-color:transparent}
 #replay-open:hover{background:rgba(255,255,255,.18)}
 #replay-open:focus-visible{outline:2px solid #fff;outline-offset:1px}
 #replay-open[hidden]{display:none}
@@ -527,7 +527,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <div class="panel score">
       <div class="label"><span class="long">Session </span>score</div>
       <div class="big" id="score">0</div>
-      <div id="hud-btns"><button type="button" id="book-open" aria-haspopup="dialog" aria-label="Trick list: every trick and how to do it">Tricks</button><button type="button" id="replay-open" aria-label="Replay: watch the last twenty seconds again, from any camera" hidden>Replay</button><button type="button" id="rider-open" aria-haspopup="dialog" aria-label="Your rider: what they wear and how they look">Rider</button></div>
+      <div id="hud-btns"><button type="button" id="book-open" aria-haspopup="dialog" aria-label="Trick list: every trick and how to do it">Tricks</button><button type="button" id="rider-open" aria-haspopup="dialog" aria-label="Your rider: what they wear and how they look">Rider</button></div>
       <div id="linehud" hidden><b id="line-mult"></b><span id="line-say" role="status"></span><i id="line-bar" aria-hidden="true"></i></div>
       <div id="goal" hidden role="status"><b id="goal-done"></b><small id="goal-next"></small></div>
       <div class="small num" id="best">Best trick: none yet</div>
@@ -684,6 +684,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
   </form>
 </dialog>
 
+<button type="button" id="replay-open" aria-label="Replay: watch the last twenty seconds again, from any camera" hidden>Replay</button>
 <div id="rp-cap" hidden role="status"><b>Replay</b><span id="rp-time"></span><span id="rp-note"></span></div>
 <div id="rp-prog" hidden role="dialog" aria-label="Making a clip"><b id="rp-prog-t">Making your clip</b><div id="rp-bar"><i></i></div><div id="rp-prog-s"></div><div class="acts"><button type="button" class="rb" id="rp-cancel" style="min-height:44px">Cancel</button><button type="button" class="rb done" id="rp-share" hidden style="min-height:44px">Share</button><button type="button" class="rb" id="rp-save" hidden style="min-height:44px">Save</button></div></div>
 <div id="replay" hidden role="region" aria-label="Replay controls">
@@ -762,7 +763,7 @@ function bootFail(msg) {
 // them from outside). Each waits for the one before it, so a script can use, while it loads, anything the ones before it
 // declared. The version on the start card goes on their addresses, so a release never runs a stale part from a cache.
 const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look',
-  '09-ragdoll', '10-particles', '19-replay', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+  '09-ragdoll', '10-particles', '19-replay', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '20-clip', '16-main'];
 const GAME_VER = encodeURIComponent(document.querySelector('.ver')?.textContent.trim() || '');
 const gameSrc = GAME_PARTS.map(p => `js/${p}.js?v=${GAME_VER}`);
 // over http, fetch them all now, alongside three.js; they still run one at a time, below (from disk there's no wait)
