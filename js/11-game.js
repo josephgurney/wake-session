@@ -126,6 +126,7 @@ function surfaceTrick(name,pts,sub,air=false,book=name,goal=true){
   SESSION.score+=paid; if(paid>SESSION.best){ SESSION.best=paid; SESSION.bestName=name; }
   bookLand(book); if(goal)goalHit(name==='Butter Slide'?'butter':'surf');
   showTrick(name,`+${paid}`,paid<pts?`${sub} · again ×${LINE.last}`:sub,false); updateSessionHUD();
+  dailySurface(name);
 }
 function boardClear(){ R.commit=false; R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; R.press=0; R.pressEnd=0; R.pressWas=0; }
 function resetRider(){
@@ -463,6 +464,7 @@ function lineBank(){
   if(LINE.links===0&&LINE.pot===0){ LINE.t=0; return; }
   const b=lineBonus(), links=LINE.links, mult=LINE.mult; lineClear();
   if(b>0){ SESSION.score+=b; lineSay(`${links} trick line ×${mult} · +${b.toLocaleString()} banked`); updateSessionHUD(); }
+  dailyBank(links,mult,b);
   lineHUD();
 }
 function lineFall(){ const b=lineBonus(); lineClear(); if(b>0)lineSay(`Line lost · ${b.toLocaleString()} gone`); lineHUD(); }
@@ -542,6 +544,7 @@ function scoreTrick(t){
   if(w2w)goalHit('w2w'); if(held>=GOAL_GRAB)goalHit('grab'); if(tweak)goalHit('tweak'); if(s!==0&&f===0&&r===0&&!t.lay)goalHit('spin'); if(f!==0||r!==0)goalHit('invert');
   if(t.lay)goalHit('raley'); if(sw)goalHit('sw'); if(R.takeoffEdge<0&&wake)goalHit('toe'); if(paid>=GOAL_BIG)goalHit('big');
   showTrick(name,`+${paid.toLocaleString()}`,sub.join(' · '),false);
+  dailyTrick(name,paid,Math.abs(f),Math.abs(r),sAbs,!!t.lay,!!sw,!!w2w,held,tweak,err<14,R.airT,R.maxH);   // today's challenge (js/21-daily.js) hears it
   updateSessionHUD();
 }
 function bail(reason,fall,vel){
@@ -550,6 +553,7 @@ function bail(reason,fall,vel){
   R.state='bail'; R.on=-1; parkNoFeat(); R.bailT=0; R.wet=1; boardClear(); R.reach=0; R.layOn=R.layArm=false; lineFall(); SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
   sprayBurst(R.pos,40,1.0); if(AC)playSplash(1.0);
   showTrick(reason,'','No Risk, No Story. The boat\'s coming round.',true);
+  dailyFall();
   updateSessionHUD();
 }
 // a landing or a slam: droplets, a crown of torn sheets thrown out and up, and a puff of mist

@@ -135,6 +135,12 @@ body:not(.numbers) .num{display:none!important}
 .card h1{font-family:var(--display);font-weight:800;font-size:clamp(44px,9vw,84px);line-height:.92;margin:0;letter-spacing:.01em;text-transform:uppercase}
 .card h1 em{font-style:normal;color:var(--accent);white-space:nowrap}
 .card .tagline{font-family:var(--display);font-weight:800;font-size:clamp(18px,3vw,24px);letter-spacing:.04em;text-transform:uppercase;color:var(--pink);margin-top:8px}
+/* today's challenge on the start card (v0.17; js/21-daily.js) */
+.card .daily{margin:10px auto 0;padding:7px 12px;max-width:100%;box-sizing:border-box;border-radius:8px;background:rgba(255,237,0,.08);border:1px solid rgba(255,237,0,.38);display:flex;flex-wrap:wrap;gap:1px 10px;justify-content:center;align-items:baseline;font-size:14px;line-height:1.3;text-align:center}
+.card .daily b{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.card .daily em{font-style:normal;font-size:12px;color:var(--ink-dim)}
+.card .daily.done{background:rgba(255,237,0,.16);border-color:var(--accent)}
+.card .daily.done b::before{content:"\2713  "}
 .card p{margin:10px 0 0;color:var(--ink-dim);line-height:1.55;max-width:60ch}
 .card .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;margin-top:14px;font-size:13px}
 .card .grid div{display:flex;justify-content:space-between;gap:10px;align-items:center;min-width:0}
@@ -598,6 +604,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
       <div class="presents"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>presents</span></div>
       <h1>Thursday <em>Yacht Club</em></h1>
       <div class="tagline">No Risk, No Story.</div>
+      <div id="daily-start" class="daily" role="status"><b>Today's challenge</b><span id="ds-text"></span><em id="ds-streak"></em></div>
       <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake. On the water the board is yours to play with: <kbd>Q</kbd> or <kbd>E</kbd> slides it round under you (hold it square for a butter, keep going for a surface 180), <kbd>↑</kbd> and <kbd>↓</kbd> press the nose or the tail, and <kbd>Shift</kbd> pulls the handle in for a harder cut. Sliding, keep your weight off the edge that's leading, or the lake keeps the board and you carry on without it. On glass it is two thumbs: the left one is the board, the right one loads, pops and flicks.</p>
       <p>There is a park floating out on the lake, a hundred metres on and then every hundred after: kickers, a box, a rail and a pipe, wide of the wake. Edge up onto one and it is yours to slide: <kbd>Q</kbd> or <kbd>E</kbd> turns the board square for a boardslide, <kbd>↑</kbd> or <kbd>↓</kbd> presses the nose or the tail. Hit a kicker with a pop for air. Miss the top and the box has you.</p>
       <p>DJ Poorly P is driving, and his SoundCloud is playing through the tower speakers. Skip a tune with <kbd>N</kbd> or the DJ panel.</p>
@@ -763,7 +770,7 @@ function bootFail(msg) {
 // them from outside). Each waits for the one before it, so a script can use, while it loads, anything the ones before it
 // declared. The version on the start card goes on their addresses, so a release never runs a stale part from a cache.
 const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look',
-  '09-ragdoll', '10-particles', '19-replay', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '20-clip', '16-main'];
+  '09-ragdoll', '10-particles', '19-replay', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '20-clip', '21-daily', '16-main'];
 const GAME_VER = encodeURIComponent(document.querySelector('.ver')?.textContent.trim() || '');
 const gameSrc = GAME_PARTS.map(p => `js/${p}.js?v=${GAME_VER}`);
 // over http, fetch them all now, alongside three.js; they still run one at a time, below (from disk there's no wait)

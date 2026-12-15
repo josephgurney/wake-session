@@ -3822,3 +3822,78 @@ export async function checkClipsScreen() {
   }
   return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, res };
 }
+
+// Today's challenge (v0.17; js/21-daily.js): the same one all UTC day, a different one most days, every one of them possible to do, a streak that
+// counts and resets, and what it shows on the start card and in the trick list. No network.
+export async function checkDaily() {
+  if (typeof DAILY === 'undefined') return { bad: ['v0.17 Clips is missing: DAILY (js/21-daily.js)'], n: 0, failed: 1, rows: [] };
+  const SP = CLIPS_SPEC.daily, bad = [], rows = [], res = {}, row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { now: DAILY.now, key: localStorage.getItem(DAILY_KEY), session: { ...SESSION }, bz: boatZ, st: simTime, mode: cam.mode, started, book: bookBody.innerHTML };
+  const UTC = (y, m, d, h = 0, mi = 0, s = 0, ms = 0) => Date.UTC(y, m - 1, d, h, mi, s, ms), T = DAILY_TABLE, N = T.length;
+  const ok = () => { for (const k in keys) keys[k] = false; };
+  try {
+    row(`the table has at least ${SP.table} challenges, each with its own id and short words`, N >= SP.table && new Set(T.map(c => c.id)).size === N && T.every(c => c.text.length <= 60 && !/[—–]/.test(c.text)), `${N} challenges, longest ${Math.max(...T.map(c => c.text.length))} characters, ${new Set(T.map(c => c.id)).size} different ids`);
+    // the same day, the same challenge; whatever the hour
+    { const a = dailyIndex(dailyDay(UTC(2027, 3, 9, 0, 0, 0, 0))), b = dailyIndex(dailyDay(UTC(2027, 3, 9, 23, 59, 59, 999))), c = dailyIndex(dailyDay(UTC(2027, 3, 9, 12))), d = dailyIndex(dailyDay(UTC(2027, 3, 10)));
+      row('the same UTC day gives the same challenge, from the first millisecond to the last', a === b && b === c && dailyDay(UTC(2027, 3, 9, 23, 59, 59, 999)) + 1 === dailyDay(UTC(2027, 3, 10)), `index ${a}, ${b}, ${c} that day; ${d} the next`); }
+    // the days after it
+    { let least = 1e9; const seen = new Set(); for (let d0 = 20000; d0 < 20000 + 400; d0++) { const s = new Set(); for (let k = 0; k < 30; k++) s.add(dailyIndex(d0 + k)); least = Math.min(least, s.size); }
+      for (let d = 20000; d < 20000 + N * 3; d++) seen.add(dailyIndex(d)); const back = []; for (let d = 20000; d < 20000 + 2 * N; d++) back.push(dailyIndex(d)); const order = back.slice(0, N).join() !== back.slice(N).join();
+      row(`any 30 days in a row give at least ${SP.distinct} different challenges`, least >= SP.distinct, `the fewest in 400 different runs of 30 days: ${least}`);
+      row('over a few weeks every challenge comes round, and the next round is in another order', seen.size === N && order, `${seen.size} of ${N} seen in ${N * 3} days; second round ${order ? 'is' : 'is not'} in a different order`); res.least = least; }
+    // today's: from the page's own clock
+    { DAILY.now = () => UTC(2027, 3, 9, 15); dailyLoad(); const a = DAILY.idx; DAILY.now = () => UTC(2027, 3, 9, 3); dailyLoad(); row('loading the page twice in a day shows the same challenge', a === DAILY.idx, `${DAILY_TABLE[a].id} and ${DAILY_TABLE[DAILY.idx].id}`); }
+    // every challenge can be done, and none comes free
+    { const E = DE, trick = (S, name, o) => { Object.assign(E, { name, pts: 5000, flip: 2, roll: 1, spin: 720, lay: true, sw: true, w2w: true, held: 1.5, tweak: true, clean: true, airT: 2.4, maxH: 3.4, links: 5, mult: 2, score: 7000, bonus: 0, butter: false }, o); return dailyApply(S, 'trick', E); };
+      const failed = [], free = [];
+      for (let i = 0; i < N; i++) { const S = dailyNew(i); let done = false;
+        for (let k = 0; k < 6 && !done; k++) done = trick(S, 'Trick ' + k) || done;
+        if (!done) done = trick(S, 'Clean 180', { flip: 0, roll: 0, spin: 180, lay: false, pts: 400 });
+        if (!done) { Object.assign(E, { name: 'Butter Slide', butter: true, score: 7000 }); done = dailyApply(S, 'surface', E); }
+        if (!done) { Object.assign(E, { name: 'Surface 180', butter: false }); done = dailyApply(S, 'surface', E); }
+        if (!done) { Object.assign(E, { bonus: 900, links: 4, mult: 1.75 }); done = dailyApply(S, 'bank', E); }
+        if (!done) failed.push(T[i].id);
+        const F = dailyNew(i); const plain = { name: 'Ollie', pts: 100, flip: 0, roll: 0, spin: 0, lay: false, sw: false, w2w: false, held: 0, tweak: false, clean: false, airT: 0.3, maxH: 0.3, links: 1, mult: 1, score: 100, bonus: 0, butter: false };
+        if (dailyApply(F, 'trick', plain)) free.push(T[i].id); }
+      row('every challenge in the table can be done', failed.length === 0, failed.length ? 'cannot be done: ' + failed.join(', ') : `all ${N} done with a run of big tricks, a slide and a banked line`);
+      row('one plain ollie finishes none of them', free.length === 0, free.length ? 'finished by an ollie: ' + free.join(', ') : 'none');
+      // the ones that care about order, falls and repeats
+      const by = id => T.findIndex(c => c.id === id), at = (id, evs) => { const S = dailyNew(by(id)); let d = false; for (const [kind, o] of evs) { if (kind === 'fall') { dailyApply(S, 'fall', E); continue; } Object.assign(E, { name: 'T', pts: 100, flip: 0, roll: 0, spin: 0, lay: false, sw: false, w2w: false, held: 0, tweak: false, clean: false, airT: 0.5, maxH: 0.5, links: 1, mult: 1, score: 100, bonus: 0, butter: false }, o); d = dailyApply(S, kind, E) || d; } return d; };
+      const o3 = [['trick', { name: 'A' }], ['trick', { name: 'B' }]];
+      row('a fall puts "three tricks without a fall" back to nothing', !at('streak3', [...o3, ['fall'], ['trick', { name: 'C' }], ['trick', { name: 'D' }]]) && at('streak3', [...o3, ['fall'], ['trick', { name: 'C' }], ['trick', { name: 'D' }], ['trick', { name: 'E' }]]), 'two, a fall, two: not done; two, a fall, three: done');
+      row('"3 different tricks" does not count the same one again', !at('distinct3', [['trick', { name: 'A' }], ['trick', { name: 'A' }], ['trick', { name: 'A' }]]) && at('distinct3', [['trick', { name: 'A' }], ['trick', { name: 'B' }], ['trick', { name: 'C' }]]), 'three of the same: not done; three different: done');
+      row('"a spin, then a flip" has to be in one line, in that order', !at('spinflip', [['trick', { flip: 1 }], ['trick', { spin: 180 }]]) && !at('spinflip', [['trick', { spin: 180 }], ['bank', { bonus: 100 }], ['trick', { flip: 1 }]]) && at('spinflip', [['trick', { spin: 180 }], ['trick', { flip: 1 }]]), 'a flip then a spin: not done; a spin, a banked line, a flip: not done; a spin then a flip: done');
+      row('"bank a line worth 500" needs a line banked, not just points', !at('bank500', [['trick', { pts: 5000, score: 9000, links: 5 }]]) && at('bank500', [['bank', { bonus: 500 }]]), 'a big trick: not done; a 500 bank: done'); }
+    // the real game: three real jumps finish "land 3 tricks", and the start card and the trick list tick
+    { DAILY.now = () => UTC(2027, 5, 1, 12); localStorage.removeItem(DAILY_KEY); dailyLoad(); DAILY.idx = T.findIndex(c => c.id === 'three'); DAILY.st = dailyNew(DAILY.idx);
+      SESSION.score = 0; lineClear(); boatZ = 0; simTime = 0; resetRider(); ok(); cam.snap = true; started = true;
+      let landed = 0; const sh = showTrick; showTrick = (n, p, s, b) => { if (!b) landed++; };
+      try { for (let i = 0; i < 90; i++) tick(1 / 60); for (let j = 0; j < 8 && !DAILY.done; j++) { jump(j % 2 ? -1 : 1, 4); for (let i = 0; i < 240; i++) tick(1 / 60); ok(); } } finally { showTrick = sh; }
+      row('riding really does finish a challenge: three real tricks ticks "land 3 tricks"', DAILY.done && landed >= 3, `${landed} callouts, done ${DAILY.done}, streak ${dailyStreak()}`);
+      row('the start card says what it is and that it is done', DAILY_UI.start.classList.contains('done') && DAILY_UI.text.textContent === T[DAILY.idx].text && /Done/.test(DAILY_UI.streak.textContent) && DAILY_UI.start.getClientRects().length >= 0, `"${DAILY_UI.text.textContent}" / "${DAILY_UI.streak.textContent}"`);
+      bookFill(); const h = bookBody.innerHTML; row('the trick list starts with it, ticked', h.indexOf("Today's challenge") >= 0 && h.indexOf("Today's challenge") < h.indexOf('This session') && h.indexOf(T[DAILY.idx].text) >= 0 && /<li class="on"[^>]*><i[^>]*>✓/.test(h.slice(h.indexOf("Today's challenge"), h.indexOf('This session'))), 'at the top, before the session goals, with a tick'); }
+    // the streak
+    { const day = d => UTC(2027, 6, d, 10), finish = () => { DAILY.st = dailyNew(DAILY.idx); Object.assign(DE, { name: 'X', pts: 9000, flip: 2, roll: 2, spin: 720, lay: true, sw: true, w2w: true, held: 2, tweak: true, clean: true, airT: 3, maxH: 4, links: 5, mult: 2, score: 9000, bonus: 900, butter: false }); const idx = DAILY.idx; DAILY.st = dailyNew(idx); DAILY.st.i = T.findIndex(c => c.mode === 'one' && c.kind === 'trick' && c.id === 'big1000'); DAILY.idx = DAILY.st.i; dailyFeed('trick'); };
+      localStorage.removeItem(DAILY_KEY); DAILY.now = () => day(10); dailyLoad(); const s0 = dailyStreak(); finish(); const s1 = dailyStreak();
+      DAILY.now = () => day(11); dailyLoad(); const alive = dailyStreak(); finish(); const s2 = dailyStreak();
+      DAILY.now = () => day(11, 20); dailyLoad(); const again = DAILY.done, s2b = dailyStreak();
+      DAILY.now = () => day(12); dailyLoad(); finish(); const s3 = dailyStreak();
+      DAILY.now = () => day(15); dailyLoad(); const lapsed = dailyStreak(); finish(); const s4 = dailyStreak();
+      row('the streak counts days in a row', s0 === 0 && s1 === 1 && alive === 1 && s2 === 2 && s3 === 3, `${s0}, ${s1} after the first day, ${alive} the morning after, ${s2}, ${s3}`);
+      row('doing it again the same day does not add to it, and a reload remembers it', again === true && s2b === 2, `reloaded later on day 11: done ${again}, streak ${s2b}`);
+      row('missing a day puts the streak back to nothing, and the next one starts it at 1', lapsed === 0 && s4 === 1, `after missing two days: ${lapsed}; after doing it: ${s4}`);
+      row('the streak is kept in localStorage and nowhere else', (() => { try { const o = JSON.parse(localStorage.getItem(DAILY_KEY)); return o && o.streak === 1 && o.last === dailyDay(day(15)); } catch (_) { return false; } })(), localStorage.getItem(DAILY_KEY)); }
+    // no network, and nothing made when a trick is heard
+    { const srcs = {}; for (const f of ['19-replay', '20-clip', '21-daily']) srcs[f] = (await (await fetch(`/js/${f}.js?${Date.now()}`)).text()).replace(/\/\/[^\n]*/g, '');
+      const net = []; for (const f in srcs) for (const re of [/\bfetch\s*\(/, /XMLHttpRequest/, /WebSocket/, /sendBeacon/, /\bimport\s*\(/, /new\s+Image\b/, /https?:\/\//]) if (re.test(srcs[f])) net.push(`${f}: ${re}`);
+      row('the replay, the clip and the challenge make no network calls', net.length === 0, net.length ? net.join('; ') : 'no fetch, XMLHttpRequest, WebSocket, beacon, import() or address in js/19, 20 or 21');
+      const dirty = []; for (const n of ['dailyTrick', 'dailySurface', 'dailyBank', 'dailyFall', 'dailyFeed']) { const src = srcs['21-daily'], at = src.indexOf(`function ${n}(`); let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1); for (const re of [/\bnew\s/, /=>/, /`/, /\{\s*\w+\s*:/, /\[[^\]]*,[^\]]*\]/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row('hearing a trick makes no objects', dirty.length === 0, dirty.length ? dirty.join('; ') : 'dailyTrick, dailySurface, dailyBank, dailyFall, dailyFeed: no new, closure, template or literal'); }
+  } catch (e) { bad.push(`checkDaily stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    DAILY.now = keep.now; if (keep.key === null) localStorage.removeItem(DAILY_KEY); else localStorage.setItem(DAILY_KEY, keep.key); dailyLoad(); bookBody.innerHTML = keep.book;
+    Object.assign(SESSION, keep.session); updateSessionHUD(); started = keep.started; ok(); lineClear(); boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true; updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, res };
+}

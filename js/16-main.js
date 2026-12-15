@@ -144,7 +144,7 @@ const bookEl=document.getElementById('book'), bookBody=document.getElementById('
 const bookHands=()=>RD.inp==='keys'?0:RD.inp==='touch'?(scheme==='flick'?1:2):scheme==='flick'?3:4;
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function bookFill(v=bookHands()){
-  let h='<h3>This session</h3><ul class="goals">';
+  let h=dailyBook()+'<h3>This session</h3><ul class="goals">';
   for(const g of GOAL.on)h+=g<0?'':`<li>${esc(GOALS[g].say)}</li>`;
   h+=`</ul><p class="sess">${GOAL.done} of ${GOALS.length} goals ticked · best trick: ${esc(SESSION.bestName)}${SESSION.best?' ('+SESSION.best.toLocaleString()+')':''} · falls: ${SESSION.falls}</p>`;
   let fam='', n=0, got=0;
