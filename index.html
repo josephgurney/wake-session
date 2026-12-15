@@ -39,7 +39,40 @@ body{padding:0}
 .big .unit{font-size:16px;font-weight:700;color:var(--ink-dim);margin-left:4px;letter-spacing:.06em}
 .small{font-size:12px;color:var(--ink-dim);margin-top:4px;font-variant-numeric:tabular-nums}
 .small b{color:var(--ink);font-weight:500}
-#airline{font-family:var(--display);font-weight:700;font-size:18px;color:var(--accent);margin-top:4px;min-height:20px;letter-spacing:.03em;text-transform:uppercase}
+#airline{font-family:var(--display);font-weight:700;font-size:18px;color:var(--accent);margin-top:4px;min-height:20px;max-width:230px;letter-spacing:.03em;text-transform:uppercase}
+/* the slim HUD (v0.14): the score, the line while one is alive, the speed and one line of what the rider is doing. The
+   read-outs (.num) are behind the numbers switch in Settings (body.numbers; js/16-main.js) */
+body:not(.numbers) .num{display:none!important}
+.tr{min-width:150px;box-sizing:border-box}
+.score{width:250px;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"label book" "score book" "line line" "goal goal" "best best" "falls falls";align-items:center}
+.score .label{grid-area:label}
+#score{grid-area:score}
+#best{grid-area:best}
+#falls{grid-area:falls}
+#book-open{grid-area:book;pointer-events:auto;font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:7px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#book-open:hover{background:rgba(255,255,255,.18)}
+#book-open:focus-visible{outline:2px solid #fff;outline-offset:1px}
+/* the line: its multiplier, what it holds, and its clock as a bar that runs down; pink, and no bar, for its last word */
+#linehud{grid-area:line;position:relative;display:flex;align-items:baseline;gap:7px;margin-top:5px;padding-bottom:5px;white-space:nowrap;overflow:hidden}
+#linehud[hidden],#goal[hidden],#degrees[hidden]{display:none}
+#line-mult{font-family:var(--display);font-weight:800;font-size:22px;line-height:1;color:var(--accent);font-variant-numeric:tabular-nums}
+#line-mult:empty{display:none}
+#line-say{font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink);overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#line-bar{position:absolute;left:0;right:0;bottom:0;height:3px;border-radius:2px;background:var(--accent);transform-origin:left;transform:scaleX(0)}
+#linehud.over #line-say{color:var(--accent)}
+#linehud.over #line-bar{display:none}
+/* a session goal ticked: what it was, and the one that takes its place */
+#goal{grid-area:goal;margin-top:5px;padding-top:5px;border-top:1px solid rgba(255,255,255,.12);min-width:0}
+#goal b{display:block;font-family:var(--display);font-weight:700;font-size:15px;line-height:1.15;letter-spacing:.03em;text-transform:uppercase;color:var(--accent)}
+#goal b::before{content:"✓ ";color:var(--pink)}
+#goal small{display:block;font-size:11px;line-height:1.3;color:var(--ink-dim);margin-top:2px}
+#goal.tick b{animation:goaltick .5s ease-out}
+@keyframes goaltick{0%{transform:translateX(-8px);opacity:0}100%{transform:none;opacity:1}}
+/* the turn so far, in the air: small, where the callout will come up, and gone while the rider is under it */
+#degrees{position:absolute;left:50%;top:22%;transform:translate(-50%,0);display:flex;flex-direction:column;align-items:center;gap:1px;white-space:nowrap;font-family:var(--display);text-transform:uppercase;pointer-events:none;text-shadow:2px 2px 0 var(--navy),0 1px 8px rgba(0,0,0,.5)}
+#degrees b{font-weight:800;font-size:26px;line-height:1;color:var(--accent);font-variant-numeric:tabular-nums}
+#degrees span{font-weight:700;font-size:14px;letter-spacing:.06em;color:#fff}
+#degrees.yield{visibility:hidden}
 #trick{position:absolute;left:50%;top:22%;transform:translate(-50%,0);text-align:center;opacity:0;font-family:var(--display);text-transform:uppercase;pointer-events:none;text-shadow:3px 3px 0 var(--navy),0 2px 14px rgba(0,0,0,.5)}
 #trick .name{font-size:clamp(28px,min(6vw,11vh),64px);font-weight:800;line-height:1;letter-spacing:.02em;color:#fff;text-wrap:balance}
 #trick .pts{font-size:clamp(20px,min(3.6vw,7vh),36px);font-weight:700;color:var(--accent);margin-top:4px;font-variant-numeric:tabular-nums}
@@ -168,7 +201,21 @@ body:not(.touch) #ride{bottom:calc(14px + var(--safe-b) + 92px)}
 #dj.playing .i-pause{display:block}
 #dj #dj-set{margin-left:auto}
 #dj #dj-set svg{fill:none}
-#dj #dj-more{display:none}
+/* the deck rolls up to one line, what is playing and play or pause, a few seconds after it is opened (js/14-audio.js),
+   on every screen; the chevron or a tap on the title opens it */
+#dj #dj-more{display:grid;position:absolute;right:6px;top:4px;width:28px;height:22px;background:none;border-color:transparent}
+#dj #dj-more svg{fill:none;transform:rotate(180deg)}
+#dj.rolled{display:grid;grid-template-columns:30px minmax(0,1fr) auto auto;grid-template-areas:"art meta play more";align-items:center;column-gap:8px;padding:6px 6px 8px}
+#dj.rolled .label,#dj.rolled .by,#dj.rolled #dj-prev,#dj.rolled #dj-next,#dj.rolled #dj-set{display:none}
+#dj.rolled .row,#dj.rolled .ctl{display:contents}
+#dj.rolled .art{grid-area:art;width:30px;height:30px}
+#dj.rolled .meta{grid-area:meta}
+#dj.rolled .title{font-size:15px}
+#dj.rolled .bar{position:absolute;left:6px;right:6px;bottom:3px;height:2px;margin:0}
+#dj.rolled #dj-play{grid-area:play}
+#dj.rolled #dj-more{grid-area:more;position:static;width:30px;height:30px}
+#dj.rolled #dj-more svg{transform:none}
+#dj.rolled .art,#dj.rolled .meta{cursor:pointer}
 /* settings: a modal over the paused ride */
 #settings{width:min(420px,calc(100% - 32px));box-sizing:border-box;padding:0;color:var(--ink);background:var(--glass);border:1px solid var(--glass-edge);border-radius:10px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);max-height:calc(100% - 24px);overflow:auto}
 #settings::backdrop{background:rgba(17,14,42,.55)}
@@ -201,6 +248,32 @@ body:not(.touch) #ride{bottom:calc(14px + var(--safe-b) + 92px)}
 #settings .again+.done{margin-top:10px}
 #settings input:focus-visible,#settings .done:focus-visible,#settings .again:focus-visible{outline:2px solid #fff;outline-offset:2px}
 body.touch #settings .kbd-only{display:none}
+/* the trick list: a modal over the paused ride, as Settings is; the list scrolls, the head and the way out stay put */
+#book{width:min(620px,calc(100% - 24px));max-height:calc(100% - 24px);box-sizing:border-box;padding:0;color:var(--ink);background:rgba(31,27,72,.9);border:1px solid var(--glass-edge);border-radius:10px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);overflow:hidden}
+#book[open]{display:flex}
+#book::backdrop{background:rgba(17,14,42,.55)}
+#book form{display:flex;flex-direction:column;min-height:0;width:100%;padding:18px 20px 18px;box-sizing:border-box}
+#book .head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex:none}
+#book h2{font-family:var(--display);font-weight:800;font-size:34px;line-height:1;margin:0;text-transform:uppercase;letter-spacing:.02em}
+#book-count{color:var(--accent)}
+#book-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;margin:10px -8px 0;padding:0 8px;outline:0}
+#book-body:focus-visible{box-shadow:inset 0 0 0 1px rgba(255,255,255,.35);border-radius:4px}
+#book h3{font-family:var(--body);font-weight:500;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-dim);margin:16px 0 2px}
+#book h3:first-child{margin-top:4px}
+#book ul{list-style:none;margin:0;padding:0}
+#book .goals li{position:relative;padding:7px 0 7px 26px;border-top:1px solid rgba(255,255,255,.08);font-size:14px}
+#book .goals li::before{content:"";position:absolute;left:2px;top:9px;width:13px;height:13px;border:1.5px solid var(--ink-dim);border-radius:3px}
+#book .sess{margin:8px 0 0;font-size:12px;color:var(--ink-dim)}
+#book .tricks li{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:6px;align-items:baseline;padding:8px 0;border-top:1px solid rgba(255,255,255,.08)}
+#book .tricks i{grid-row:1/3;align-self:start;margin-top:2px;width:15px;height:15px;box-sizing:border-box;border:1.5px solid var(--ink-dim);border-radius:3px;font-style:normal;font-size:12px;line-height:13px;text-align:center;font-weight:700}
+#book .tricks b{font-family:var(--display);font-weight:700;font-size:19px;line-height:1.1;letter-spacing:.03em;text-transform:uppercase}
+#book .tricks span{grid-column:2;font-size:12.5px;line-height:1.4;color:var(--ink-dim);margin-top:2px}
+#book .tricks li.on i{background:var(--accent);border-color:var(--accent);color:var(--navy)}
+#book .tricks li.on b{color:var(--accent)}
+#book .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#book .done{flex:none;margin-top:14px;width:100%;font-family:var(--display);font-weight:800;font-size:20px;letter-spacing:.06em;text-transform:uppercase;background:var(--accent);color:var(--navy);border:0;border-radius:6px;padding:11px 20px;cursor:pointer}
+#book .done:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media (max-height:540px){#book form{padding:12px 16px 12px}#book h2{font-size:26px}#book .done{margin-top:10px;padding:8px 20px;font-size:18px}}
 #dj.flash{animation:djflash .9s ease-out}
 @keyframes djflash{0%{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}100%{border-color:var(--glass-edge);box-shadow:0 0 0 0 transparent}}
 /* the SoundCloud widget itself stays out of sight unless the browser insists on a tap inside it to start */
@@ -268,16 +341,26 @@ body.simple #flick-pad,body.flick #pad{display:none}
   .panel{padding:6px 10px 7px;border-radius:8px}
   .long,.tr .static{display:none}
   /* score: the number with its label and falls beside it, the best trick underneath */
-  .score{display:grid;grid-template-columns:auto 1fr;grid-template-areas:"score label" "score falls" "best best";column-gap:8px;box-sizing:border-box}
-  .score .label{grid-area:label;align-self:end;font-size:9px}
-  #score{grid-area:score;font-size:28px}
-  #falls{grid-area:falls;align-self:start;margin-top:1px;font-size:11px;white-space:nowrap}
-  #best{grid-area:best;margin-top:3px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .score{width:auto;min-width:150px;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"score label book" "line line line" "goal goal goal" "best best best" "falls falls falls";column-gap:8px}
+  .score .label{align-self:center;font-size:9px}
+  #score{font-size:28px}
+  #book-open{font-size:13px;padding:6px 9px}
+  #linehud{margin-top:3px;padding-bottom:4px}
+  #line-mult{font-size:18px}
+  #line-say{font-size:13px}
+  #goal{margin-top:3px;padding-top:3px}
+  #goal b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #goal small{display:none}
+  #falls{margin-top:1px;font-size:11px;white-space:nowrap}
+  #best{margin-top:3px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #degrees b{font-size:20px}
+  #degrees span{font-size:12px}
   /* speed and line load, with the air read-out hanging underneath */
+  .tr{min-width:0}
   .tr .big{font-size:28px}
   .tr .big .unit{font-size:13px;margin-left:3px}
   .tr .small{margin-top:1px;font-size:11px}
-  #airline{position:absolute;right:0;top:100%;margin-top:6px;min-height:0;font-size:16px;white-space:nowrap;text-shadow:2px 2px 0 var(--navy),0 1px 8px rgba(0,0,0,.5)}
+  #airline{position:absolute;right:0;top:100%;margin-top:6px;min-height:0;font-size:15px;width:200px;max-width:none;text-shadow:2px 2px 0 var(--navy),0 1px 8px rgba(0,0,0,.5)}
   /* DJ deck: art and title, the buttons under them, the progress as a hairline along the bottom */
   #dj{display:grid;grid-template-columns:34px minmax(0,1fr) auto;grid-template-areas:"art meta more" "ctl ctl ctl";align-items:center;gap:6px 8px;width:210px;padding:6px 6px 8px}
   #dj .label{display:none}
@@ -290,18 +373,12 @@ body.simple #flick-pad,body.flick #pad{display:none}
   #dj .ctl{grid-area:ctl;margin:0;gap:4px}
   #dj button{width:32px;height:32px}
   #dj #dj-set{margin-left:auto}
-  #dj #dj-more{display:grid;grid-area:more;align-self:start;background:none;border-color:transparent}
-  #dj #dj-more svg{fill:none;transform:rotate(180deg)}
+  #dj #dj-more{position:static;grid-area:more;align-self:start;width:32px;height:32px}
   /* rolled up (the default): one line, what's playing and play/pause; the chevron or a tap on the title opens it */
   #dj.rolled{grid-template-columns:26px minmax(0,1fr) auto auto;grid-template-areas:"art meta play more";column-gap:6px;padding:5px 5px 7px}
   #dj.rolled .art{width:26px;height:26px}
   #dj.rolled .title{font-size:14px}
-  #dj.rolled .by,#dj.rolled #dj-prev,#dj.rolled #dj-next,#dj.rolled #dj-set{display:none}
-  #dj.rolled .ctl{display:contents}
-  #dj.rolled #dj-play{grid-area:play}
   #dj.rolled #dj-more{align-self:center}
-  #dj.rolled #dj-more svg{transform:none}
-  #dj.rolled .art,#dj.rolled .meta{cursor:pointer}
   #bug{top:calc(8px + var(--safe-t));height:30px}
   #camtag{top:calc(44px + var(--safe-t))}
   #tapbar{top:calc(8px + var(--safe-t));right:max(10px,var(--safe-r));gap:6px}
@@ -368,8 +445,11 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <div class="panel score">
       <div class="label"><span class="long">Session </span>score</div>
       <div class="big" id="score">0</div>
-      <div class="small" id="best">Best trick: none yet</div>
-      <div class="small" id="falls">Falls: 0</div>
+      <button type="button" id="book-open" aria-haspopup="dialog" aria-label="Trick list: every trick and how to do it">Tricks</button>
+      <div id="linehud" hidden><b id="line-mult"></b><span id="line-say" role="status"></span><i id="line-bar" aria-hidden="true"></i></div>
+      <div id="goal" hidden role="status"><b id="goal-done"></b><small id="goal-next"></small></div>
+      <div class="small num" id="best">Best trick: none yet</div>
+      <div class="small num" id="falls">Falls: 0</div>
     </div>
     <div class="panel rolled" id="dj" role="region" aria-label="Music from the boat">
       <div class="label"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><span>On the boat · DJ Poorly P</span></div>
@@ -390,12 +470,13 @@ body.simple #flick-pad,body.flick #pad{display:none}
   </div>
   <div class="panel tr">
     <div class="big"><span id="speed">0</span><span class="unit">mph</span></div>
-    <div class="small static"><b>65 ft</b> rope · boat <b>21 mph</b></div>
-    <div class="small">line <b id="rope">tight</b> <b id="line">0.0×</b><span class="long"> body weight</span></div>
-    <div class="small">edge <b id="edge">flat</b></div>
-    <div class="small static" id="quality">quality: high (auto)</div>
     <div id="airline"></div>
+    <div class="small static num"><b>65 ft</b> rope · boat <b>21 mph</b></div>
+    <div class="small num">line <b id="rope">tight</b> <b id="line">0.0×</b><span class="long"> body weight</span></div>
+    <div class="small num">edge <b id="edge">flat</b></div>
+    <div class="small static num" id="quality">quality: high (auto)</div>
   </div>
+  <div id="degrees" hidden aria-hidden="true"><b id="deg-n"></b><span id="deg-name"></span></div>
   <div id="trick"><div class="name"></div><div class="pts"></div><div class="sub"></div></div>
   <div id="camtag" role="status"><b></b><small></small></div>
   <div id="controls">
@@ -490,11 +571,19 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <label class="mute"><input type="checkbox" id="set-lens"><span>Lens effects<small>speed blur and spray on the glass</small></span></label>
     <div class="pick" role="radiogroup" aria-labelledby="set-light-name"><span id="set-light-name">Light<small>when you ride</small></span>
       <span class="opts"><label><input type="radio" name="set-light" value="golden"><span>Golden hour</span></label><label><input type="radio" name="set-light" value="midday"><span>Midday</span></label></span></div>
+    <label class="mute"><input type="checkbox" id="set-numbers"><span>Numbers<small>line load, edge, rope, boat speed, quality, best trick and falls on the HUD</small></span></label>
     <h3>Controls</h3>
     <div class="pick first" role="radiogroup" aria-labelledby="set-controls-name"><span id="set-controls-name">Controls<small>thumbs or a gamepad: flicks, or the old buttons</small></span>
       <span class="opts"><label><input type="radio" name="set-controls" value="flick" checked><span>Flick</span></label><label><input type="radio" name="set-controls" value="simple"><span>Simple</span></label></span></div>
     <label class="mute"><input type="checkbox" id="set-overlay" checked><span>Thumb guide<small>a ring under your right thumb and a key to each flick and grab</small></span></label>
     <button type="button" class="again" id="set-ride">Replay the first ride</button>
+    <button class="done" value="done">Back to the water</button>
+  </form>
+</dialog>
+<dialog id="book" aria-labelledby="book-title">
+  <form method="dialog">
+    <div class="head"><h2 id="book-title">Trick list</h2><span class="label" id="book-count">Ride paused</span></div>
+    <div id="book-body" tabindex="0"></div>
     <button class="done" value="done">Back to the water</button>
   </form>
 </dialog>
