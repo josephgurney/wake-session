@@ -357,6 +357,12 @@ body.replaying #replay-open,body.replaying #hud,body.replaying #touch,body.repla
 #book .tricks span{grid-column:2;font-size:12.5px;line-height:1.4;color:var(--ink-dim);margin-top:2px}
 #book .tricks li.on i{background:var(--accent);border-color:var(--accent);color:var(--navy)}
 #book .tricks li.on b{color:var(--accent)}
+#book .dailyrow{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:6px;align-items:baseline;padding:8px 0;border-top:1px solid rgba(255,255,255,.08);position:relative}
+#book .dailyrow i{grid-row:1/3;align-self:start;margin-top:2px;width:15px;height:15px;box-sizing:border-box;border:1.5px solid var(--ink-dim);border-radius:3px;font-style:normal;font-size:12px;line-height:13px;text-align:center;font-weight:700}
+#book .dailyrow b{font-family:var(--display);font-weight:700;font-size:19px;line-height:1.1;letter-spacing:.03em;text-transform:uppercase}
+#book .dailyrow span{grid-column:2;font-size:12.5px;line-height:1.4;color:var(--ink-dim);margin-top:2px}
+#book .dailyrow.on i{background:var(--accent);border-color:var(--accent);color:var(--navy)}
+#book .dailyrow.on b{color:var(--accent)}
 #book .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #book .done{flex:none;margin-top:14px;width:100%;font-family:var(--display);font-weight:800;font-size:20px;letter-spacing:.06em;text-transform:uppercase;background:var(--accent);color:var(--navy);border:0;border-radius:6px;padding:11px 20px;cursor:pointer}
 #book .done:focus-visible{outline:2px solid #fff;outline-offset:2px}

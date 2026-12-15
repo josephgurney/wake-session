@@ -112,6 +112,6 @@ function dailyRender(){
 }
 function dailyBook(){
   dailyRoll();
-  return `<h3>Today's challenge</h3><ul class="tricks daily"><li class="${DAILY.done?'on':''}"><i aria-hidden="true">${DAILY.done?'✓':''}</i><b>${dailyText()}</b><span>${DAILY.done?'Done. ':''}${dailyStreakText()}</span>${DAILY.done?'<em class="sr">done</em>':''}</li></ul>`;
+  return `<h3>Today's challenge</h3><div class="dailyrow${DAILY.done?' on':''}"><i aria-hidden="true">${DAILY.done?'✓':''}</i><b>${dailyText()}</b><span>${DAILY.done?'Done. ':''}${dailyStreakText()}</span>${DAILY.done?'<em class="sr">done</em>':''}</div>`;
 }
 dailyLoad(); dailyRender();

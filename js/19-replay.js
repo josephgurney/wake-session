@@ -245,7 +245,7 @@ function replayOpen(t){
 function replayClose(){
   if(!REPLAY.on)return;
   rpRestore(); REPLAY.on=false; REPLAY.rec=true; REPLAY.playing=false; REPLAY_CAM.on=false; RPB.acc=0;
-  paused=RPS.snap.paused;
+  paused=RPS.snap.paused; camera.clearViewOffset(); camera.updateProjectionMatrix();   // the view the screen had lifted above its bar
 }
 // the playhead to t, with the camera brought up to it from a little before, so a slow camera is where it would have been
 function replaySeek(t){
