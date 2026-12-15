@@ -50,9 +50,10 @@ body:not(.numbers) .num{display:none!important}
 #score{grid-area:score}
 #best{grid-area:best}
 #falls{grid-area:falls}
-#book-open{grid-area:book;pointer-events:auto;font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:7px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-#book-open:hover{background:rgba(255,255,255,.18)}
-#book-open:focus-visible{outline:2px solid #fff;outline-offset:1px}
+#hud-btns{grid-area:book;display:flex;flex-direction:column;gap:5px;align-items:stretch;pointer-events:none}
+#book-open,#rider-open{pointer-events:auto;font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:7px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#book-open:hover,#rider-open:hover{background:rgba(255,255,255,.18)}
+#book-open:focus-visible,#rider-open:focus-visible{outline:2px solid #fff;outline-offset:1px}
 /* the line: its multiplier, what it holds, and its clock as a bar that runs down; pink, and no bar, for its last word */
 #linehud{grid-area:line;position:relative;display:flex;align-items:baseline;gap:7px;margin-top:5px;padding-bottom:5px;white-space:nowrap;overflow:hidden}
 #linehud[hidden],#goal[hidden],#degrees[hidden]{display:none}
@@ -246,10 +247,43 @@ body:not(.touch) #ride{bottom:calc(14px + var(--safe-b) + 92px)}
 #settings .pick+.mute{margin-top:9px}
 #settings .again{margin-top:14px;width:100%;font-family:var(--display);font-weight:700;font-size:16px;letter-spacing:.06em;text-transform:uppercase;background:rgba(255,255,255,.06);color:var(--ink);border:1px solid rgba(255,255,255,.26);border-radius:6px;padding:9px 16px;cursor:pointer}
 #settings .again:hover{background:rgba(255,255,255,.14)}
+#settings .again+.again{margin-top:8px}
 #settings .again+.done{margin-top:10px}
 #settings input:focus-visible,#settings .done:focus-visible,#settings .again:focus-visible{outline:2px solid #fff;outline-offset:2px}
 body.touch #settings .kbd-only{display:none}
 /* the trick list: a modal over the paused ride, as Settings is; the list scrolls, the head and the way out stay put */
+/* the Rider screen (v0.16): a sheet over the right third of the picture (the right half on a phone), the rider turned about in the rest */
+#rider{position:fixed;inset:0 0 0 auto;margin:0;width:max(340px,33.4vw);height:100%;max-width:none;max-height:none;box-sizing:border-box;padding:0;color:var(--ink);background:rgba(31,27,72,.93);border:0;border-left:1px solid var(--glass-edge);border-radius:0;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);overflow:hidden;touch-action:none}
+#rider[open]{display:flex}
+#rider::backdrop{background:transparent}
+#rider form{display:flex;flex-direction:column;min-height:0;width:100%;padding:14px 16px calc(14px + var(--safe-b,0px)) 16px;padding-right:max(16px,var(--safe-r,0px));box-sizing:border-box}
+#rider .rhead{display:flex;align-items:center;gap:8px;flex:none}
+#rider h2{font-family:var(--display);font-weight:800;font-size:34px;line-height:1;margin:0;text-transform:uppercase;letter-spacing:.02em;flex:1;min-width:0}
+#rider .rbtn{flex:none;box-sizing:border-box;min-width:44px;height:44px;padding:0 10px;font-family:var(--display);font-weight:700;font-size:20px;line-height:1;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:6px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#rider .rbtn:hover{background:rgba(255,255,255,.18)}
+#rider .hint{margin:6px 0 0;font-size:12px;color:var(--ink-dim);flex:none}
+#rider-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;margin:8px -8px 0;padding:0 8px 6px;outline:0}
+#rider h3{font-family:var(--body);font-weight:500;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-dim);margin:14px 0 6px}
+#rider h3:first-child{margin-top:4px}
+#rider h3.lobsters{display:flex;align-items:center;gap:10px;margin:18px 0 6px;padding-top:12px;border-top:1px solid rgba(255,255,255,.14);font-size:11px;color:var(--yellow,#ffed00)}
+#rider h3.lobsters img{height:34px;width:auto;display:block}
+#rider .sub{margin:8px 0 4px;font-size:12px;color:var(--ink-dim)}
+#rider .grp{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+#rider .sw,#rider .chip{box-sizing:border-box;min-width:44px;min-height:44px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;border:0;color:var(--ink)}
+#rider .sw{width:44px;height:44px;padding:0;border-radius:50%;background:var(--c);box-shadow:inset 0 0 0 2px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.28)}
+#rider .sw.two{background:linear-gradient(135deg,var(--c) 0 62%,var(--c2) 62% 100%)}
+#rider .sw.big{width:54px;height:54px;min-width:54px;min-height:54px}
+#rider .sw.board{border-radius:8px;width:54px}
+#rider .chip{padding:0 14px;font-family:var(--display);font-weight:700;font-size:17px;letter-spacing:.05em;text-transform:uppercase;background:rgba(255,255,255,.08);border-radius:6px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}
+#rider .chip.big{min-height:54px;min-width:54px}
+#rider [aria-checked=true]{outline:3px solid var(--accent);outline-offset:2px}
+#rider .chip[aria-checked=true]{background:var(--accent);color:var(--navy);outline-offset:0}
+#rider button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#rider .acts{flex:none;display:flex;flex-direction:column;gap:8px;margin-top:8px}
+#rider .acts button{box-sizing:border-box;min-height:44px;width:100%;font-family:var(--display);font-weight:700;font-size:17px;letter-spacing:.06em;text-transform:uppercase;background:rgba(255,255,255,.08);color:var(--ink);border:1px solid rgba(255,255,255,.22);border-radius:6px;cursor:pointer;touch-action:manipulation}
+#rider .acts .done{background:var(--accent);color:var(--navy);border:0;font-weight:800;font-size:20px}
+body.riderscreen #hud,body.riderscreen #touch{visibility:hidden}
+@media (max-height:540px){#rider{width:50vw}#rider form{padding-top:8px;padding-bottom:calc(8px + var(--safe-b,0px))}#rider h2{font-size:26px}#rider .hint{display:none}#rider .acts{flex-direction:row;gap:6px;margin-top:6px}#rider .acts button{font-size:13px;line-height:1.05;padding:0 6px}#rider .acts .done{font-size:14px}}
 #book{width:min(620px,calc(100% - 24px));max-height:calc(100% - 24px);box-sizing:border-box;padding:0;color:var(--ink);background:rgba(31,27,72,.9);border:1px solid var(--glass-edge);border-radius:10px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);overflow:hidden}
 #book[open]{display:flex}
 #book::backdrop{background:rgba(17,14,42,.55)}
@@ -345,7 +379,8 @@ body.simple #flick-pad,body.flick #pad{display:none}
   .score{width:auto;min-width:150px;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"score label book" "line line line" "goal goal goal" "best best best" "falls falls falls";column-gap:8px}
   .score .label{align-self:center;font-size:9px}
   #score{font-size:28px}
-  #book-open{font-size:13px;padding:6px 9px}
+  #hud-btns{flex-direction:row;gap:5px}
+  #book-open,#rider-open{font-size:13px;padding:6px 9px}
   #linehud{margin-top:3px;padding-bottom:4px}
   #line-mult{font-size:18px}
   #line-say{font-size:13px}
@@ -446,7 +481,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <div class="panel score">
       <div class="label"><span class="long">Session </span>score</div>
       <div class="big" id="score">0</div>
-      <button type="button" id="book-open" aria-haspopup="dialog" aria-label="Trick list: every trick and how to do it">Tricks</button>
+      <div id="hud-btns"><button type="button" id="book-open" aria-haspopup="dialog" aria-label="Trick list: every trick and how to do it">Tricks</button><button type="button" id="rider-open" aria-haspopup="dialog" aria-label="Your rider: what they wear and how they look">Rider</button></div>
       <div id="linehud" hidden><b id="line-mult"></b><span id="line-say" role="status"></span><i id="line-bar" aria-hidden="true"></i></div>
       <div id="goal" hidden role="status"><b id="goal-done"></b><small id="goal-next"></small></div>
       <div class="small num" id="best">Best trick: none yet</div>
@@ -581,7 +616,18 @@ body.simple #flick-pad,body.flick #pad{display:none}
       <span class="opts"><label><input type="radio" name="set-controls" value="flick" checked><span>Flick</span></label><label><input type="radio" name="set-controls" value="simple"><span>Simple</span></label></span></div>
     <label class="mute"><input type="checkbox" id="set-overlay" checked><span>Thumb guide<small>a ring under your right thumb and a key to each flick and grab</small></span></label>
     <button type="button" class="again" id="set-ride">Replay the first ride</button>
+    <button type="button" class="again" id="set-rider">Change your rider</button>
     <button class="done" value="done">Back to the water</button>
+  </form>
+</dialog>
+<dialog id="rider" aria-labelledby="rider-title">
+  <form method="dialog">
+    <div class="rhead"><h2 id="rider-title">Your rider</h2>
+      <button type="button" class="rbtn" data-act="left" aria-label="Turn the rider left">&#9664;</button><button type="button" class="rbtn" data-act="right" aria-label="Turn the rider right">&#9654;</button>
+      <button type="button" class="rbtn" data-act="close" aria-label="Close: back to the water">&#10005;</button></div>
+    <p class="hint">Dress to be seen. Drag the picture to look round.</p>
+    <div id="rider-body" tabindex="-1"></div>
+    <div class="acts"><button type="button" data-act="surprise">Surprise me</button><button type="button" data-act="crew">Back to the crew look</button><button class="done" value="done">Back to the water</button></div>
   </form>
 </dialog>
 <dialog id="book" aria-labelledby="book-title">
@@ -652,7 +698,7 @@ function bootFail(msg) {
 // (js/, in GAME_PARTS order) as ordinary scripts, so their state and functions stay global (tools/jump_bench.py drives
 // them from outside). Each waits for the one before it, so a script can use, while it loads, anything the ones before it
 // declared. The version on the start card goes on their addresses, so a release never runs a stale part from a cache.
-const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider',
+const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look',
   '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
 const GAME_VER = encodeURIComponent(document.querySelector('.ver')?.textContent.trim() || '');
 const gameSrc = GAME_PARTS.map(p => `js/${p}.js?v=${GAME_VER}`);

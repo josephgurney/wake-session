@@ -1,7 +1,8 @@
 """Build the Thursday Yacht Club rider from the MakeHuman base body (CC0), with plain Python and numpy.
 
     git clone --depth 1 https://github.com/makehumancommunity/mpfb2 ../mpfb2
-    python tools/build_rider.py --mpfb ../mpfb2          # writes assets/rider.glb and assets/rider.js
+    python tools/build_rider.py --mpfb ../mpfb2          # writes assets/rider.glb and assets/rider.js (body A)
+    python tools/build_rider.py --mpfb ../mpfb2 --body B # writes assets/rider-b.glb and assets/rider-b.js (body B)
 
 What it does, in order:
   1. loads the MakeHuman base mesh and morphs it with MPFB2's body targets (gender, age, muscle, weight, height,
@@ -10,12 +11,17 @@ What it does, in order:
   3. grows board shorts, a gilet-style impact vest and boots out of the body surface (so they bend exactly like the
      skin), and deletes the skin they hide; grows a helmet out of the scalp, lays a chin strap on the skin, and adds
      a pair of Lobster sunglasses on the head bone;
-  4. writes a skinned glTF binary (GLB), plus rider.js: the same bytes as base64, so index.html can load the
-     model straight from disk without a web server.
+  4. grows the rest of the wardrobe the same way (v0.16, "Your rider"): a tee, a long-sleeve wetsuit top, a hoodie,
+     a cap, a bucket hat, short hair and long hair. Each is its own primitive (its own material name); the game shows
+     one top and at most one headwear (js/18-rider-look.js) and sets the colours at run time;
+  5. writes a skinned glTF binary (GLB), plus rider.js: the same bytes as base64 (deflated, and inflated again by a
+     few lines at the top of the file), so index.html can load the model straight from disk without a web server.
 
 Everything the game needs to know about the model (bone names, rest lengths) comes from the GLB itself; the
 foot measurements the pose code uses are stored in the root node's extras.
-Body shape, outfit colours and clothing fit are the constants just below. Tweak, re-run, reload the game.
+Body shape, outfit colours and clothing fit are the constants just below. Colour the player chooses is not baked: a
+garment's vertex colours carry its shading (seams, trim) as a multiplier, and alpha says how much of the vertex is the
+garment's second colour (the shorts' stripe, the vest's dark side panels); the game sets the two colours per material. Tweak, re-run, reload the game.
 """
 import argparse
 import base64
@@ -24,6 +30,7 @@ import gzip
 import json
 import pathlib
 import struct
+import zlib
 
 import numpy as np
 
@@ -32,6 +39,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # ---- body: MakeHuman macro sliders, 0..1 (0.5 is average) ----
 BODY = {"gender": 1.0, "age": 0.5, "muscle": 0.78, "weight": 0.42, "height": 0.5, "proportions": 0.85,
         "cupsize": 0.5, "firmness": 0.5, "race": {"asian": 0.25, "caucasian": 0.5, "african": 0.25}}
+# body B: a second, clearly different build: female, a lighter frame (v0.16). Same rig, same bone names.
+BODY_B = {"gender": 0.0, "age": 0.5, "muscle": 0.45, "weight": 0.32, "height": 0.55, "proportions": 0.7,
+          "cupsize": 0.5, "firmness": 0.5, "race": {"asian": 0.25, "caucasian": 0.5, "african": 0.25}}
+BODIES = {"A": BODY, "B": BODY_B}
 
 
 def srgb(hex_):
@@ -59,7 +70,17 @@ MATERIALS = {  # name: (roughness, metallic, double sided)
     "skin": (0.55, 0.0, False), "shorts": (0.82, 0.0, True), "vest": (0.72, 0.0, True),
     "boots": (0.6, 0.0, True), "helmet": (0.38, 0.0, True), "strap": (0.7, 0.0, True), "frame": (0.35, 0.0, True),
     "lens": (0.05, 0.85, True),
+    # v0.16: the rest of the wardrobe, and the eyes (which leave the skin, so the skin's tone can change without them)
+    "eyes": (0.4, 0.0, False), "tee": (0.88, 0.0, True), "wetsuit": (0.7, 0.0, True), "hoodie": (0.9, 0.0, True),
+    "cap": (0.85, 0.0, True), "hat": (0.9, 0.0, True), "hair": (0.9, 0.0, True), "hairlong": (0.88, 0.0, True), "hairtail": (0.88, 0.0, True),
 }
+# materials whose colour the game sets (js/18-rider-look.js): COLOR_0 is a multiplier on the garment's first colour and
+# its alpha says how much of the vertex is the second. The rest (skin, eyes, boots, strap) keep their baked colours.
+TINTED = {"shorts", "vest", "helmet", "frame", "lens", "tee", "wetsuit", "hoodie", "cap", "hat", "hair", "hairlong", "hairtail"}
+# the wardrobe's cut for each body, in metres, like VEST_FIT; body B is slighter, so its openings are
+FITS = {"A": {"vest": VEST_FIT, "tee_neck": (0.066, 0.004, 0.022, 0.085), "hoodie_neck": (0.075, 0.0, 0.045, 0.1)},
+        "B": {"vest": dict(VEST_FIT, neck_w=0.066, neck_front=0.1, arm_x=0.108, arm_up=0.11, arm_down=0.085, arm_z=0.072),
+              "tee_neck": (0.056, 0.004, 0.02, 0.078), "hoodie_neck": (0.064, 0.0, 0.04, 0.09)}}
 
 
 # ------------------------------------------------------------------ MakeHuman data
@@ -179,6 +200,29 @@ def paint(base, colour, w):
     return base * (1 - w[:, None]) + colour * w[:, None]
 
 
+def dim(c, k):
+    """Scale a colour's shade by k, leaving its alpha (the share of the second colour) alone."""
+    c = c.copy()
+    c[:, :3] *= k
+    return c
+
+
+def shade4(n, s=1.0, t=0.0):
+    """n vertices of shade s (a number or an RGB) with t of the second colour."""
+    out = np.zeros((n, 4))
+    out[:, :3] = s
+    out[:, 3] = t
+    return out
+
+
+def encode(target, a, b, t):
+    """The vertex colour (shade, t) that makes mix(a, b, t) * shade come to target: so a default garment looks as it
+    always did, and any other first colour keeps its seams and trim."""
+    base = a * (1 - t[:, None]) + b * t[:, None]
+    s = np.where(base > 1e-4, target / np.maximum(base, 1e-4), 1.0)
+    return np.hstack([np.clip(s, 0, 1), t[:, None]])
+
+
 def subdivide(q, pos, nrm, w):
     """Split every quad into four at its edge midpoints and centre, averaging positions, normals and weights, so a
     garment has the resolution for seams and a smooth edge where the body mesh is coarse."""
@@ -234,10 +278,12 @@ def box(centre, ax, ay, half):
 
 
 # ------------------------------------------------------------------ build
-def build(mpfb):
+def build(mpfb, which="A"):
+    body_set, fit = BODIES[which], FITS[which]
+    VEST_FIT = fit["vest"]
     data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
     V, quads, fgroup = load_obj(data / "3dobjs" / "base.obj")
-    for name, w in macro_targets(data, BODY):
+    for name, w in macro_targets(data, body_set):
         idx, off = load_target(data, name)
         if len(idx):  # the all-average target is empty: it moves nothing
             V[idx] += w * off
@@ -352,16 +398,18 @@ def build(mpfb):
     used, pp, tris = submesh(skin_q)
     add_part("skin", pp, N[used], np.tile(SKIN, (len(used), 1)), W[used], tris)
     used, pp, tris = submesh(eye_q)
-    add_part("skin", pp, vertex_normals(pp, tris), np.tile(EYE, (len(used), 1)), W[used], tris)
+    eyes = (pp, vertex_normals(pp, tris), np.tile(EYE, (len(used), 1)), W[used], tris)   # added at the end, as its own part
 
     # ---- clothing shells: the body surface pushed out along its normals, smoothed, with a thick rim ----
-    def shell(region, thickness, colour_fn, mat, smooth_iters, subdiv=0, detail=None, rim_colour=None, stiff=0, last=0):
+    def shell(region, thickness, colour_fn, mat, smooth_iters, subdiv=0, detail=None, rim_colour=None, stiff=0, last=0, info=None):
         """colour_fn(skin position, skin normal, garment position) colours each vertex. subdiv splits each quad that
         many times first. last builds the shell over a copy of the body smoothed that many times, like a boot over its
         last, so the toes soften into a toe box. stiff shrink-wraps it that many times (plain smoothing, held off the
         skin), so it bridges the hollows like stiff foam instead of showing the muscles under it. detail(base, normal)
         gives how far to press each vertex back in after smoothing (seams, quilting). rim_colour, if given, colours the
-        folded edge of every opening."""
+        folded edge of every opening. A tinted garment's colour_fn (and rim_colour) give four numbers per vertex: the
+        shade, and the share of the second colour (see TINTED). info, if given, is filled with the opening's edge
+        positions, for the hats' brims."""
         q = body_q[region[body_q].all(1)]
         used = np.unique(q)
         remap = -np.ones(len(P), dtype=int)
@@ -453,7 +501,13 @@ def build(mpfb):
                 rim += [[omap[b], omap[a], imap[a]], [omap[b], imap[a], imap[b]]]
         pos = np.vstack([pos, pos[rv], inner])
         nrm = np.vstack([nrm, out_dir, out_dir])
-        rc = (col[rv] * 0.75, col[rv] * 0.6) if rim_colour is None else (np.tile(rim_colour, (len(rv), 1)),) * 2
+        if rim_colour is None:
+            rc = (dim(col[rv], 0.75), dim(col[rv], 0.6))
+        else:
+            rc = (np.tile(rim_colour, (len(rv), 1)),) * 2
+        if info is not None:
+            info["rim"] = pos[rv].copy()
+            info["rim_n"] = n0[rv].copy()
         col = np.vstack([col, *rc])
         if rim:
             tris = np.vstack([tris, np.array(rim, dtype=int)])
@@ -461,7 +515,7 @@ def build(mpfb):
         # the crew can thin a garment down (only the outward part: the sideways moves that smoothed the edges stay)
         nn = np.vstack([n0, n0[rv], n0[rv]])
         out = nn * ((pos - np.vstack([base, base[rv], base[rv]])) * nn).sum(1, keepdims=True)
-        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris, out)
+        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris, out if mat in ('shorts', 'vest', 'boots', 'helmet') else None)
 
     def shorts_thickness(p, n):
         flare = smoothstep(hem_y + 0.14, hem_y, p[:, 1])  # board shorts hang loose toward the hem
@@ -471,7 +525,7 @@ def build(mpfb):
         c = np.tile(SHORTS, (len(p), 1))
         side = smoothstep(0.72, 0.86, n[:, 0] * np.sign(p[:, 0])) * smoothstep(waist_y - 0.05, waist_y - 0.08, p[:, 1])
         c = paint(c, SHORTS_STRIPE, side)  # a panel down the outer thigh
-        return paint(c, WAISTBAND, smoothstep(waist_y - 0.045, waist_y - 0.03, p[:, 1]))
+        return encode(paint(c, WAISTBAND, smoothstep(waist_y - 0.045, waist_y - 0.03, p[:, 1])), SHORTS, SHORTS_STRIPE, side)
 
     # the vest: closed-cell foam panels in neoprene, thickest front and back, thinner down the sides and over the
     # shoulders. A smooth yoke over the chest and shoulders, then three quilted rows to the hem, side panels in a darker
@@ -490,9 +544,11 @@ def build(mpfb):
         return np.max([row, side, 0.6 * zip_], axis=0)
 
     def vest_colour(p, n, q):
-        c = paint(np.tile(VEST, (len(p), 1)), VEST_SIDE, smoothstep(0.66, 0.74, np.abs(n[:, 0])))
+        ws, zw = smoothstep(0.66, 0.74, np.abs(n[:, 0])), smoothstep(0.012, 0.006, np.abs(p[:, 0])) * (n[:, 2] > 0.3)
+        c = paint(np.tile(VEST, (len(p), 1)), VEST_SIDE, ws)
         c = paint(c, VEST_SEAM, 0.75 * vest_seams(p, n) * smoothstep(0.75, 0.6, np.abs(n[:, 0])))
-        return paint(c, VEST_TRIM, smoothstep(0.012, 0.006, np.abs(p[:, 0])) * (n[:, 2] > 0.3))  # zip tape
+        c = paint(c, VEST_TRIM, zw)  # zip tape
+        return encode(c, VEST, VEST_SIDE, ws + (1 - ws) * zw)   # the side panels and the tape are the dark second colour
 
     def boot_thickness(p, n):  # a thicker sole, and a roomier toe box
         return 0.022 + 0.008 * (p[:, 1] < 0.03) + 0.008 * smoothstep(0.05, 0.12, p[:, 2] - head["foot_l"][2])
@@ -514,7 +570,7 @@ def build(mpfb):
 
     shell(shorts, shorts_thickness, shorts_colour, "shorts", 6)
     shell(vest, vest_thickness, vest_colour, "vest", 4, subdiv=1, stiff=60, detail=lambda p, n: 0.009 * vest_seams(p, n),
-          rim_colour=VEST_TRIM)
+          rim_colour=np.append(VEST_TRIM / VEST_SIDE, 1.0))
     shell(boots, boot_thickness, boot_colour, "boots", 25, last=12, rim_colour=BOOT_TRIM)
 
     # ---- helmet: the scalp pushed out and smoothed into a shell, rim above the brow, lower at the back. Solid white ----
@@ -524,8 +580,8 @@ def build(mpfb):
     headw = W[:, bix["head"]]
     rim_y = lambda z: eye_c[1] + 0.045 - 0.075 * smoothstep(eye_c[2], eye_c[2] - 0.16, z)  # lower toward the back
     scalp = in_body & (headw > 0.9) & (y > rim_y(P[:, 2]))
-    shell(scalp, lambda p, n: np.full(len(p), 0.03), lambda p, n, q: np.tile(HELMET, (len(p), 1)), "helmet", 40,
-          rim_colour=HELMET * 0.86)
+    shell(scalp, lambda p, n: np.full(len(p), 0.03), lambda p, n, q: shade4(len(p)), "helmet", 40,
+          rim_colour=np.array([0.86, 0.86, 0.86, 0.0]))
 
     # ---- chin strap: black webbing in a Y round each ear (one strap in front of it, one behind) meeting at a slider
     #      under the lobe, then down along the jaw to a side-release buckle under the chin. The straps start up under
@@ -657,18 +713,167 @@ def build(mpfb):
             if j:
                 a = k + 2 * (j - 1)
                 ftris += [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
-    for name, pos, tris, colour in (("lens", lpos, ltris, LENS), ("frame", fpos, ftris, FRAME)):
+    for name, pos, tris in (("lens", lpos, ltris), ("frame", fpos, ftris)):
         pos, tris = np.array(pos), np.array(tris)
         w = np.zeros((len(pos), len(order)), dtype=np.float32)
         w[:, bix["head"]] = 1
-        add_part(name, pos, vertex_normals(pos, tris), np.tile(colour, (len(pos), 1)), w, tris)
+        add_part(name, pos, vertex_normals(pos, tris), shade4(len(pos)), w, tris)
+
+
+    # ================= v0.16: the rest of the wardrobe =================
+    # Each of these grows out of the same body surface as the vest does, so it bends with the skin it covers. A top is
+    # always a superset of the vest's patch of skin that is deleted, so whichever top is on, nothing shows through.
+    thighs = wsum("thigh_l", "thigh_r")
+    sgn_l = np.sign(head["upperarm_l"][0]) or 1.0
+
+    def arm_t(side):
+        """How far down the arm each point is: 0 at the shoulder joint, 1 at the elbow, 2 at the wrist."""
+        a, e, w = head["upperarm_" + side], head["lowerarm_" + side], head["hand_" + side]
+        d1, d2 = e - a, w - e
+        t1 = (P - a) @ d1 / (d1 @ d1)
+        t2 = (P - e) @ d2 / (d2 @ d2)
+        return np.where(t1 < 1, np.maximum(t1, 0), 1 + np.clip(t2, 0, 1.5))
+
+    t_arm = np.where(P[:, 0] * sgn_l > 0, arm_t("l"), arm_t("r"))
+    armv = in_body & (arm >= 0.45)
+
+    def neck_open(w, back, drop, front, rear=0.075):
+        line = nck[1] - back - drop * smoothstep(-0.02, 0.07, dz)
+        return ((P[:, 0] / w) ** 2 + (dz / np.where(dz > 0, front, rear)) ** 2 < 1) & (y > line)
+
+    def top_region(hem, neck, cut, neck_w=0.6):
+        m = in_body & (y > hem) & (thighs < 0.3) & (wsum("neck_01", "head") < neck_w) & ~(armv & (t_arm >= cut))
+        if neck is not None:
+            m &= ~neck
+        return largest_component(m, body_q)
+
+    vest_hole = vest & (ring_depth(vest, nb) >= 3)
+    flare = lambda p, lo, hi: smoothstep(waist_y - lo, waist_y - hi, p[:, 1])
+    hem_rim = np.array([0.8, 0.8, 0.8, 0.0])
+    chest_y2 = head["spine_03"][1] + 0.11
+
+    tee = top_region(waist_y - 0.09, neck_open(*fit["tee_neck"]), 0.55)
+    shell(tee, lambda p, n: 0.0075 + 0.006 * flare(p, 0.03, 0.09), lambda p, n, q: shade4(len(p)), "tee", 6, rim_colour=hem_rim)
+
+    def wet_colour(p, n, q):
+        side = smoothstep(0.6, 0.72, np.abs(n[:, 0])) * (p[:, 1] < chest_y2)
+        under = smoothstep(-0.45, -0.7, n[:, 1]) * (np.abs(p[:, 0]) > 0.15)
+        zip_ = np.exp(-(p[:, 0] / 0.006) ** 2) * (n[:, 2] > 0.3)
+        seam = np.exp(-((p[:, 1] - (chest_y2 - 0.03)) / 0.005) ** 2) * (n[:, 2] > -0.2)
+        out = shade4(len(p), (1 - 0.5 * zip_ - 0.3 * seam)[:, None])
+        out[:, 3] = np.maximum(side, under)
+        return out
+
+    wetsuit = top_region(waist_y - 0.09, None, 1.93, neck_w=0.8)
+    shell(wetsuit, lambda p, n: np.full(len(p), 0.0055), wet_colour, "wetsuit", 6, rim_colour=hem_rim)
+
+    def hoodie_colour(p, n, q):
+        d = np.maximum(np.abs(p[:, 0]) - 0.11, np.abs(p[:, 1] - waist_y) - 0.085)   # the kangaroo pocket's outline
+        front = (n[:, 2] > 0.35).astype(float)
+        k = 1 - 0.28 * np.exp(-(d / 0.004) ** 2) * front - 0.06 * (d < 0) * front
+        return shade4(len(p), k[:, None])
+
+    hoodie = top_region(waist_y - 0.05, neck_open(*fit["hoodie_neck"]), 1.93)
+    shell(hoodie, lambda p, n: 0.015 + 0.006 * flare(p, 0.03, 0.12), hoodie_colour, "hoodie", 6, rim_colour=hem_rim)
+    # the hood, down: a roll of cloth behind the neck, thickest at the nape and fading into the hoodie's back
+    hood = largest_component(in_body & (y > neck_y - 0.15) & (y < neck_y + 0.03) & (P[:, 2] < nck[2] + 0.005) & (np.abs(P[:, 0]) < 0.13)
+                             & (arm < 0.45) & (headw < 0.5), body_q)
+    shell(hood, lambda p, n: 0.015 + 0.045 * smoothstep(neck_y - 0.13, neck_y - 0.03, p[:, 1]) * smoothstep(0.13, 0.07, np.abs(p[:, 0])),
+          lambda p, n, q: shade4(len(p), 0.92), "hoodie", 30, stiff=20, rim_colour=hem_rim)
+    miss = {k: int((vest_hole & ~m).sum()) for k, m in (("tee", tee), ("wetsuit", wetsuit), ("hoodie", hoodie))}
+    assert not any(miss.values()), f"a top leaves the vest's skin hole uncovered: {miss}"
+
+    # ---- headwear. All of it is the scalp grown out into a shell, like the helmet, with the head bone's weights ----
+    scalp_h = in_body & (headw > 0.9)
+    hw0 = np.zeros((1, len(order)), np.float32)
+    hw0[0, bix["head"]] = 1
+
+    def on_head(mat, pos, tris, shade=1.0, t=0.0):
+        pos, tris = np.asarray(pos, float), np.asarray(tris, int)
+        add_part(mat, pos, vertex_normals(pos, tris), shade4(len(pos), shade, t), np.repeat(hw0, len(pos), 0), tris)
+
+    # a cap: a close dome with the rim just above the brow and the ears, and a curved peak
+    cap_rim = lambda z: eye_c[1] + 0.042 - 0.07 * smoothstep(eye_c[2] - 0.02, eye_c[2] - 0.16, z)
+    cinfo = {}
+    shell(largest_component(scalp_h & (y > cap_rim(P[:, 2])), body_q), lambda p, n: np.full(len(p), 0.011),
+          lambda p, n, q: shade4(len(p)), "cap", 30, stiff=10, rim_colour=np.array([0.75, 0.75, 0.75, 0.0]), info=cinfo)
+    fr = cinfo["rim"][np.abs(cinfo["rim"][:, 0]) < 0.012]
+    f0 = fr[np.argmax(fr[:, 2])]
+    us, vs = np.linspace(-1, 1, 15), np.linspace(0, 1, 6)
+    bp, bt = [], []
+    for v in vs:
+        for u in us:
+            x = u * 0.072
+            zb = furthest(2, x, 2, f0[1] - 0.012, f0[1] + 0.01)
+            zb = (f0[2] - 0.05 * u * u) if zb is None else zb
+            bp.append([x * (1 + 0.1 * v), f0[1] + 0.004 - 0.02 * v * v - 0.008 * u * u * v, zb + 0.004 + 0.09 * v * (1 - 0.3 * u * u)])
+    for j in range(len(vs) - 1):
+        for i in range(len(us) - 1):
+            a = j * len(us) + i
+            bt += [[a, a + 1, a + len(us)], [a + 1, a + len(us) + 1, a + len(us)]]
+    # the peak's underside is a sheet 3 mm below, so it has an edge
+    n0 = len(bp)
+    bp += [[q[0], q[1] - 0.003, q[2]] for q in bp]
+    bt += [[a + n0, c + n0, b + n0] for a, b, c in bt[:]]
+    on_head("cap", bp, bt, 0.85)
+
+    # a bucket hat: a crown a little lower than the cap's, level all round, and a brim that droops
+    hat_rim = lambda z: eye_c[1] + 0.034 - 0.045 * smoothstep(eye_c[2] - 0.02, eye_c[2] - 0.16, z)
+    hinfo = {}
+    shell(largest_component(scalp_h & (y > hat_rim(P[:, 2])), body_q), lambda p, n: np.full(len(p), 0.014),
+          lambda p, n, q: shade4(len(p)), "hat", 30, stiff=10, rim_colour=np.array([0.8, 0.8, 0.8, 0.0]), info=hinfo)
+    r = hinfo["rim"]
+    ctr = np.array([r[:, 0].mean(), 0, r[:, 2].mean()])
+    ang = np.arctan2(r[:, 0] - ctr[0], r[:, 2] - ctr[2])
+    r = r[np.argsort(ang)]
+    out_d = r - ctr
+    out_d[:, 1] = 0
+    out_d /= np.linalg.norm(out_d, axis=1, keepdims=True)
+    droop = 0.006 + 0.012 * np.maximum(np.abs(out_d[:, 2]), 0.3 * np.abs(out_d[:, 0]))
+    rin_t, rin_b = r + [0, 0.002, 0], r + [0, -0.004, 0]
+    rout_t = r + out_d * 0.048 + np.stack([0 * droop, -droop, 0 * droop], 1)
+    rout_b = rout_t + [0, -0.004, 0]
+    m = len(r)
+    bp = np.vstack([rin_t, rout_t, rout_b, rin_b])
+    bt = []
+    for k, sh in enumerate((1.0, 0.9, 0.7)):   # the top of the brim, its edge, its underside
+        for i in range(m):
+            a, b = k * m + i, k * m + (i + 1) % m
+            bt += [[a, a + m, b], [b, a + m, b + m]] if k != 1 else [[a, b, a + m], [b, b + m, a + m]]
+    on_head("hat", bp, bt, 1.0)
+
+    # hair. The strands are a shade that runs in streaks
+    rng = np.random.default_rng(16)
+
+    def hair_shade(p, n, q):
+        k = 0.74 + 0.26 * (0.5 + 0.5 * np.sin(p[:, 0] * 210 + p[:, 2] * 90)) + 0.08 * (rng.random(len(p)) - 0.5)
+        return shade4(len(p), np.clip(k, 0, 1)[:, None])
+
+    near_ear = (np.abs(P[:, 0]) > ear[0] - 0.03) & (np.abs(y - ear[1]) < 0.055) & (np.abs(P[:, 2] - ear[2]) < 0.055)
+    # short hair: a hairline across the forehead that runs back and down at the temples, over the top of the ears, and
+    # low at the nape
+    scalp_hair = in_body & (headw > 0.5) & (y > eye_c[1] - 0.12)
+    hair_rim = (lambda x, z: eye_c[1] + 0.052 - 0.07 * smoothstep(0.035, 0.07, np.abs(x)) - 0.11 * smoothstep(eye_c[2] - 0.02, eye_c[2] - 0.15, z))
+    hair_edge = np.array([0.9, 0.9, 0.9, 0.0])
+    shell(largest_component(scalp_hair & (y > hair_rim(P[:, 0], P[:, 2])) & ~near_ear, body_q), lambda p, n: np.full(len(p), 0.011),
+          hair_shade, "hair", 20, stiff=5, rim_colour=hair_edge)
+    # long hair: the same scalp (parted a little higher), tucked behind the ears, and a curtain down the back. The curtain
+    # below the neck is its own part (hairtail), so a hood can take it
+    long_rim = (lambda x, z: eye_c[1] + 0.06 - 0.06 * smoothstep(0.04, 0.075, np.abs(x)) - 0.17 * smoothstep(eye_c[2] - 0.02, eye_c[2] - 0.16, z))
+    shell(largest_component(scalp_hair & (y > long_rim(P[:, 0], P[:, 2])) & ~near_ear, body_q), lambda p, n: np.full(len(p), 0.017), hair_shade, "hairlong", 20,
+          stiff=5, rim_colour=hair_edge)
+    zlim = nck[2] - 0.01 + (ear[2] - nck[2]) * smoothstep(neck_y + 0.05, neck_y + 0.12, y)
+    curtain = in_body & (P[:, 2] < zlim) & (y < eye_c[1] - 0.05) & (y > neck_y - 0.3) & (np.abs(P[:, 0]) < 0.11) & (arm < 0.45) & (thighs < 0.3)
+    for mat, part in (("hairlong", curtain & (y >= neck_y + 0.01)), ("hairtail", curtain & (y < neck_y + 0.03))):
+        shell(largest_component(part, body_q), lambda p, n: 0.017 + 0.011 * smoothstep(eye_c[1], neck_y, p[:, 1]), hair_shade, mat, 20, stiff=20, rim_colour=hair_edge)
+    add_part("eyes", *eyes)
 
     # numbers the game's pose code uses to put the soles on the board
     fl = in_body & (wsum("foot_l", "ball_l") > 0.5)
     fwd = P[fl, 2] - head["foot_l"][2]
     extras = {"ankleHeight": float(head["foot_l"][1]), "toeReach": float(fwd.max()), "heelReach": float(-fwd.min()),
               "soleDepth": float(-parts["boots"][0][:, 1].min()),  # how far the boots' soles stand below the feet
-              "height": float(P[body_v, 1].max()), "source": "MakeHuman base mesh (CC0) via MPFB2, built by tools/build_rider.py"}
+              "height": float(P[body_v, 1].max()), "body": which, "source": "MakeHuman base mesh (CC0) via MPFB2, built by tools/build_rider.py"}
     return order, rig, head, parts, extras
 
 
@@ -729,7 +934,8 @@ def write_glb(path, order, rig, head, parts, extras):
         prim = {"attributes": {
             "POSITION": add(pos.astype(np.float32), 5126, "VEC3", 34962, minmax=True),
             "NORMAL": add(nrm.astype(np.float32), 5126, "VEC3", 34962),
-            "COLOR_0": add(np.hstack([np.clip(np.round(col * 255), 0, 255), np.full((len(col), 1), 255)]).astype(np.uint8),
+            "COLOR_0": add((np.clip(np.round(col * 255), 0, 255) if col.shape[1] == 4 else
+                            np.hstack([np.clip(np.round(col * 255), 0, 255), np.full((len(col), 1), 255)])).astype(np.uint8),
                            5121, "VEC4", 34962, norm=True),
             "JOINTS_0": add(top.astype(np.uint8), 5121, "VEC4", 34962),
             "WEIGHTS_0": add(q.astype(np.uint8), 5121, "VEC4", 34962, norm=True)},
@@ -754,19 +960,52 @@ def write_glb(path, order, rig, head, parts, extras):
     return glb
 
 
+# puff.c's inflate, in a few lines of JavaScript: the asset is stored deflated, and window.<var> hands out the glTF
+# binary as base64 text (the boat's crew reads it that way, js/07-boat.js), inflated the first time it is read.
+INFLATE_JS = r"""var LB=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258],LE=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0],
+DB=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577],DE=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13],
+CO=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+function inflate(src,n){var out=new Uint8Array(n),op=0,ip=0,bb=0,bc=0,fl,fd;
+function bits(k){while(bc<k){bb|=src[ip++]<<bc;bc+=8;}var v=bb&((1<<k)-1);bb>>>=k;bc-=k;return v;}
+function build(l,m){var c=new Uint16Array(16),s=new Uint16Array(m),o=new Uint16Array(16),i;for(i=0;i<m;i++)c[l[i]]++;c[0]=0;for(i=1;i<15;i++)o[i+1]=o[i]+c[i];for(i=0;i<m;i++)if(l[i])s[o[l[i]]++]=i;return{c:c,s:s};}
+function dec(h){var code=0,first=0,idx=0;for(var len=1;len<16;len++){code|=bits(1);var c=h.c[len];if(code-c<first)return h.s[idx+(code-first)];idx+=c;first+=c;first<<=1;code<<=1;}throw new Error('inflate');}
+for(var last=0;!last;){last=bits(1);var t=bits(2),lh,dh,i,l,s;
+if(t===0){bb=0;bc=0;var len=src[ip]|src[ip+1]<<8;ip+=4;while(len--)out[op++]=src[ip++];continue;}
+if(t===1){if(!fl){l=new Uint8Array(288);for(i=0;i<144;i++)l[i]=8;for(;i<256;i++)l[i]=9;for(;i<280;i++)l[i]=7;for(;i<288;i++)l[i]=8;fl=build(l,288);fd=build(new Uint8Array(30).fill(5),30);}lh=fl;dh=fd;}
+else{var nl=bits(5)+257,nd=bits(5)+1,nc=bits(4)+4;l=new Uint8Array(320);for(i=0;i<nc;i++)l[CO[i]]=bits(3);var ch=build(l.subarray(0,19),19);l=new Uint8Array(320);
+for(i=0;i<nl+nd;){s=dec(ch);if(s<16)l[i++]=s;else{var pv=0,rp;if(s===16){pv=l[i-1];rp=3+bits(2);}else if(s===17)rp=3+bits(3);else rp=11+bits(7);while(rp--)l[i++]=pv;}}
+lh=build(l.subarray(0,nl),nl);dh=build(l.subarray(nl,nl+nd),nd);}
+for(;;){s=dec(lh);if(s<256)out[op++]=s;else if(s===256)break;else{s-=257;var ln=LB[s]+bits(LE[s]),ds=dec(dh),d=DB[ds]+bits(DE[ds]);while(ln--){out[op]=out[op-d];op++;}}}}
+return out;}
+"""
+
+
+def write_js(path, var, glb, note):
+    z = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = z.compress(glb) + z.flush()
+    path.write_text(
+        "// Generated by tools/build_rider.py: " + note + " Body: MakeHuman base mesh and MPFB2 rig (CC0).\n"
+        "// Stored deflated; window." + var + " is the glTF binary as base64 text, inflated the first time it is read.\n"
+        "(function(){\nvar Z='" + base64.b64encode(packed).decode() + "';\n" + INFLATE_JS +
+        "var raw=null;\nObject.defineProperty(window,'" + var + "',{configurable:true,get:function(){if(raw===null){\n"
+        "var b=inflate(Uint8Array.from(atob(Z),function(c){return c.charCodeAt(0);})," + str(len(glb)) + "),s='';\n"
+        "for(var i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));raw=btoa(s);}return raw;}});\n})();\n")
+    return len(packed)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mpfb", required=True, help="path to a clone of github.com/makehumancommunity/mpfb2")
     ap.add_argument("--out", default=str(ROOT / "assets"))
+    ap.add_argument("--body", default="A", choices=sorted(BODIES), help="A is the crew's rider (assets/rider.js), B the second build (assets/rider-b.js)")
     args = ap.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    order, rig, head, parts, extras = build(args.mpfb)
-    glb = write_glb(out / "rider.glb", order, rig, head, parts, extras)
-    (out / "rider.js").write_text("// Generated by tools/build_rider.py: the rider model (assets/rider.glb) as base64, so the game\n"
-                                  "// can load it from disk without a web server. Body: MakeHuman base mesh and MPFB2 rig (CC0).\n"
-                                  "window.WAKE_RIDER_GLB='" + base64.b64encode(glb).decode() + "';\n")
+    order, rig, head, parts, extras = build(args.mpfb, args.body)
+    stem, var = ("rider", "WAKE_RIDER_GLB") if args.body == "A" else ("rider-" + args.body.lower(), "WAKE_RIDER_GLB_" + args.body)
+    glb = write_glb(out / (stem + ".glb"), order, rig, head, parts, extras)
+    packed = write_js(out / (stem + ".js"), var, glb, "the rider model (assets/" + stem + ".glb), deflated and as base64,")
     tri = sum(len(p[4]) for p in parts.values())
-    print(f"{len(order)} bones, {tri} triangles, {len(glb) / 1024:.0f} KB glb; height {extras['height']:.2f} m")
+    print(f"body {args.body}: {len(order)} bones, {tri} triangles, {len(glb) / 1024:.0f} KB glb, {packed / 1024:.0f} KB deflated; height {extras['height']:.2f} m")
     for k, p in parts.items():
         print(f"  {k:<8} {len(p[0]):>6} verts {len(p[4]):>6} tris")

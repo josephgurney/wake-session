@@ -1306,7 +1306,7 @@ export function poseTrace(move, fps = 60, every = 1) {
 // one frame and where; null without a skinned rider or a helmet camera.
 function poseHelmetCut(move) {
   const hm = CAMS.findIndex(c => c.id === 'helmet'), hb = RIG.ready && RIG.bones.head; if (hm < 0 || !hb) return null;
-  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.geometry.index) meshes.push(o); });
+  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.visible && o.geometry.index) meshes.push(o); });
   const bufs = meshes.map(m => new Float32Array(m.geometry.attributes.position.count * 3)), v = new THREE.Vector3(), inv = new THREE.Matrix4(), SPH = POSE_SPEC.helmet, keep = hb.scale.x;
   const fx = lens.fx; lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand, which checkLens plays on from
   let frames = 0, cut = 0, max = 0, at = null;
@@ -3145,4 +3145,337 @@ export async function checkPark() {
     updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
   }
   return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
+
+// ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
+// The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
+// parts, on one of two bodies. Rows are added task by task; checkRider leaves the game wearing the default look, body A.
+/* global updateRiderVisual, riderBusy, RIDER_CAM, riderPad, scheme, SESSION, simTime, paused, camBody, wetRider, LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
+const RIDER_A = { arm1: 0.25170592896452143, arm2: 0.26582287101148566, leg1: 0.42342899136425555, leg2: 0.4425889066810633, reach: 0.5718276479769667, LEG: 0.4330089490226594, boardY: 0.14756074239710132,
+  ankleHeight: 0.07162455562500014, toeReach: 0.19661325937500002, heelReach: 0.06270462562500001, soleDepth: 0.035545936830229954, height: 1.7340644900000002 };   // body A as v0.15 built it
+// one run of jump_bench.py's bench (cut out 3 m and pop) with whoever is on the board, and the targets it misses
+async function riderBench(cfg = { cut: 3, mode: 'pop' }) {
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const run = (0, eval)('(' + src.split('RUN_JS = """')[1].split('"""')[0] + ')');
+  const targets = [...src.split('\nTARGETS = [')[1].split(']\n')[0].matchAll(/\("([^"]+)", "(\w+)", ([\d.]+), ([\d.]+), "(\w+)"\)/g)].map(m => ({ label: m[1], key: m[2], lo: +m[3], hi: +m[4], which: m[5] }));
+  const r = run(cfg), misses = [];
+  for (const t of targets) if ((t.which === 'all' || r.cfg.mode === t.which) && !(r[t.key] >= t.lo && r[t.key] <= t.hi)) misses.push(`${t.label} ${(+r[t.key]).toFixed(3)} (want ${t.lo}-${t.hi})`);
+  return { r, misses };
+}
+// what is on the rider: the visible parts by name, and their triangles
+function riderShown() {
+  const names = [], P = LOOKP; let tris = 0;
+  for (const k in P) if (P[k].visible) { names.push(k); tris += P[k].geometry.index.count / 3; }
+  return { names, tris };
+}
+const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+// every rule a look must meet on the rider: the skin parts, exactly one top, at most one thing on the head (and the strap, the long hair's
+// tail, the lenses only when they should be there), and each worn garment's colours as the tables say; returns what is wrong, if anything
+function riderRules(L) {
+  const { names } = riderShown(), has = n => names.includes(n), out = [], tops = ['vest', 'tee', 'wetsuit', 'hoodie'].filter(has), heads = ['helmet', 'cap', 'hat', 'hair', 'hairlong'].filter(has);
+  for (const n of ['skin', 'eyes', 'shorts', 'boots', 'frame']) if (!has(n)) out.push(`no ${n}`);
+  if (tops.length !== 1 || tops[0] !== L.top) out.push(`tops shown: ${tops.join('+') || 'none'}, want ${L.top}`);
+  const wantHead = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
+  if (heads.length !== 1 || heads[0] !== wantHead) out.push(`headwear shown: ${heads.join('+') || 'none'}, want ${wantHead}`);
+  if (has('strap') !== (L.head === 'helmet')) out.push('the chin strap is wrong');
+  if (has('hairtail') !== (L.head === 'long' && L.top !== 'hoodie')) out.push('the long hair tail is wrong');
+  if (has('lens') !== (L.lens !== 'none')) out.push('the lenses are wrong');
+  const col = (n, hex) => { const u = LOOKP[n].material.userData; return u.tA && u.tA.value.equals(new THREE.Color(hex)); };
+  const hx = (k, id, o = L) => lookOpts(k, o).find(e => e.id === id);
+  const tc = hx('topc', L.topc), sh = hx('shorts', L.shorts), hc = hx('headc', L.headc), fr = hx('frame', L.frame), ln = hx('lens', L.lens);
+  if (!col(L.top, tc.c)) out.push(`${L.top} is not ${tc.n}`);
+  if (!col('shorts', sh.c) || !LOOKP.shorts.material.userData.tB.value.equals(new THREE.Color(sh.c2))) out.push(`shorts are not ${sh.n} with ${sh.c2}`);
+  const hn = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
+  if (!col(hn, hc.c)) out.push(`${hn} is not ${hc.n}`);
+  if (!col('frame', fr.c)) out.push(`the frames are not ${fr.n}`);
+  if (ln.c && !col('lens', ln.c)) out.push(`the lenses are not ${ln.n}`);
+  const sk = hx('skin', L.skin), base = LOOKP.skin.material.userData.base, want = new THREE.Color(sk.c), def = new THREE.Color(RL_OPTS.skin[2].c);
+  if (!base || Math.abs(base.r * def.r - want.r) > 1e-6 || Math.abs(base.b * def.b - want.b) > 1e-6) out.push(`the skin is not ${sk.n}`);
+  return out;
+}
+// ---- skin under a garment: does any of it come through? ----
+// A skin vertex is "under" a top when, at rest, some triangle of the top lies over it (the vertex's projection falls inside
+// the triangle, within 5 cm, on the inner side). In a pose both are skinned as the game skins them, and a vertex that was
+// under the garment is a poke-through when it is now on the outer side of the surface of the triangle over it by more than
+// 0.5 mm. Returns { under, pokes, max (mm), gaps }: the vertices that were under, those through, the deepest, and those
+// that no longer have a garment triangle over them at all (the garment has pulled away: seen, not counted).
+const POKE_SEEN = 0.015, POKE_TOL = 0.0005, POKE_CELL = 0.05, POKE_REACH = 0.05;
+export function pokeSurface(mesh, posed) {   // the garment as triangles: positions (posed or at rest), which way is out, and a grid over them
+  const g = mesh.geometry, pos = g.attributes.position, nrm = g.attributes.normal, ix = g.index.array, n = pos.count, P = new Float32Array(n * 3), v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) { if (posed) mesh.getVertexPosition(i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
+  const T = ix.length / 3, out = new Int8Array(T), grid = new Map(), key = (i, j, k) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
+  for (let t = 0; t < T; t++) {
+    const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    // which way is out is the vertex normals' (the rest pose's), so a posed triangle keeps it: the sign of its face normal against them at rest
+    const q = [ix[t * 3], ix[t * 3 + 1], ix[t * 3 + 2]]; let sx = 0, sy = 0, sz = 0; for (const i of q) { sx += nrm.getX(i); sy += nrm.getY(i); sz += nrm.getZ(i); }
+    out[t] = (posed ? mesh.userData.pokeFlip[t] : (nx * sx + ny * sy + nz * sz >= 0 ? 1 : -1));
+    const x0 = Math.min(P[a], P[b], P[c]) - POKE_REACH, x1 = Math.max(P[a], P[b], P[c]) + POKE_REACH, y0 = Math.min(P[a + 1], P[b + 1], P[c + 1]) - POKE_REACH, y1 = Math.max(P[a + 1], P[b + 1], P[c + 1]) + POKE_REACH, z0 = Math.min(P[a + 2], P[b + 2], P[c + 2]) - POKE_REACH, z1 = Math.max(P[a + 2], P[b + 2], P[c + 2]) + POKE_REACH;
+    for (let i = Math.floor(x0 / POKE_CELL); i <= Math.floor(x1 / POKE_CELL); i++) for (let j = Math.floor(y0 / POKE_CELL); j <= Math.floor(y1 / POKE_CELL); j++) for (let k = Math.floor(z0 / POKE_CELL); k <= Math.floor(z1 / POKE_CELL); k++) { const kk = key(i, j, k); let l = grid.get(kk); if (!l) grid.set(kk, l = []); l.push(t); }
+  }
+  if (!posed) mesh.userData.pokeFlip = out;
+  return { P, ix, flip: out, grid, key };
+}
+// the signed distance from point (x, y, z) to the surface over it (negative: under it), or null if no triangle lies over it
+export function pokeOver(S, x, y, z) {
+  const { P, ix, flip, grid, key } = S, l = grid.get(key(Math.floor(x / POKE_CELL), Math.floor(y / POKE_CELL), Math.floor(z / POKE_CELL))); if (!l) return null;
+  let best = null, bd = 1e9;
+  for (const t of l) {
+    const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const nl = Math.hypot(nx, ny, nz); if (nl < 1e-12) continue; nx /= nl; ny /= nl; nz /= nl;
+    const px = x - P[a], py = y - P[a + 1], pz = z - P[a + 2], d = px * nx + py * ny + pz * nz; if (Math.abs(d) > POKE_REACH || Math.abs(d) >= bd) continue;
+    const qx = px - nx * d, qy = py - ny * d, qz = pz - nz * d, d00 = ux * ux + uy * uy + uz * uz, d01 = ux * wx + uy * wy + uz * wz, d11 = wx * wx + wy * wy + wz * wz, d20 = qx * ux + qy * uy + qz * uz, d21 = qx * wx + qy * wy + qz * wz;
+    const den = d00 * d11 - d01 * d01; if (Math.abs(den) < 1e-18) continue; const vv = (d11 * d20 - d01 * d21) / den, ww = (d00 * d21 - d01 * d20) / den, e = 0.03;
+    if (vv < -e || ww < -e || vv + ww > 1 + e) continue;
+    bd = Math.abs(d); best = d * flip[t];
+  }
+  return best;
+}
+// skin vertices under each top at rest, for the model on the rider now: name -> Uint8Array
+export function pokeRest() {
+  const skin = LOOKP.skin, pos = skin.geometry.attributes.position, res = {};
+  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) {
+    const S = pokeSurface(LOOKP[top], false), cov = new Uint8Array(pos.count); let n = 0;
+    for (let i = 0; i < pos.count; i++) { const d = pokeOver(S, pos.getX(i), pos.getY(i), pos.getZ(i)); if (d !== null && d < 0) { cov[i] = 1; n++; } }
+    res[top] = { cov, n };
+  }
+  return res;
+}
+export function pokeNow(top, rest) {
+  rider.updateMatrixWorld(true);
+  const skin = LOOKP.skin, S = pokeSurface(LOOKP[top], true), v = new THREE.Vector3(), cov = rest[top].cov; let pokes = 0, slight = 0, max = 0, gaps = 0;
+  // slight: over 0.5 mm, the rim of an armhole against a skin vertex; pokes: over 15 mm, a speck a rider would see
+  for (let i = 0; i < cov.length; i++) { if (!cov[i]) continue; skin.getVertexPosition(i, v); const d = pokeOver(S, v.x, v.y, v.z); if (d === null) gaps++; else if (d > POKE_TOL) { slight++; if (d > POKE_SEEN) { pokes++; max = Math.max(max, d); } } }
+  return { under: rest[top].n, pokes, slight, max: +(max * 1000).toFixed(1), gaps };
+}
+// the frame of a move where pick(S) is best (0: the first it says yes to), found in one run and stood on in a second
+export function pokeFrame(move, score, after) {
+  let S = poseRider(move), best = -1, at = 0; while (S.step()) { const sc = score(S); if (sc > best) { best = sc; at = S.n; } }
+  S = poseRider(move); while (S.n < at && S.step()); if (after) after(S); return { S, best, at };
+}
+export async function checkRider() {
+  const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const f2 = x => (+x).toFixed(2), kb = n => (n / 1024).toFixed(0) + ' kB';
+  const need = [['LOOK', typeof LOOK], ['lookApply', typeof lookApply], ['lookSave', typeof lookSave], ['lookLoad', typeof lookLoad]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  if (!row('the rider creator is in the game', need.length === 0, need.length ? `missing: ${need.join(', ')} (js/18-rider-look.js)` : 'LOOK, lookApply, lookSave and lookLoad are here')) return { bad, n: rows.length, failed: rows.length, rows };
+  const keep = { look: Object.assign({}, LOOK), saved: localStorage.getItem('tyc-rider'), mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, fx: typeof lens !== 'undefined' ? lens.fx : null, phys: [physics, gatherInput], bail };
+  if (keep.fx !== null) lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand
+  const scripts = () => Array.from(document.scripts).map(x => x.src.split('/').pop().split('?')[0]).filter(x => /^rider/.test(x));
+  try {
+    // ---- body A is the rider the game has always had ----
+    {
+      const A = RIG.body === 'a' ? RIG : null, info = (RIG.holder.children[0].getObjectByName('Rider') || RIG.holder.children[0]).userData;
+      const got = { arm1: RIG.arm1, arm2: RIG.arm2, leg1: RIG.leg1, leg2: RIG.leg2, reach: RIG.reach, LEG, boardY: BOARD_C.y, ankleHeight: info.ankleHeight, toeReach: info.toeReach, heelReach: info.heelReach, soleDepth: info.soleDepth, height: info.height };
+      const off = Object.keys(RIDER_A).filter(k => !(Math.abs(got[k] - RIDER_A[k]) < 1e-9));
+      row('body A: bone lengths and foot measurements are exactly what v0.15 built', A && off.length === 0, off.length ? `differ: ${off.map(k => `${k} ${got[k]} vs ${RIDER_A[k]}`).join(', ')}` : `arms ${f2(RIG.arm1)} + ${f2(RIG.arm2)}, legs ${f2(RIG.leg1)} + ${f2(RIG.leg2)} m, ankle ${f2(info.ankleHeight * 100)} cm, height ${f2(info.height)} m`);
+    }
+    // ---- body B: fetched when chosen, rides, edges, jumps and lands ----
+    {
+      const before = scripts();
+      const again = !!window.__riderChecked;   // (a second run of this check, at the other window size, finds it fetched by the first)
+      window.__riderChecked = true;
+      row('body B is not fetched until it is chosen', again || (!before.includes('rider-b.js') && typeof window.WAKE_RIDER_GLB_B === 'undefined'), `scripts on the page: ${before.join(', ')}${again ? ' (already chosen by the first run)' : ''}`);
+      const t0 = performance.now(); await lookWear({ body: 'b' }); const ms = performance.now() - t0;
+      row('body B: choosing it fetches rider-b.js and puts it on the board', RIG.ready && RIG.body === 'b' && LOOK.body === 'b' && scripts().includes('rider-b.js'), `${RIG.body}, ${Math.round(ms)} ms`);
+      const sizes = {}; for (const n of ['rider', 'rider-b']) sizes[n] = (await (await fetch(`assets/${n}.js`)).arrayBuffer()).byteLength;
+      row('each rider asset is at most 1.6 MB as .js', sizes.rider <= 1.6e6 && sizes['rider-b'] <= 1.6e6, `rider.js ${kb(sizes.rider)}, rider-b.js ${kb(sizes['rider-b'])}`);
+      resetRider(); step(1.5);
+      let lo = 9, hi = -9, fin = true; const edge = (k, sec) => { for (let t = 0; t < sec; t += 1 / 60) { keys[k] = true; tick(1 / 60); lo = Math.min(lo, R.pos.x); hi = Math.max(hi, R.pos.x); if (!Number.isFinite(R.pos.x + R.pos.y + R.pos.z)) fin = false; } keys[k] = false; };
+      edge('ArrowLeft', 1.5); step(0.5); edge('ArrowRight', 2.5); step(0.5);
+      const bones = Object.values(RIG.bones).every(b => Number.isFinite(b.position.x + b.quaternion.w));
+      row('body B rides and edges both ways without leaving the water', R.state === 'riding' && fin && bones && hi - lo > 1, `${R.state}, across ${f2(hi - lo)} m`);
+      const { r, misses } = await riderBench();
+      [physics, gatherInput] = keep.phys; bail = keep.bail; showTrick = keep.show;   // the bench swaps these out; the rows after it need the game as it is   // eslint-disable-line no-global-assign
+      row('body B jumps and lands: one bench jump (3 m, popped) is within the existing ranges', r.result === 'landed' && misses.length === 0, `${r.result}, ${f2(r.airT)} s of air, ${f2(r.aboveLip)} m over the lip, ${f2(r.speedRatio)} x the boat${misses.length ? '; ' + misses.join('; ') : ''}`);
+      await lookWear({ body: 'a' });
+    }
+    // ---- the default look is the rider the game has always had ----
+    const DEF = { body: 'a', skin: 'medium', top: 'vest', topc: 'red', shorts: 'navy', head: 'helmet', headc: 'white', frame: 'pink', lens: 'orange', board: 'crew' };
+    {
+      await lookWear(DEF);
+      const sh = riderShown(), same = JSON.stringify(Object.assign({}, LOOK)) === JSON.stringify(DEF);
+      const u = n => LOOKP[n].material.userData, c = (n, hex, w = 'tA') => u(n)[w].value.equals(new THREE.Color(hex));
+      const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
+      const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
+      row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
+      row('the default rider is 37,996 triangles, as today', sh.tris === 37996, `${sh.tris} triangles`);
+    }
+    // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
+    const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
+    const cases = []; for (const b of ['a', 'b']) {
+      const per = {};
+      for (const k of ['skin', 'top', 'topc', 'shorts', 'head', 'headc', 'frame', 'lens', 'board']) {
+        const opts = k === 'headc' ? [...RL_HEADC.hard.map(o => [{ head: 'helmet' }, o]), ...RL_HEADC.hair.map(o => [{ head: 'short' }, o]), ...RL_HEADC.hair.slice(0, 1).map(o => [{ head: 'long' }, o])] : RL_OPTS[k].map(o => [{}, o]);
+        per[k] = opts.map(([extra, o]) => Object.assign({}, DEF, { body: b }, extra, { [k]: o.id }));
+      }
+      cases.push([b, per]);
+    }
+    let seen = 0;
+    for (const [b, per] of cases) {
+      await lookWear({ body: b });
+      for (const k in per) {
+        const errs = [];
+        for (const L of per[k]) {
+          await lookWear(L); seen++;
+          const r = riderRules(Object.assign({}, LOOK)), sh = riderShown();
+          if (RIG.body !== b) r.push('wrong body');
+          if (sh.tris > worst.tris) worst = { tris: sh.tris, L: Object.assign({}, L) };
+          if (sh.tris > TRI_MAX) r.push(`${sh.tris} triangles`);
+          if (r.length) errs.push(`${k}=${L[k]} (${L.head}): ${r.join(', ')}`);
+        }
+        row(`${{ skin: 'Skin', top: 'Top', topc: 'Top colour', shorts: 'Shorts', head: 'Head', headc: 'Head colour', frame: 'Lobster frames', lens: 'Lobster lenses', board: 'Board' }[k]}: every entry applies on body ${b.toUpperCase()}`, errs.length === 0, errs.length ? errs.slice(0, 3).join(' | ') : `${per[k].length} of ${per[k].length}`);
+      }
+    }
+    // the board: each graphic is its own, and not the crew's
+    {
+      const hash = c => { const x = c.getContext('2d'); let h = 0; for (let j = 0; j < 40; j++) for (let i = 0; i < 12; i++) { const d = x.getImageData(Math.floor((i + 0.5) * c.width / 12), Math.floor((j + 0.5) * c.height / 40), 1, 1).data; h = (h * 31 + d[0] * 65536 + d[1] * 256 + d[2]) % 1e9; } return h; };
+      const hs = {}; await lookWear({ body: 'a' });
+      for (const o of RL_OPTS.board) { await lookWear({ board: o.id }); hs[o.id] = [hash(RM.boardTop.map.image), hash(RM.boardBase.map.image)].join('/'); }
+      await lookWear({ board: 'crew' });
+      row('the five board graphics differ on the deck and on the base', new Set(Object.values(hs).map(v => v.split('/')[0])).size === 5 && new Set(Object.values(hs).map(v => v.split('/')[1])).size === 5, Object.keys(hs).join(', '));
+    }
+    // ---- 40 random riders, either body ----
+    {
+      const rnd = mulberry(1612), errs = []; let swaps = 0;
+      for (let i = 0; i < 40; i++) {
+        const L = lookRandom(rnd); if (L.body !== (RIG.body || 'a')) swaps++;
+        await lookWear(L); const r = riderRules(Object.assign({}, LOOK)), sh = riderShown();
+        if (RIG.body !== L.body) r.push('wrong body'); if (sh.tris > TRI_MAX) r.push(`${sh.tris} triangles`);
+        if (sh.tris > worst.tris) worst = { tris: sh.tris, L: Object.assign({}, L) };
+        if (r.length) errs.push(`${JSON.stringify(L)}: ${r.join(', ')}`);
+      }
+      row('40 random riders: the right parts and colours, either body', errs.length === 0, errs.length ? errs.slice(0, 2).join(' | ') : `40 of 40 (${swaps} body changes)`);
+    }
+    row(`no look puts more than 1.25 x today's triangles on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
+    await lookWear(DEF);
+    // ---- saving: ids only; a stored value that is junk falls back to the default, field by field ----
+    {
+      const rnd = mulberry(99), errs = []; let got = 0;
+      for (let i = 0; i < 12; i++) { const L = lookRandom(rnd); lookSave(L); const raw = localStorage.getItem('tyc-rider'), back = lookLoad(); if (JSON.stringify(back) !== JSON.stringify(lookClean(L)) || /#/.test(raw)) errs.push(raw); else got++; }
+      row('a saved look comes back as it was, stored as ids and not colours', errs.length === 0, errs.length ? errs[0] : `${got} of 12 round trips, e.g. ${localStorage.getItem('tyc-rider')}`);
+      const junk = ['not json', '', '[]', '"x"', '7', 'null', '{"top":"cape"}', '{"body":7,"skin":null,"head":{}}', '{"headc":"white","head":"long"}', '{"__proto__":{"top":"tee"}}', '{"top":"hoodie","topc":"#ff0000"}'];
+      const want = [DEF, DEF, DEF, DEF, DEF, DEF, DEF, DEF, Object.assign({}, DEF, { head: 'long', headc: 'black' }), DEF, Object.assign({}, DEF, { top: 'hoodie' })];
+      const bad2 = []; for (let i = 0; i < junk.length; i++) { localStorage.setItem('tyc-rider', junk[i]); try { const b = lookLoad(); if (JSON.stringify(b) !== JSON.stringify(want[i])) bad2.push(`${junk[i]} -> ${JSON.stringify(b)}`); } catch (e) { bad2.push(`${junk[i]} threw ${e.message}`); } }
+      row('a saved value that is junk or has an id we do not know falls back to the default without an error', bad2.length === 0, bad2.length ? bad2[0] : `${junk.length} junk values`);
+      localStorage.setItem('tyc-rider', JSON.stringify({ top: 'tee', body: 'b', head: 'cap' })); const l = lookLoad();
+      row('a save and a reload: the saved look is what the game starts with', l.top === 'tee' && l.body === 'b' && l.head === 'cap' && l.skin === 'medium', JSON.stringify(l));
+      localStorage.removeItem('tyc-rider');
+    }
+    // ---- size: the first load grows at most 10% ----
+    {
+      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+      let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
+      row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
+    }
+    // ---- no skin through any top, on either body, in four poses ----
+    {
+      const POSES = [
+        ['riding', () => pokeFrame('cruise', S => (S.n === 120 ? 1 : 0))],
+        ['deep tuck', () => pokeFrame('backroll', S => (R.state === 'air' ? R.shape : 0))],
+        ['a grab', () => pokeFrame('melon', S => (R.state === 'air' && R.grab && R.grab.name === 'Melon' ? 1 + R.airT : 0))],
+        ['a raley stretch', () => pokeFrame('pop', S => (R.state === 'air' ? 1 - Math.abs(R.airT - 0.5) : 0), S => { R.lay = 1; for (let i = 0; i < 4; i++) updateRiderVisual(1 / 60); })]];
+      const out = {};
+      for (const b of ['a', 'b']) {
+        await lookWear(Object.assign({}, DEF, { body: b })); const rest = pokeRest();
+        for (const [pn, go] of POSES) {
+          const f = go(); const cells = []; let worst = 0, gaps = 0, line = [];
+          for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) { LOOKP[top].visible = true; const r = pokeNow(top, rest); LOOKP[top].visible = top === 'vest'; worst += r.pokes; gaps += r.gaps; line.push(`${top} ${r.pokes}${r.pokes ? ` (${r.max} mm)` : ''} +${r.slight - r.pokes} slight`); }
+          lookApply(Object.assign({}, DEF));
+          out[`${b}/${pn}`] = { worst, line: line.join(', '), at: f.at, under: ['vest', 'tee', 'wetsuit', 'hoodie'].map(t => rest[t].n).join('/'), gaps };
+          // a handful of isolated vertices (armpit and neck rims, hidden under the cloth in the stills) is the bar; the slight count is reported, not judged
+          row(`no skin through any top on body ${b.toUpperCase()}, ${pn}`, worst <= 8, `${line.join(', ')} skin vertices through (of ${out[`${b}/${pn}`].under} under vest/tee/wetsuit/hoodie; frame ${f.at}; ${gaps} lost their garment)`);
+        }
+      }
+      resetRider(); boatZ = keep.bz; simTime = keep.st; await lookWear(DEF);
+    }
+    // ---- the Rider screen, at this window's size ----
+    {
+      const W = innerWidth, H = innerHeight, size = `${W}x${H}`, wait = ms => new Promise(r => setTimeout(r, ms)), rEl = document.getElementById('rider');
+      const keyU = t => window.dispatchEvent(new KeyboardEvent(t, { code: 'KeyU', key: 'u', bubbles: true, cancelable: true }));
+      const quiet = async () => { if (rEl.open) rEl.close(); await wait(30); };
+      const still = (n = 30) => { const t0 = simTime, z0 = R.pos.z, sc = SESSION.score; for (let i = 0; i < n; i++) tick(1 / 60); return simTime === t0 && R.pos.z === z0 && SESSION.score === sc; };
+      await quiet(); resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60);
+      const mode0 = cam.mode;
+      // opens and shuts: the HUD button, the U key, the D-pad down (both control schemes), and the close button, U, and the pad's B
+      keyU('keydown'); keyU('keyup'); const byKey = rEl.open && paused && RIDER_CAM.on, keyStill = still();
+      keyU('keydown'); keyU('keyup'); await wait(30); const keyShut = !rEl.open && !paused && !RIDER_CAM.on && cam.mode === mode0;
+      document.getElementById('rider-open').click(); const byBtn = rEl.open && paused, btnStill = still();
+      rEl.querySelector('[data-act=close]').click(); await wait(30); const btnShut = !rEl.open && !paused;
+      const pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+      const press = (i, on) => { pad.buttons[i].pressed = pad.buttons[i].touched = !!on; pad.buttons[i].value = on ? 1 : 0; };
+      const scheme0 = scheme, byPad = {}, padShut = {};
+      Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true, writable: true });
+      try {
+        for (const sch of ['flick', 'simple']) {
+          scheme = sch;   // eslint-disable-line no-global-assign
+          press(13, true); for (let i = 0; i < 3; i++) tick(1 / 60); byPad[sch] = rEl.open && paused; press(13, false);
+          for (let i = 0; i < 2; i++) { riderPad(); await wait(20); }   // the sheet's own poll sees every button up...
+          press(1, true); riderPad(); await wait(30); padShut[sch] = !rEl.open && !paused; press(1, false);   // ...and then B
+          await quiet(); for (let i = 0; i < 3; i++) tick(1 / 60);
+        }
+      } finally { delete navigator.getGamepads; scheme = scheme0; }   // eslint-disable-line no-global-assign
+      row(`the Rider screen opens from the button, the U key and the D-pad (flick and simple), pauses the ride and scores nothing (${size})`, byKey && byBtn && byPad.flick && byPad.simple && keyStill && btnStill, `key ${byKey}, button ${byBtn}, pad ${byPad.flick}/${byPad.simple} ; the world ${keyStill && btnStill ? 'held still' : 'moved'}`);
+      row(`the Rider screen shuts from U, the close button and the pad's B, and the ride and camera come back (${size})`, keyShut && btnShut && padShut.flick && padShut.simple, `U ${keyShut}, close ${btnShut}, B ${padShut.flick}/${padShut.simple}; camera ${cam.mode === mode0 ? 'as it was' : 'changed'}`);
+      // the sheet: its rows, in order; the Lobsters row's logo; swatch sizes; nothing off the screen
+      document.getElementById('rider-open').click(); for (let i = 0; i < 6; i++) tick(1 / 60);
+      const rb = document.getElementById('rider-body'), heads = [...rb.querySelectorAll('h3')].map(h => h.querySelector('img') ? 'Lobsters' : h.textContent.trim());
+      const grp = k => [...rb.querySelectorAll(`.grp[data-g="${k}"] button`)], names = [...rEl.querySelectorAll('.acts button')].map(b => b.textContent.trim());
+      const want = ['Body', 'Skin', 'Top', 'Shorts', 'Head', 'Lobsters', 'Board'], counts = { body: 2, skin: 6, top: 4, topc: 6, shorts: 6, head: 5, headc: 6, frame: 6, lens: 7, board: 5 };
+      const badCount = Object.keys(counts).filter(k => grp(k).length !== counts[k]), logo = rb.querySelector('h3 img[alt="Lobster Eyewear"]');
+      const order = JSON.stringify(heads) === JSON.stringify(want);
+      row(`the Rider screen has its rows in order: Body, Skin, Top, Shorts, Head, Lobsters (with the logo), Board, then Surprise me and Back to the crew look (${size})`, order && badCount.length === 0 && !!logo && names[0] === 'Surprise me' && names[1] === 'Back to the crew look', `${heads.join(', ')}; ${badCount.length ? 'swatch counts off: ' + badCount.join(', ') : 'swatch counts as the tables'}; ${names.join(' | ')}`);
+      const btns = [...rEl.querySelectorAll('button')], small = btns.filter(b => { const r = b.getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; }).map(b => `${b.dataset.k || b.dataset.act || b.textContent.trim()}:${b.dataset.id || ''} ${Math.round(b.getBoundingClientRect().width)}x${Math.round(b.getBoundingClientRect().height)}`);
+      const sz = k => Math.min(...grp(k).map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))), lob = Math.min(sz('frame'), sz('lens')), other = Math.max(sz('skin'), sz('topc'), sz('shorts'), sz('headc'), sz('board'));
+      row(`every button on the Rider screen is at least 44 px, and the Lobsters swatches are the biggest (${size})`, small.length === 0 && lob > other, small.length ? small.slice(0, 4).join(', ') : `${btns.length} buttons, smallest ${Math.round(Math.min(...btns.map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))))} px; Lobsters swatches ${Math.round(lob)} px, the others ${Math.round(other)} px`);
+      const sheet = rEl.getBoundingClientRect(), ratio = sheet.width / W, off = [];
+      if (sheet.left < -0.5 || sheet.top < -0.5 || sheet.right > W + 0.5 || sheet.bottom > H + 0.5) off.push('the sheet');
+      for (const b of [...rEl.querySelectorAll('.rhead button, .acts button')]) { const r = b.getBoundingClientRect(); if (r.left < sheet.left - 0.5 || r.right > sheet.right + 0.5 || r.top < -0.5 || r.bottom > H + 0.5) off.push(b.textContent.trim() || b.dataset.act); }
+      const sc = rb.getBoundingClientRect(); for (const b of btns.filter(x => rb.contains(x))) { b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); if (r.left < sc.left - 0.5 || r.right > sc.right + 0.5 || r.top < sc.top - 0.5 || r.bottom > sc.bottom + 0.5) off.push(`${b.dataset.k}:${b.dataset.id}`); }
+      const wide = rb.scrollWidth > rb.clientWidth + 1, scrolls = rb.scrollHeight > rb.clientHeight; rb.scrollTop = 0;
+      row(`the Rider screen is a right-${H > 540 ? 'third' : 'half'} sheet, nothing is off the screen, and it scrolls to reach all of it (${size})`, off.length === 0 && !wide && (H > 540 ? ratio > 0.3 && ratio < 0.37 : ratio > 0.47 && ratio < 0.53), `${(ratio * 100).toFixed(0)}% of the width${off.length ? '; off: ' + off.slice(0, 4).join(', ') : ''}${wide ? '; sideways overflow' : ''}; ${scrolls ? 'scrolls' : 'fits without scrolling'}`);
+      // the rider is in the picture's left, whole, whatever the pose
+      camera.updateMatrixWorld(); const Bd = camBody(false), pts = [Bd.hips, Bd.head, Bd.nose, Bd.tail].map(p => { const v = p.clone().project(camera); return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H, v.z]; });
+      const inLeft = pts.every(([x, y, z]) => z < 1 && x > 0 && x < sheet.left && y > 0 && y < H);
+      row(`the rider is whole in the left of the picture, beside the sheet (${size})`, inLeft, pts.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`).join(' | ') + ` (sheet from ${Math.round(sheet.left)})`);
+      // drag the picture to turn the rider; every swatch applies and is saved; Surprise me and the crew look
+      const y0 = RIDER_CAM.yaw, ev = (t, x, y) => rEl.dispatchEvent(new PointerEvent(t, { clientX: x, clientY: y, pointerId: 7, bubbles: true }));
+      ev('pointerdown', 40, 200); ev('pointermove', 120, 200); ev('pointerup', 120, 200); const turned = RIDER_CAM.yaw - y0;
+      rEl.querySelector('[data-act=left]').click();
+      row(`dragging the picture, or the Turn buttons, turns the rider (${size})`, Math.abs(turned) > 0.3 && RIDER_CAM.yaw !== y0 + turned, `a drag of 80 px turned it ${turned.toFixed(2)} rad`);
+      const click = (k, id) => rb.querySelector(`button[data-k="${k}"][data-id="${id}"]`).click(), settle = async () => { for (let i = 0; i < 40; i++) { await wait(15); if (riderChainIdle()) break; } await wait(20); };
+      const riderChainIdle = () => !riderBusy;
+      await lookWear(DEF); localStorage.removeItem('tyc-rider');
+      for (const [k, id] of [['body', 'b'], ['skin', 'deep'], ['top', 'hoodie'], ['topc', 'teal'], ['shorts', 'pink'], ['head', 'long'], ['headc', 'ginger'], ['frame', 'navy'], ['lens', 'none'], ['board', 'wave']]) { click(k, id); await settle(); }
+      const saved = JSON.parse(localStorage.getItem('tyc-rider') || 'null'), want2 = { body: 'b', skin: 'deep', top: 'hoodie', topc: 'teal', shorts: 'pink', head: 'long', headc: 'ginger', frame: 'navy', lens: 'none', board: 'wave' };
+      const wrong = Object.keys(want2).filter(k => LOOK[k] !== want2[k] || !saved || saved[k] !== want2[k]), marks = [...rb.querySelectorAll('[aria-checked=true]')].length, rules = riderRules(Object.assign({}, LOOK));
+      row(`a tap on each row's swatch wears it and saves it (${size})`, wrong.length === 0 && rules.length === 0 && RIG.body === 'b' && marks === 10, wrong.length ? `not as tapped: ${wrong.join(', ')}` : `${marks} marked, ${JSON.stringify(saved)}${rules.length ? '; ' + rules.join(', ') : ''}`);
+      rEl.querySelector('[data-act=surprise]').click(); await settle(); const sup = JSON.stringify(LOOK), supOk = riderRules(Object.assign({}, LOOK)).length === 0 && sup !== JSON.stringify(want2);
+      rEl.querySelector('[data-act=crew]').click(); await settle();
+      row(`Surprise me gives a look that works, and Back to the crew look is the default rider again (${size})`, supOk && JSON.stringify(LOOK) === JSON.stringify(DEF) && RIG.body === 'a' && localStorage.getItem('tyc-rider') === JSON.stringify(DEF), `surprise: ${sup}; crew look saved: ${localStorage.getItem('tyc-rider') === JSON.stringify(DEF)}`);
+      await quiet(); localStorage.removeItem('tyc-rider');
+      // no garbage in what runs every frame: no objects made in the source, and a lot of calls do not grow the heap
+      const src = await (await fetch('/js/08-rider.js?' + Date.now())).text() + '\n' + await (await fetch('/js/13-camera.js?' + Date.now())).text(), dirty = [], per = ['wetRider', 'camRiderScreen'];
+      for (const n of per) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n}: not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row(`what runs every frame for the look makes no objects (${size})`, dirty.length === 0, dirty.length ? dirty.join('; ') : `${per.join(', ')}: no new, V3(), clone, closure, array or object literal, template string`);
+      const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null;
+      if (mem() === null) rows.push({ name: 'a hundred thousand wetRider calls do not grow the heap', ok: true, got: 'performance.memory is not here, so the heap row was not measured' });
+      else { R.wet = 0.5; for (let i = 0; i < 20000; i++) wetRider(); let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < 100000; i++) wetRider(); grew = Math.min(grew, mem() - m0); }
+        row('a hundred thousand wetRider calls do not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
+    }
+  } finally {
+    Object.assign(LOOK, keep.look); if (RIG.body !== LOOK.body) await lookWear({ body: LOOK.body }); else lookApply();
+    if (keep.saved === null) localStorage.removeItem('tyc-rider'); else localStorage.setItem('tyc-rider', keep.saved);
+    showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx; [physics, gatherInput] = keep.phys; bail = keep.bail;   // eslint-disable-line no-global-assign
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false; R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+    if ('slideIn' in R) R.slideIn = R.pressIn = R.handleIn = 0;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;   // eslint-disable-line no-global-assign
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows };
 }

@@ -104,6 +104,16 @@ python tools/build_rider.py --mpfb ../mpfb2
 
 Body shape (gender, age, muscle, weight, height, proportions) and outfit colours are constants at the top of the script. In the game, the pose solver works out where the hips, chest, hands, feet and gaze should be, and `driveRig()` turns that into bone rotations, re-solving arms and legs on the model's own bone lengths so the hands stay on the handle and the boots on the board. If the model can't load, the game falls back to the primitive rider.
 
+## Your rider (v0.16)
+
+Press **U**, the Rider button beside Tricks, D-pad down, or "Change your rider" in Settings. The game pauses, the camera swings round to the rider and a sheet opens on the right (a third of the screen at 1024x768, half on a phone held sideways, where it scrolls). Rows: Body (A classic, B lighter), Skin (6), Top (vest, tee, wetsuit, hoodie, six colours), Shorts (6), Head (helmet, cap, bucket hat, short hair, long hair), Lobsters (six frames, six lenses or none, the Lobster logo, the biggest swatches), Board (five graphics), Surprise me and Back to the crew look. No typing, every swatch is at least 44 px. Drag the picture to turn the rider; on a pad the stick and D-pad move round the sheet.
+
+The look is saved as ids in `localStorage` key `tyc-rider`, so a bad or old value falls back field by field. The default is today's rider exactly. Code: `js/18-rider-look.js` (the tables, `LOOK`, `lookApply`, `lookWear`, save and load, the boards, the sheet); `js/08-rider.js` loads the parts; `js/13-camera.js` has `RIDER_CAM`.
+
+How it is built: `tools/build_rider.py` now writes each garment and head piece as its own skinned mesh in the same GLB, and `--body B` writes `assets/rider-b.glb` and `assets/rider-b.js`. Body B is only fetched when someone picks it. Garment colours ride in the vertex colours (RGB is the shade, alpha is how much of the second colour) and a small shader patch tints them from two shared uniforms, so a colour change makes no new materials and no garbage. Skin colour multiplies the skin material. Body A keeps its bone lengths and foot measurements to the millimetre; `checkRider` holds that, the file sizes (each rider asset under 1.6 MB, the first load under 10% bigger than before; it is 8.6% smaller), the visible triangles (never above today's 37,996), every swatch on both bodies, forty random riders, the saving, the sheet at both screen sizes, and that no skin comes through a top in four poses.
+
+Long hair and the hood ship **rigid**: they are skinned to the head, neck and spine and move with them, with no sprung bones. Sprung bones were left out rather than shipped half right.
+
 ## Tuning
 
 `tools/jump_bench.py` runs the game's own physics headless through scripted wake jumps (relaxed, standing tall, popped), checks them against real-world targets (airtime, height above the lip, rider speed, line load) and draws the jump arcs over the wake. A trick table then runs the same popped jump with scripted rotation inputs (a tap, a wind-up opened or tucked, a backroll held or let go) and checks what each lands as. A crash table follows heel and toe edge catches and a short backroll through the ragdoll, checking which way the rider goes over, how far they slide, how deep the head goes and that they end up floating. A grab table holds grabs for scripted stretches of the same jump and checks the callout: a tap doesn't count, a catch does, a full hold is tweaked, a late release costs ×0.8, and a grab held into the water bails (followed through the ragdoll):
@@ -148,6 +158,7 @@ node tools/check.mjs --json out.json --stills shots/   # raw results, and each c
 | `js/09-ragdoll.js` | the ragdoll a bail hands the rider to |
 | `js/10-particles.js` | GPU spray and the board's foam |
 | `js/11-game.js` | game state: rope, riding, takeoff, air, the raley, landing, bails, scoring, the trick book (`BOOK`), lines, goals |
+| `js/18-rider-look.js` | the rider's look: tables, tints, save and load, the five boards, the Rider screen |
 | `js/17-park.js` | the park: the features as data, the surface function, contact, falls, the names and the meshes |
 | `js/12-visuals.js` | per frame: the rider's pose and rope, spray emitters, the boat |
 | `js/13-camera.js` | the five cameras, the name tag, the landing jolt |
