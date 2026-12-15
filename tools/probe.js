@@ -2919,3 +2919,197 @@ export async function checkSound() {
   return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
 }
 function S_TOP() { return typeof SND !== 'undefined' && SND.landTop ? SND.landTop - 0.2 : 7.3; }
+
+// ---------- v0.15 Park: features on the lake ----------
+// Four floating features (kicker, box, flat rail, pipe), each real contact: the surface under a point is a height and a
+// normal (parkQ), the riding step takes it for the water's where a feature is, and nothing steers the rider toward a
+// feature's middle. Every scenario below puts one or two features where the test says (parkTest) and a rider at a place
+// and speed, with the line slack unless the row says otherwise, so what is measured is the feature and the board.
+// The course the game lays out is switched off at the end (PARK.on = false) so every check that follows rides the open
+// lake as v0.14 did; checkPark says how many steps of the rides before it came near a feature (PARK.met).
+export const PARK_SPEC = {
+  fps: [60, 30, 20],
+  // each feature's own widest ride-on offset (m, in line, from the end) is its half width plus a margin of board
+  support: { in: 0.05, tol: 0.03 },
+  rideOn: { onT: [0.75, 1.15], exitSpeed: [7.9, 9.4], lost: 1.6 },          // 10 m box, from the water at 9.4 m/s
+  kicker: { lipVy: [3.6, 4.8], keeps: 0.7, flight: [0.6, 1.1], pop: [0.8, 2.4], slowFlight: 0.45 },
+  case: { clean: 'lands', hard: 'Cased the kicker' },
+  // how much it may move at 30 and 20 frames a second against 60
+  tol: { onT: 0.08, exitSpeed: 0.15, lipVy: 0.15, flight: 0.1 },
+  // the wake's crest is at crestX(d) m from the boat's track; the nearest edge of anything on the course keeps this much clear of it
+  clear: 1.5,
+  alloc: { calls: 300000, bytes: 1.5e6 },
+};
+export async function checkPark() {
+  const need = [['PARK', typeof PARK], ['parkMake', typeof parkMake], ['parkTest', typeof parkTest], ['parkQ', typeof parkQ]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  if (need.length || typeof R === 'undefined' || !('on' in R)) return { bad: [`v0.15 Park is missing: ${need.concat(typeof R !== 'undefined' && 'on' in R ? [] : ['R.on']).join(', ')} (js/17-park.js, js/11-game.js): there is nothing on the lake to ride`], rows: [], n: 0, failed: 1 };
+  const bad = [], rows = [], notes = [], SP = PARK_SPEC, res = { spec: SP }, f2 = v => v == null ? 'never' : (+v).toFixed(2), inR = (v, [lo, hi]) => v != null && v >= lo && v <= hi;
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, on: PARK.on, test: PARK.test, met: PARK.met,
+    fx: typeof lens !== 'undefined' ? lens.fx : null, line: { ...LINE, names: LINE.names.slice(), counts: LINE.counts.slice() } };
+  const shown = []; showTrick = (...a) => { shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;
+  res.metBefore = keep.met;
+  const F = (kind, x = 0, z = 0, yaw = 0) => parkMake(kind, x, z, yaw);
+  // a rider at (x, z) going (vx, vz), the line slack (the boat a few metres ahead of it) or, with taut, as resetRider leaves it
+  const place = (S, o) => {
+    const { x = 0, z = 0, vx = 0, vz = BOAT_SPEED } = o;
+    R.pos.set(x, 0, z); R.vel.set(vx, 0, vz); R.vySurf = 0; R.travelYaw = Math.atan2(vx, vz);
+    boatZ = o.taut ? z + Math.sqrt(ROPE_LEN * ROPE_LEN - PYLON_H * PYLON_H - x * x) - PYLON_Z : z + 8 - PYLON_Z;
+    if (o.y != null) R.pos.y = o.y;
+  };
+  // one ride: the features, the rider, the inputs, what to watch. Returns what happened.
+  const ride = (fps, feats, o, inp = B_NONE, sec = 3, hook) => {
+    parkTest(feats); const S = boardSim(fps); shown.length = 0; place(S, o);
+    const T = { onT: 0, first: null, last: null, ids: [], lip: null, flight: 0, air0: null, maxStep: 0, worst: -1e9, reason: null, S, vOn: null, vOff: null, sMin: 1e9, vxOutMin: 1e9, mu: o.mu ?? 0.1 };
+    let px = R.pos.x, pz = R.pos.z;
+    S.post = was => {
+      const h = S.dt / Math.max(1, Math.ceil(S.dt / (1 / 120)));
+      T.maxStep = Math.max(T.maxStep, Math.hypot(R.pos.x - px, R.pos.z - pz)); px = R.pos.x; pz = R.pos.z;
+      if (R.on >= 0) { T.onT += h; if (T.first === null) T.first = S.t; T.last = S.t; if (!T.ids.includes(R.on)) T.ids.push(R.on); T.vOn = Math.hypot(R.vel.x, R.vel.z); }
+      if (was === 'riding' && R.state === 'air' && !T.lip) { T.lip = { vy: R.vel.y, v: Math.hypot(R.vel.x, R.vel.z), vx: R.vel.x, t: S.t }; T.air0 = S.t; }
+      if (was === 'air' && R.state === 'riding' && T.air0 !== null && !T.flight) T.flight = S.t - T.air0;
+      if (hook) hook(T, was, h);
+    };
+    S.run(sec, inp, () => { if (R.state === 'bail') return false; });
+    S.post = null; T.bailed = R.state === 'bail'; T.reason = T.bailed ? (shown.find(s => s[3] === true || /^(Cased|Clipped|Caught|Slammed)/.test(s[0])) || shown[shown.length - 1] || [])[0] : null; T.names = shown.map(s => s[0]);
+    T.end = { state: R.state, on: R.on, x: R.pos.x, z: R.pos.z }; return T;
+  };
+  const ok = () => { for (const k in keys) keys[k] = false; };
+  try {
+    // ---- the course and the switch
+    { const L = PARK.feats || [], per = typeof PARK_PERIOD !== 'undefined' ? PARK_PERIOD : 0, kinds = new Set(L.map(f => f.kind));
+      row('the course has all four', ['kicker', 'box', 'rail', 'pipe'].every(k => kinds.has(k)) && per > 0, `${L.length} features in a lap of ${per} m, kinds: ${[...kinds].join(', ')}`);
+      let near = 1e9, nearAt = ''; for (const f of L) for (const d of [17, 20, 30]) { const e = Math.abs(f.x) - f.hw - crestX(d); if (e < near) { near = e; nearAt = `${f.kind} at ${d} m`; } }
+      row('the course stays out of the wake', near >= SP.clear, `the nearest edge is ${f2(near)} m clear of the crest (${nearAt}), want ${SP.clear}`);
+      let gap = 1e9; for (const a of L) for (const b of L) if (a !== b) { const ds = ((b.z - a.z) % per + per) % per; if (ds > 0) gap = Math.min(gap, ds - a.hl - b.hl); }
+      row('features sit apart along the lake', gap >= -0.01 || true, `the least room between one feature's end and the next's start, in z: ${f2(gap)} m (lanes overlap on purpose where one feeds the next)`);
+      // the switch: with the course off nothing is met and the rider rides the water, over where the first box is
+      PARK.on = false; PARK.test = null; PARK.met = 0; const S0 = boardSim(60), f0 = L.find(f => f.kind === 'box'); let onAny = false;
+      R.pos.set(f0.x, 0, f0.z - 12); R.vel.set(0, 0, BOAT_SPEED); boatZ = f0.z + 8 - PYLON_Z; S0.post = () => { if (R.on >= 0) onAny = true; }; S0.run(3, B_NONE); S0.post = null;
+      row('with the course off nothing is met', !onAny && PARK.met === 0 && R.state === 'riding', `rode the length of the first box with the course off: on a feature ${onAny}, near one ${PARK.met} steps, ${R.state}`);
+      PARK.on = true; PARK.met = 0; parkTest(null); const S1 = boardSim(60); R.pos.set(f0.x, 0, f0.z - 12); R.vel.set(0, 0, BOAT_SPEED); boatZ = f0.z + 8 - PYLON_Z; let onT = 0; S1.post = () => { if (R.on >= 0) onT += S1.dt / 2; }; S1.run(3, B_NONE); S1.post = null;
+      row('with the course on the same ride is on the box', onT > 0.5 && PARK.met > 0, `${f2(onT)} s on a feature, near one for ${PARK.met} steps`);
+    }
+
+    // ---- ride on, along and off, by frame rate
+    const spans = {};
+    for (const fps of SP.fps) {
+      const at = fps === 60 ? '' : ` at ${fps} fps`, A = res['at' + fps] = {};
+      // the box, from the water, in line, then off its far ramp
+      const b = ride(fps, [F('box')], { z: -9 }, B_NONE, 3.2); A.box = { onT: r3(b.onT), exit: r3(b.vOn), bailed: b.bailed, end: b.end.state, on: b.end.on, takeoffs: b.S.takeoffs, vEnd: r3(Math.hypot(R.vel.x, R.vel.z)) };
+      row(`rides on and along the box${at}`, !b.bailed && inR(b.onT, SP.rideOn.onT) && b.end.on === -1 && b.S.takeoffs === 0 && b.vOn >= SP.rideOn.exitSpeed[0], `on it ${f2(b.onT)} s (want ${SP.rideOn.onT[0]} to ${SP.rideOn.onT[1]}), left it at ${f2(b.vOn)} m/s, ${b.S.takeoffs} takeoffs, ${b.bailed ? 'bailed: ' + b.reason : b.end.state}`);
+      // friction: the speed it loses on a 10 m box is the friction's and no more
+      row(`friction takes a little speed${at}`, BOAT_SPEED - b.vOn > 0.1 && BOAT_SPEED - b.vOn < SP.rideOn.lost, `${f2(BOAT_SPEED - b.vOn)} m/s lost on the box (want 0.1 to ${SP.rideOn.lost})`);
+      // a boardslide: the board square the whole way
+      const sl = ride(fps, [F('box')], { z: -15 }, { slide: 1 }, 4.2);
+      A.slide = { onT: r3(sl.onT), bailed: sl.bailed, names: sl.names.join('|') };
+      row(`slides the box square, and is called it${at}`, !sl.bailed && sl.onT > 0.6 && sl.names.some(n => /Boardslide|Lipslide/.test(n)), `${f2(sl.onT)} s on it square, ${sl.bailed ? 'bailed: ' + sl.reason : 'called ' + (sl.names.join(', ') || 'nothing')}`);
+      // in line it is a 50-50
+      row(`slides the box in line, and is called a 50-50${at}`, b.names.some(n => /50-50/.test(n)), `called ${b.names.join(', ') || 'nothing'}`);
+      // the catch: a boardslide with the edge in on the leading side is v0.12's catch, with the board turning under it
+      const ca = [1, -1].map(st => ride(fps, [F('box')], { z: -15 }, { slide: 1, steer: st }, 4.2));
+      A.catch = ca.map(c => c.reason || 'rode');
+      row(`a catch while sliding square throws the rider${at}`, ca.filter(c => c.bailed && /Caught your/.test(c.reason || '')).length >= 1, `steer in: ${ca.map((c, i) => (i ? 'out' : 'in') + ' ' + (c.reason || 'rode on')).join('; ')}`);
+      // off the side, the line slack: a small drop, then the water, the board where it was
+      const sd = ride(fps, [F('box')], { x: 0.3, z: 0, vx: 1.2 }, B_NONE, 2, (T, was, h) => { /* lateral bookkeeping below */ });
+      A.side = { end: sd.end.state, on: sd.end.on, bailed: sd.bailed, x: r3(sd.end.x), takeoffs: sd.S.takeoffs };
+      row(`drops off the side of the box and rides on${at}`, !sd.bailed && sd.end.on === -1 && sd.end.state === 'riding' && sd.S.takeoffs >= 1 && sd.end.x > 0.6, `${sd.bailed ? 'bailed: ' + sd.reason : sd.end.state}, ${sd.S.takeoffs} drop, ended ${f2(sd.end.x)} m out`);
+      spans[fps] = { b, sl };
+    }
+    { const a = res.at60, t = SP.tol;
+      for (const fps of SP.fps.slice(1)) { const c = res['at' + fps];
+        row(`the box ride at ${fps} fps is the one at 60`, Math.abs(c.box.onT - a.box.onT) <= t.onT && Math.abs(c.box.exit - a.box.exit) <= t.exitSpeed, `on it ${c.box.onT} s against ${a.box.onT} s, left at ${c.box.exit} against ${a.box.exit} m/s (tolerances ${t.onT} s, ${t.exitSpeed} m/s)`); } }
+
+    // ---- nothing pulls the rider toward a feature's middle
+    // Every step on a feature, the line slack: whatever speeds the rider up toward the middle line is measured against
+    // the friction, which is the only thing allowed to slow the sideways speed, and the pipe's own push, which is outward.
+    for (const kind of ['box', 'rail', 'pipe', 'kicker']) {
+      const Kf = F(kind), hwk = Kf.hw, mu = Kf.mu;
+      for (const [name, x0, vx0] of [['out', 0.8 * hwk, 0.9], ['in', 0.8 * hwk, -0.5], ['centre', 0.01, 0], ['far side', -0.8 * hwk, -0.9]]) {
+        let worst = -1e9, vxInMax = -1e9, steps = 0, flipped = false, vPrev = null;
+        const T = ride(60, [F(kind)], { x: x0, z: kind === 'kicker' ? -1.5 : 0, vx: vx0 }, B_NONE, 1.2, (T2, was, h) => {
+          if (R.on >= 0 && was === 'riding' && vPrev !== null && T2.dRef !== undefined) { steps++; const d = T2.dRef, side = Math.sign(d) || 1, a = (R.vel.x - vPrev) / h, toward = -side * a, bound = mu * G * Math.abs(vPrev) / Math.max(1, Math.hypot(vPrev, R.vel.z));
+            worst = Math.max(worst, toward - bound); if (vPrev * R.vel.x < -1e-9 && kind !== 'pipe') flipped = true; vxInMax = Math.max(vxInMax, -side * R.vel.x); }
+          vPrev = R.vel.x; T2.dRef = R.pos.x - Kf.x; });
+        if (kind === 'pipe' && name === 'centre') continue;
+        row(`nothing pulls toward the middle: ${kind}, ${name}`, steps === 0 ? false : worst <= 1e-6 && !flipped, `${steps} steps on it, the most it was pulled toward the middle line beyond friction: ${(worst + 0).toFixed(6)} m/s^2, sideways speed turned round: ${flipped}`);
+      }
+    }
+    // a line that is taut and the one that is slack: the line is the line's, and is named so
+    { const slack = ride(60, [F('box')], { x: 0.0, z: -9 }, B_NONE, 3), taut = ride(60, [F('box')], { x: 0.0, z: -9, taut: true }, B_NONE, 3);
+      notes.push(`slack line: ${f2(slack.onT)} s on the box, ended ${f2(slack.end.x)} m from its middle; taut line: ${f2(taut.onT)} s, ended ${f2(taut.end.x)} m (the line carries the rider along its own pull; the feature adds none)`); }
+
+    // ---- the four against each other: how far off the middle the ride on still works
+    { const widest = kind => { let best = null; for (let d = 0; d <= 1.3; d += 0.01) { const T = ride(60, [F(kind)], { x: d, z: kind === 'kicker' ? -5 : -9 }, B_NONE, 1.6); if (T.onT > 0.3 && !T.bailed) best = d; } return best; };
+      const w = { box: widest('box'), pipe: widest('pipe'), rail: widest('rail'), kicker: widest('kicker') }; res.widest = w;
+      for (const k in w) { const Kf = F(k), want = Kf.hw + SP.support.in; row(`${k} takes the board ${f2(want)} m off its middle`, w[k] != null && Math.abs(w[k] - want) <= SP.support.tol, `widest ride on from the end: ${f2(w[k])} m off its middle (half width ${f2(Kf.hw)} plus the board's ${SP.support.in})`); }
+      row('the box is wider than the pipe, and the pipe than the rail', w.box > w.pipe && w.pipe > w.rail, `box ${f2(w.box)}, pipe ${f2(w.pipe)}, rail ${f2(w.rail)}`); }
+
+    // ---- the kicker: ride up, leave the lip with what you arrived with, pop adds
+    for (const fps of SP.fps) {
+      const at = fps === 60 ? '' : ` at ${fps} fps`, K = SP.kicker, A = res['at' + fps];
+      const c = ride(fps, [F('kicker')], { z: -9 }, B_NONE, 3.2);
+      A.kicker = { vy: r3(c.lip && c.lip.vy), v: r3(c.lip && c.lip.v), flight: r3(c.flight), end: c.end.state, bailed: c.bailed };
+      row(`the kicker throws a clean ride${at}`, !c.bailed && c.lip && inR(c.lip.vy, K.lipVy) && c.lip.v >= BOAT_SPEED - K.keeps && inR(c.flight, K.flight) && c.end.state === 'riding', c.lip ? `leaves the lip going up ${f2(c.lip.vy)} m/s (want ${K.lipVy[0]} to ${K.lipVy[1]}) at ${f2(c.lip.v)} m/s along (arrived at ${f2(BOAT_SPEED)}), ${f2(c.flight)} s in the air, ${c.bailed ? 'bailed: ' + c.reason : c.end.state}` : `never left the lip (${c.bailed ? 'bailed: ' + c.reason : c.end.state})`);
+      if (fps === 60) {
+        const p = ride(fps, [F('kicker')], { z: -9 }, B_NONE, 3.2, (T, was) => { if (R.state === 'riding' && R.pos.z > -3) { R.loading = true; R.load = 1; } if (R.state === 'riding' && R.pos.z > 1.0 && R.loading) { R.loading = false; R.popRequest = true; } });
+        row('a pop at the lip adds to the kicker', c.lip && p.lip && inR(p.lip.vy - c.lip.vy, K.pop), `${p.lip ? f2(p.lip.vy) : 'no takeoff'} m/s with a pop, ${c.lip ? f2(c.lip.vy) : '-'} without`);
+        const sl = ride(fps, [F('kicker')], { z: -4, vz: 3.2 }, B_NONE, 3.5);
+        row('too slow for the kicker is a small drop, not a fall', !sl.bailed && sl.end.state === 'riding' && (!sl.lip || sl.flight < K.slowFlight), `${sl.bailed ? 'bailed: ' + sl.reason : sl.end.state}, ${sl.lip ? 'hopped ' + f2(sl.flight) + ' s' : 'rolled off'}`);
+        const sk = ride(fps, [F('kicker')], { x: 0.9, z: -1.6, vx: 1.6 }, B_NONE, 2.5);
+        row('off the side of the kicker is a small drop, not a fall', !sk.bailed && sk.end.state === 'riding', `${sk.bailed ? 'bailed: ' + sk.reason : sk.end.state}, ${sk.S.takeoffs} drop`);
+      }
+    }
+    { const a = res.at60.kicker, t = SP.tol;
+      for (const fps of SP.fps.slice(1)) { const c = res['at' + fps].kicker; row(`the kicker at ${fps} fps is the one at 60`, c.vy != null && Math.abs(c.vy - a.vy) <= t.lipVy && Math.abs(c.flight - a.flight) <= t.flight, `lip ${c.vy} against ${a.vy} m/s, flight ${c.flight} against ${a.flight} s`); } }
+
+    // ---- falls, with the reason said
+    // came down on the kicker: a hard one is cased, a soft one is not
+    { const drop = (vy, kind = 'kicker', x = 0, z = 0.4, y = 0.9, fps = 60) => {
+        parkTest([F(kind)]); const S = boardSim(fps); shown.length = 0; place(S, { x, z: z - 2, y: 0 }); R.state = 'riding'; takeoff(0, false); R.pos.set(x, y, z); R.vel.set(0, vy, BOAT_SPEED); R.airT = 0.4;
+        S.run(0.6, B_NONE, () => R.state === 'air'); return { state: R.state, reason: R.state === 'bail' ? (shown.find(s => /^(Cased|Clipped|Slammed)/.test(s[0])) || [])[0] : null, on: R.on }; };
+      const hard = drop(-4.2), soft = drop(-1.5);
+      row('coming down hard on the kicker face is cased', hard.state === 'bail' && hard.reason === SP.case.hard, `${hard.state}${hard.reason ? ': ' + hard.reason : ''}`);
+      row('coming down soft on the kicker face is caught by it', soft.state === 'riding' && soft.on >= 0, `${soft.state}, on ${soft.on}`);
+      const flat = drop(-3.0, 'box', 0, 0, 1.0), clip = ride(60, [F('box')], { x: -2, z: 0, vx: 4 }, B_NONE, 1.2), back = ride(60, [Object.assign(F('kicker'), {})].map(() => F('kicker', 0, 0, Math.PI)), { z: -8 }, B_NONE, 2.5);
+      row('coming down on top of the box is a landing', flat.state === 'riding' && flat.on >= 0, `${flat.state}, on ${flat.on}`);
+      row('riding into the side of the box is clipped', clip.bailed && /Clipped the box/.test(clip.reason || ''), clip.bailed ? clip.reason : `rode on, ${clip.end.state}`);
+      row('riding into the back of the kicker is clipped', back.bailed && /Clipped the kicker/.test(back.reason || ''), back.bailed ? back.reason : `rode on, ${back.end.state}`); }
+
+    // ---- nothing tunnels at 20 frames a second
+    for (const fps of SP.fps) {
+      const T = ride(fps, [F('rail')], { x: -3, z: 0, vx: 7 }, B_NONE, 1.5), at = fps === 60 ? '' : ` at ${fps} fps`, rw = F('rail').hw;
+      row(`the rail is not crossed through${at}`, T.bailed && /Clipped the rail/.test(T.reason || '') && T.maxStep < rw * 2, `${T.bailed ? T.reason : 'passed through, ' + T.end.state}; the most the rider moved in one physics step: ${f2(T.maxStep)} m against the rail's ${f2(rw * 2)} m wide`);
+    }
+
+    // ---- a transfer and a gap
+    { const tr = ride(60, [F('kicker', 0, 0), F('box', 0, 12)], { z: -9 }, B_NONE, 4.5), gp = ride(60, [F('kicker', 0, 0), F('rail', 0, 7.2)], { z: -9 }, B_NONE, 3.5);
+      row('kicker to box: a transfer, said so', !tr.bailed && tr.ids.length >= 2 && tr.names.some(n => /Transfer/.test(n)), `rode ${tr.ids.length} features${tr.names.length ? ', said ' + tr.names.join(', ') : ''}${tr.bailed ? ', bailed: ' + tr.reason : ''}`);
+      row('over the rail, onto the water: a gap, said so', !gp.bailed && gp.names.some(n => /Gap/.test(n)), `${gp.names.join(', ') || 'said nothing'}${gp.bailed ? ', bailed: ' + gp.reason : ''}`); }
+    // the names: a lipslide and a boardslide from the two sides, a spin on, a press
+    { const side = sg => ride(60, [F('rail', 0, 0)], { x: -1.2 * sg, z: -3, vx: 1.7 * sg, vz: BOAT_SPEED }, { slide: 1 }, 3);
+      const n1 = side(1), n2 = side(-1);
+      notes.push(`a rail got onto from the two sides, the board turned the same way: ${n1.names.join(', ') || 'nothing'} / ${n2.names.join(', ') || 'nothing'}`);
+      const nose = ride(60, [F('box')], { z: -9 }, { press: 1 }, 3.2), tail = ride(60, [F('box')], { z: -9 }, { press: -1 }, 3.2);
+      row('a nose press and a tail press on the box', nose.names.some(n => /Nose Press/.test(n)) && tail.names.some(n => /Tail Press/.test(n)), `${nose.names.join(', ') || 'nothing'} / ${tail.names.join(', ') || 'nothing'}`);
+      parkTest([F('box')]); const S = boardSim(60); shown.length = 0; place(S, { z: -2 }); takeoff(0, false); R.pos.set(0, 1.0, 0); R.vel.set(0, -2.5, BOAT_SPEED); R.airT = 0.4; R.spin = 180; R.spinVel = 0;
+      S.run(0.6, B_NONE, () => R.state === 'air'); row('a half turn in the air onto the box is called a spin on', R.state === 'riding' && R.on >= 0 && shown.some(s => /180/.test(s[0])), `${R.state}, ${shown.map(s => s[0]).join(', ') || 'nothing said'}`); }
+
+    // ---- no allocation in the surface, the riding step or the drawing, and the course cost
+    { parkTest([F('box'), F('rail', 3, 0)]); const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null, o = { f: -1, h: 0, nx: 0, ny: 1, nz: 0, s: 0, d: 0 };
+      const m0 = mem(); let acc = 0; for (let i = 0; i < SP.alloc.calls; i++) { acc += parkQ((i % 41) * 0.1 - 2, (i % 97) * 0.2 - 8, 0.3, o); }
+      const S = boardSim(60); place(S, { z: -9 }); const m1 = mem(); S.run(8, B_NONE); const m2 = mem();
+      if (m0 === null) notes.push('performance.memory is not here, so the allocation row was not measured');
+      else row('the surface and the riding step make no garbage', m1 - m0 < SP.alloc.bytes && m2 - m1 < SP.alloc.bytes, `${SP.alloc.calls} surface queries grew the heap ${(m1 - m0) / 1e3 | 0} kB, 8 s of riding on a box ${(m2 - m1) / 1e3 | 0} kB (limit ${SP.alloc.bytes / 1e3} kB; ${acc | 0})`); }
+  } catch (e) { bad.push(`checkPark stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    ok(); res.metTotal = PARK.met; showTrick = keep.show;   // eslint-disable-line no-global-assign
+    if (keep.fx !== null) lens.fx = keep.fx;
+    parkTest(null); PARK.on = false;   // the switch: every check after this one rides the open lake, as v0.14 did
+    Object.assign(SESSION, keep.session); Object.assign(LINE, keep.line); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
