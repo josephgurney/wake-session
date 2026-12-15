@@ -196,7 +196,7 @@ function tick(dt){
   waterFar.position.set(camera.position.x,-0.02,camera.position.z);
   const hw=waterNear.geometry.userData.half; waterFar.material.uniforms.uNearRect.value.set(waterNear.position.x,waterNear.position.z,hw[0]-1,hw[1]-1);
   sky.position.copy(camera.position); hills.position.set(camera.position.x,0,camera.position.z);
-  shore.position.z=Math.round(camera.position.z/LAND_P)*LAND_P;
+  shore.position.z=Math.round(camera.position.z/LAND_P)*LAND_P; parkUpdate();
   skyUniforms.uTime.value=simTime;
   treeUniforms.uTime.value=simTime; updateTreeLod();
   for(const m of [waterNear.material,waterFar.material]){ m.uniforms.uTime.value=simTime; m.uniforms.uBoat.value.set(0,0,boatZ-STERN_OFF); m.uniforms.uWakePh.value=wakePh(boatZ); }
