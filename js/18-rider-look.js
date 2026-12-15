@@ -160,3 +160,95 @@ if(typeof addCrew==='function'){
   const addCrewPlain=addCrew;
   addCrew=function(model,o){ model.traverse(x=>{ if(x.isMesh&&RL_CREW_HIDE.includes(x.material.name))x.visible=false; }); return addCrewPlain(model,o); };
 }
+
+// ---------- the Rider screen ----------
+// A sheet over the right third of the picture (the right half of a phone's): the rider on the left, turned about by dragging
+// the picture or the Turn buttons; the rows of RL_OPTS as swatches (all at least 44 px); the ride is paused while it is open
+// (paused, js/14-audio.js: nothing scores). Opens from the Rider button, the U key, D-pad down, or Settings; U, Esc, B or the
+// close button shut it. Every change is saved at once (lookSave) and shown at once (lookWear).
+const riderEl=document.getElementById('rider'), riderBody=document.getElementById('rider-body');
+const RL_ROW_NAMES={body:'Body',skin:'Skin',top:'Top',topc:'Top colour',shorts:'Shorts',head:'Head',headc:'Head colour',frame:'Frames',lens:'Lenses',board:'Board'};
+const rlEsc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const rlSwatch=(k,o,cls)=>`<button type="button" role="radio" aria-checked="false" class="${cls||'sw'}" data-k="${k}" data-id="${o.id}" aria-label="${rlEsc(o.n)}" title="${rlEsc(o.n)}" style="--c:${o.c||'#888'};--c2:${o.c2||o.c||'#888'}">${o.c?'':rlEsc(o.n)}</button>`;
+const rlChip=(k,o)=>`<button type="button" role="radio" aria-checked="false" class="chip" data-k="${k}" data-id="${o.id}">${rlEsc(o.n)}</button>`;
+const rlGroup=(k,html,label,cls)=>`<div class="grp ${cls||''}" role="radiogroup" aria-label="${rlEsc(label||RL_ROW_NAMES[k])}" data-g="${k}">${html}</div>`;
+const rlHeadColours=()=>rlGroup('headc',lookHeadColours(LOOK.head).map(o=>rlSwatch('headc',o)).join(''),lookHairy(LOOK.head)?'Hair colour':'Colour');
+function riderBuild(){
+  const O=RL_OPTS, sw=(k,cls)=>O[k].map(o=>rlSwatch(k,o,cls)).join(''), chips=k=>O[k].map(o=>rlChip(k,o)).join('');
+  riderBody.innerHTML=
+    `<h3>Body</h3>${rlGroup('body',chips('body'))}`+
+    `<h3>Skin</h3>${rlGroup('skin',sw('skin'))}`+
+    `<h3>Top</h3>${rlGroup('top',chips('top'))}${rlGroup('topc',sw('topc'),'Top colour')}`+
+    `<h3>Shorts</h3>${rlGroup('shorts',sw('shorts','sw two'))}`+
+    `<h3>Head</h3>${rlGroup('head',chips('head'))}<div id="rider-headc">${rlHeadColours()}</div>`+
+    `<h3 class="lobsters"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>Proper shades</span></h3>`+
+    `<p class="sub">Frames</p>${rlGroup('frame',sw('frame','sw big'),'Frame colour')}`+
+    `<p class="sub">Lenses</p>${rlGroup('lens',O.lens.map(o=>rlSwatch('lens',o,o.c?'sw big':'chip big')).join(''),'Lens colour')}`+
+    `<h3>Board</h3>${rlGroup('board',O.board.map(o=>rlSwatch('board',Object.assign({c:RL_BOARD_DOT[o.id][0],c2:RL_BOARD_DOT[o.id][1]},o),'sw two board')).join(''),'Board graphic')}`;
+}
+const RL_BOARD_DOT={crew:['#1d8fe3','#111317'],navy:['#1f1b48','#ffed00'],yellow:['#ffed00','#1f1b48'],pink:['#e6007e','#1f1b48'],wave:['#1f1b48','#e6007e']};
+function riderMark(){ // which swatches are the ones worn
+  const hc=document.getElementById('rider-headc'); if(hc&&hc.dataset.head!==LOOK.head){ hc.innerHTML=rlHeadColours(); hc.dataset.head=LOOK.head; riderGrid(); }
+  for(const b of riderBody.querySelectorAll('button[data-k]')){ const on=LOOK[b.dataset.k]===b.dataset.id; b.setAttribute('aria-checked',on?'true':'false'); b.tabIndex=on||!b.closest('.grp').querySelector('[aria-checked="true"]')?0:-1; }
+}
+// the buttons as rows, for the arrow keys and the D-pad: the header's, then each group's
+let riderRows=[];
+function riderGrid(){ riderRows=[[...riderEl.querySelectorAll('.rhead button')],...[...riderBody.querySelectorAll('.grp')].map(g=>[...g.querySelectorAll('button')])].filter(r=>r.length); }
+function riderMove(dr,dc){
+  const a=document.activeElement; let r=-1,c=-1; riderRows.forEach((row,i)=>{ const j=row.indexOf(a); if(j>=0){ r=i; c=j; } });
+  if(r<0){ const first=riderRows[1]&&(riderRows[1].find(b=>b.getAttribute('aria-checked')==='true')||riderRows[1][0]); if(first)first.focus(); return; }
+  if(dr){ r=clamp(r+dr,0,riderRows.length-1); c=Math.min(c,riderRows[r].length-1); } else c=clamp(c+dc,0,riderRows[r].length-1);
+  const b=riderRows[r][c]; b.focus(); b.scrollIntoView({block:'nearest'});
+}
+let riderChain=Promise.resolve(), riderBusy=0;   // a change at a time, in the order they were asked for (a body can take a moment to arrive)
+function riderSet(patch){ riderBusy++; riderChain=riderChain.then(()=>lookWear(patch)).then(()=>{ lookSave(); riderMark(); }).catch(e=>console.warn('rider look:',e)).then(()=>{ riderBusy--; }); return riderChain; }
+riderEl.addEventListener('click',e=>{
+  const b=e.target.closest&&e.target.closest('button[data-k]'); if(b){ riderSet({[b.dataset.k]:b.dataset.id}); return; }
+  const t=e.target.closest&&e.target.closest('[data-act]'); if(!t)return;
+  if(t.dataset.act==='surprise')riderSet(lookRandom());
+  else if(t.dataset.act==='crew')riderSet(Object.assign({},RL_DEFAULT));
+  else if(t.dataset.act==='left')RIDER_CAM.yaw+=0.35; else if(t.dataset.act==='right')RIDER_CAM.yaw-=0.35;
+  else if(t.dataset.act==='close')riderEl.close();
+});
+riderEl.addEventListener('keydown',e=>{
+  const k={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]}[e.code]; if(!k)return;
+  if(!(document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#rider')))return;
+  e.preventDefault(); riderMove(k[0],k[1]);
+});
+// turning the rider by dragging the picture: the dim backdrop's pointer events reach the dialog itself, outside the sheet
+let riderDrag=null;
+riderEl.addEventListener('pointerdown',e=>{ if(e.target!==riderEl||e.clientX>=riderEl.getBoundingClientRect().left)return; riderDrag={id:e.pointerId,x:e.clientX,y:e.clientY}; try{ riderEl.setPointerCapture(e.pointerId); }catch(_){} });
+riderEl.addEventListener('pointermove',e=>{ if(!riderDrag||e.pointerId!==riderDrag.id)return; RIDER_CAM.yaw-=(e.clientX-riderDrag.x)*0.009; RIDER_CAM.pitch=clamp(RIDER_CAM.pitch+(e.clientY-riderDrag.y)*0.004,-0.12,0.55); riderDrag.x=e.clientX; riderDrag.y=e.clientY; });
+const riderDragEnd=e=>{ if(riderDrag&&e.pointerId===riderDrag.id)riderDrag=null; };
+riderEl.addEventListener('pointerup',riderDragEnd); riderEl.addEventListener('pointercancel',riderDragEnd);
+// the gamepad, while the sheet is open (the game is paused, so its own pollers are idle): D-pad moves, A wears, B shuts, right stick turns
+let riderPadOn=false, riderPadPrev=new Uint8Array(16);
+function riderPad(){
+  if(!riderEl.open){ riderPadOn=false; return; }
+  const gps=navigator.getGamepads?navigator.getGamepads():[]; let gp=null; for(const g of gps){ if(g&&g.connected){ gp=g; break; } }
+  if(gp){
+    const b=i=>gp.buttons[i]&&gp.buttons[i].pressed?1:0, edge=i=>b(i)&&!riderPadPrev[i];
+    if(edge(12))riderMove(-1,0); if(edge(13))riderMove(1,0); if(edge(14))riderMove(0,-1); if(edge(15))riderMove(0,1);
+    if(edge(0)&&document.activeElement&&riderEl.contains(document.activeElement))document.activeElement.click();
+    if(edge(1)||edge(9))riderEl.close();
+    const rx=gp.axes[2]||0; if(Math.abs(rx)>0.2)RIDER_CAM.yaw-=rx*0.04;
+    for(let i=0;i<16;i++)riderPadPrev[i]=b(i);
+  }
+  requestAnimationFrame(riderPad);
+}
+function openRider(){
+  if(riderEl.open||settingsEl.open||bookEl.open||!started||!booted)return;
+  for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; R.popRequest=false;
+  touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; flickLetGo();
+  if(!riderBody.firstChild)riderBuild();
+  riderMark(); riderGrid();
+  paused=true; document.body.classList.add('riderscreen'); riderEl.showModal(); riderBody.scrollTop=0;
+  RIDER_CAM.yaw=0.55; RIDER_CAM.pitch=0.1; RIDER_CAM.frac=clamp(riderEl.getBoundingClientRect().width/innerWidth,0.2,0.6); RIDER_CAM.on=true; cam.snap=true;
+  riderPadPrev.fill(1); // a button already down is not a press
+  if(!riderPadOn){ riderPadOn=true; requestAnimationFrame(riderPad); }
+  const f=riderBody.querySelector('[aria-checked="true"]'); if(f)f.focus({preventScroll:true});
+}
+riderEl.addEventListener('close',()=>{ RIDER_CAM.on=false; cam.snap=true; document.body.classList.remove('riderscreen'); paused=false; canvas.focus(); });
+addEventListener('resize',()=>{ if(riderEl.open)RIDER_CAM.frac=clamp(riderEl.getBoundingClientRect().width/innerWidth,0.2,0.6); });
+document.getElementById('rider-open').addEventListener('click',e=>{ openRider(); if(e.detail&&!riderEl.open)canvas.focus(); });
+document.getElementById('set-rider').addEventListener('click',()=>{ settingsEl.close(); settingsEl.addEventListener('close',openRider,{once:true}); });

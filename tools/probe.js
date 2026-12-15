@@ -3150,7 +3150,7 @@ export async function checkPark() {
 // ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
 // The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
 // parts, on one of two bodies. Rows are added task by task; checkRider leaves the game wearing the default look, body A.
-/* global LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
+/* global riderBusy, RIDER_CAM, riderPad, scheme, SESSION, simTime, paused, camBody, wetRider, LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
 const RIDER_A = { arm1: 0.25170592896452143, arm2: 0.26582287101148566, leg1: 0.42342899136425555, leg2: 0.4425889066810633, reach: 0.5718276479769667, LEG: 0.4330089490226594, boardY: 0.14756074239710132,
   ankleHeight: 0.07162455562500014, toeReach: 0.19661325937500002, heelReach: 0.06270462562500001, soleDepth: 0.035545936830229954, height: 1.7340644900000002 };   // body A as v0.15 built it
 // one run of jump_bench.py's bench (cut out 3 m and pop) with whoever is on the board, and the targets it misses
@@ -3212,7 +3212,9 @@ export async function checkRider() {
     // ---- body B: fetched when chosen, rides, edges, jumps and lands ----
     {
       const before = scripts();
-      row('body B is not fetched until it is chosen', !before.includes('rider-b.js') && typeof window.WAKE_RIDER_GLB_B === 'undefined', `scripts on the page: ${before.join(', ')}`);
+      const again = !!window.__riderChecked;   // (a second run of this check, at the other window size, finds it fetched by the first)
+      window.__riderChecked = true;
+      row('body B is not fetched until it is chosen', again || (!before.includes('rider-b.js') && typeof window.WAKE_RIDER_GLB_B === 'undefined'), `scripts on the page: ${before.join(', ')}${again ? ' (already chosen by the first run)' : ''}`);
       const t0 = performance.now(); await lookWear({ body: 'b' }); const ms = performance.now() - t0;
       row('body B: choosing it fetches rider-b.js and puts it on the board', RIG.ready && RIG.body === 'b' && LOOK.body === 'b' && scripts().includes('rider-b.js'), `${RIG.body}, ${Math.round(ms)} ms`);
       const sizes = {}; for (const n of ['rider', 'rider-b']) sizes[n] = (await (await fetch(`assets/${n}.js`)).arrayBuffer()).byteLength;
@@ -3223,6 +3225,7 @@ export async function checkRider() {
       const bones = Object.values(RIG.bones).every(b => Number.isFinite(b.position.x + b.quaternion.w));
       row('body B rides and edges both ways without leaving the water', R.state === 'riding' && fin && bones && hi - lo > 1, `${R.state}, across ${f2(hi - lo)} m`);
       const { r, misses } = await riderBench();
+      [physics, gatherInput] = keep.phys; bail = keep.bail; showTrick = keep.show;   // the bench swaps these out; the rows after it need the game as it is   // eslint-disable-line no-global-assign
       row('body B jumps and lands: one bench jump (3 m, popped) is within the existing ranges', r.result === 'landed' && misses.length === 0, `${r.result}, ${f2(r.airT)} s of air, ${f2(r.aboveLip)} m over the lip, ${f2(r.speedRatio)} x the boat${misses.length ? '; ' + misses.join('; ') : ''}`);
       await lookWear({ body: 'a' });
     }
@@ -3303,6 +3306,83 @@ export async function checkRider() {
       const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
       let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
       row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
+    }
+    // ---- the Rider screen, at this window's size ----
+    {
+      const W = innerWidth, H = innerHeight, size = `${W}x${H}`, wait = ms => new Promise(r => setTimeout(r, ms)), rEl = document.getElementById('rider');
+      const keyU = t => window.dispatchEvent(new KeyboardEvent(t, { code: 'KeyU', key: 'u', bubbles: true, cancelable: true }));
+      const quiet = async () => { if (rEl.open) rEl.close(); await wait(30); };
+      const still = (n = 30) => { const t0 = simTime, z0 = R.pos.z, sc = SESSION.score; for (let i = 0; i < n; i++) tick(1 / 60); return simTime === t0 && R.pos.z === z0 && SESSION.score === sc; };
+      await quiet(); resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60);
+      const mode0 = cam.mode;
+      // opens and shuts: the HUD button, the U key, the D-pad down (both control schemes), and the close button, U, and the pad's B
+      keyU('keydown'); keyU('keyup'); const byKey = rEl.open && paused && RIDER_CAM.on, keyStill = still();
+      keyU('keydown'); keyU('keyup'); await wait(30); const keyShut = !rEl.open && !paused && !RIDER_CAM.on && cam.mode === mode0;
+      document.getElementById('rider-open').click(); const byBtn = rEl.open && paused, btnStill = still();
+      rEl.querySelector('[data-act=close]').click(); await wait(30); const btnShut = !rEl.open && !paused;
+      const pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+      const press = (i, on) => { pad.buttons[i].pressed = pad.buttons[i].touched = !!on; pad.buttons[i].value = on ? 1 : 0; };
+      const scheme0 = scheme, byPad = {}, padShut = {};
+      Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true, writable: true });
+      try {
+        for (const sch of ['flick', 'simple']) {
+          scheme = sch;   // eslint-disable-line no-global-assign
+          press(13, true); for (let i = 0; i < 3; i++) tick(1 / 60); byPad[sch] = rEl.open && paused; press(13, false);
+          for (let i = 0; i < 2; i++) { riderPad(); await wait(20); }   // the sheet's own poll sees every button up...
+          press(1, true); riderPad(); await wait(30); padShut[sch] = !rEl.open && !paused; press(1, false);   // ...and then B
+          await quiet(); for (let i = 0; i < 3; i++) tick(1 / 60);
+        }
+      } finally { delete navigator.getGamepads; scheme = scheme0; }   // eslint-disable-line no-global-assign
+      row(`the Rider screen opens from the button, the U key and the D-pad (flick and simple), pauses the ride and scores nothing (${size})`, byKey && byBtn && byPad.flick && byPad.simple && keyStill && btnStill, `key ${byKey}, button ${byBtn}, pad ${byPad.flick}/${byPad.simple} ; the world ${keyStill && btnStill ? 'held still' : 'moved'}`);
+      row(`the Rider screen shuts from U, the close button and the pad's B, and the ride and camera come back (${size})`, keyShut && btnShut && padShut.flick && padShut.simple, `U ${keyShut}, close ${btnShut}, B ${padShut.flick}/${padShut.simple}; camera ${cam.mode === mode0 ? 'as it was' : 'changed'}`);
+      // the sheet: its rows, in order; the Lobsters row's logo; swatch sizes; nothing off the screen
+      document.getElementById('rider-open').click(); for (let i = 0; i < 6; i++) tick(1 / 60);
+      const rb = document.getElementById('rider-body'), heads = [...rb.querySelectorAll('h3')].map(h => h.querySelector('img') ? 'Lobsters' : h.textContent.trim());
+      const grp = k => [...rb.querySelectorAll(`.grp[data-g="${k}"] button`)], names = [...rEl.querySelectorAll('.acts button')].map(b => b.textContent.trim());
+      const want = ['Body', 'Skin', 'Top', 'Shorts', 'Head', 'Lobsters', 'Board'], counts = { body: 2, skin: 6, top: 4, topc: 6, shorts: 6, head: 5, headc: 6, frame: 6, lens: 7, board: 5 };
+      const badCount = Object.keys(counts).filter(k => grp(k).length !== counts[k]), logo = rb.querySelector('h3 img[alt="Lobster Eyewear"]');
+      const order = JSON.stringify(heads) === JSON.stringify(want);
+      row(`the Rider screen has its rows in order: Body, Skin, Top, Shorts, Head, Lobsters (with the logo), Board, then Surprise me and Back to the crew look (${size})`, order && badCount.length === 0 && !!logo && names[0] === 'Surprise me' && names[1] === 'Back to the crew look', `${heads.join(', ')}; ${badCount.length ? 'swatch counts off: ' + badCount.join(', ') : 'swatch counts as the tables'}; ${names.join(' | ')}`);
+      const btns = [...rEl.querySelectorAll('button')], small = btns.filter(b => { const r = b.getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; }).map(b => `${b.dataset.k || b.dataset.act || b.textContent.trim()}:${b.dataset.id || ''} ${Math.round(b.getBoundingClientRect().width)}x${Math.round(b.getBoundingClientRect().height)}`);
+      const sz = k => Math.min(...grp(k).map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))), lob = Math.min(sz('frame'), sz('lens')), other = Math.max(sz('skin'), sz('topc'), sz('shorts'), sz('headc'), sz('board'));
+      row(`every button on the Rider screen is at least 44 px, and the Lobsters swatches are the biggest (${size})`, small.length === 0 && lob > other, small.length ? small.slice(0, 4).join(', ') : `${btns.length} buttons, smallest ${Math.round(Math.min(...btns.map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))))} px; Lobsters swatches ${Math.round(lob)} px, the others ${Math.round(other)} px`);
+      const sheet = rEl.getBoundingClientRect(), ratio = sheet.width / W, off = [];
+      if (sheet.left < -0.5 || sheet.top < -0.5 || sheet.right > W + 0.5 || sheet.bottom > H + 0.5) off.push('the sheet');
+      for (const b of [...rEl.querySelectorAll('.rhead button, .acts button')]) { const r = b.getBoundingClientRect(); if (r.left < sheet.left - 0.5 || r.right > sheet.right + 0.5 || r.top < -0.5 || r.bottom > H + 0.5) off.push(b.textContent.trim() || b.dataset.act); }
+      const sc = rb.getBoundingClientRect(); for (const b of btns.filter(x => rb.contains(x))) { b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); if (r.left < sc.left - 0.5 || r.right > sc.right + 0.5 || r.top < sc.top - 0.5 || r.bottom > sc.bottom + 0.5) off.push(`${b.dataset.k}:${b.dataset.id}`); }
+      const wide = rb.scrollWidth > rb.clientWidth + 1, scrolls = rb.scrollHeight > rb.clientHeight; rb.scrollTop = 0;
+      row(`the Rider screen is a right-${H > 540 ? 'third' : 'half'} sheet, nothing is off the screen, and it scrolls to reach all of it (${size})`, off.length === 0 && !wide && (H > 540 ? ratio > 0.3 && ratio < 0.37 : ratio > 0.47 && ratio < 0.53), `${(ratio * 100).toFixed(0)}% of the width${off.length ? '; off: ' + off.slice(0, 4).join(', ') : ''}${wide ? '; sideways overflow' : ''}; ${scrolls ? 'scrolls' : 'fits without scrolling'}`);
+      // the rider is in the picture's left, whole, whatever the pose
+      camera.updateMatrixWorld(); const Bd = camBody(false), pts = [Bd.hips, Bd.head, Bd.nose, Bd.tail].map(p => { const v = p.clone().project(camera); return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H, v.z]; });
+      const inLeft = pts.every(([x, y, z]) => z < 1 && x > 0 && x < sheet.left && y > 0 && y < H);
+      row(`the rider is whole in the left of the picture, beside the sheet (${size})`, inLeft, pts.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`).join(' | ') + ` (sheet from ${Math.round(sheet.left)})`);
+      // drag the picture to turn the rider; every swatch applies and is saved; Surprise me and the crew look
+      const y0 = RIDER_CAM.yaw, ev = (t, x, y) => rEl.dispatchEvent(new PointerEvent(t, { clientX: x, clientY: y, pointerId: 7, bubbles: true }));
+      ev('pointerdown', 40, 200); ev('pointermove', 120, 200); ev('pointerup', 120, 200); const turned = RIDER_CAM.yaw - y0;
+      rEl.querySelector('[data-act=left]').click();
+      row(`dragging the picture, or the Turn buttons, turns the rider (${size})`, Math.abs(turned) > 0.3 && RIDER_CAM.yaw !== y0 + turned, `a drag of 80 px turned it ${turned.toFixed(2)} rad`);
+      const click = (k, id) => rb.querySelector(`button[data-k="${k}"][data-id="${id}"]`).click(), settle = async () => { for (let i = 0; i < 40; i++) { await wait(15); if (riderChainIdle()) break; } await wait(20); };
+      const riderChainIdle = () => !riderBusy;
+      await lookWear(DEF); localStorage.removeItem('tyc-rider');
+      for (const [k, id] of [['body', 'b'], ['skin', 'deep'], ['top', 'hoodie'], ['topc', 'teal'], ['shorts', 'pink'], ['head', 'long'], ['headc', 'ginger'], ['frame', 'navy'], ['lens', 'none'], ['board', 'wave']]) { click(k, id); await settle(); }
+      const saved = JSON.parse(localStorage.getItem('tyc-rider') || 'null'), want2 = { body: 'b', skin: 'deep', top: 'hoodie', topc: 'teal', shorts: 'pink', head: 'long', headc: 'ginger', frame: 'navy', lens: 'none', board: 'wave' };
+      const wrong = Object.keys(want2).filter(k => LOOK[k] !== want2[k] || !saved || saved[k] !== want2[k]), marks = [...rb.querySelectorAll('[aria-checked=true]')].length, rules = riderRules(Object.assign({}, LOOK));
+      row(`a tap on each row's swatch wears it and saves it (${size})`, wrong.length === 0 && rules.length === 0 && RIG.body === 'b' && marks === 10, wrong.length ? `not as tapped: ${wrong.join(', ')}` : `${marks} marked, ${JSON.stringify(saved)}${rules.length ? '; ' + rules.join(', ') : ''}`);
+      rEl.querySelector('[data-act=surprise]').click(); await settle(); const sup = JSON.stringify(LOOK), supOk = riderRules(Object.assign({}, LOOK)).length === 0 && sup !== JSON.stringify(want2);
+      rEl.querySelector('[data-act=crew]').click(); await settle();
+      row(`Surprise me gives a look that works, and Back to the crew look is the default rider again (${size})`, supOk && JSON.stringify(LOOK) === JSON.stringify(DEF) && RIG.body === 'a' && localStorage.getItem('tyc-rider') === JSON.stringify(DEF), `surprise: ${sup}; crew look saved: ${localStorage.getItem('tyc-rider') === JSON.stringify(DEF)}`);
+      await quiet(); localStorage.removeItem('tyc-rider');
+      // no garbage in what runs every frame: no objects made in the source, and a lot of calls do not grow the heap
+      const src = await (await fetch('/js/08-rider.js?' + Date.now())).text() + '\n' + await (await fetch('/js/13-camera.js?' + Date.now())).text(), dirty = [], per = ['wetRider', 'camRiderScreen'];
+      for (const n of per) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n}: not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row(`what runs every frame for the look makes no objects (${size})`, dirty.length === 0, dirty.length ? dirty.join('; ') : `${per.join(', ')}: no new, V3(), clone, closure, array or object literal, template string`);
+      const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null;
+      if (mem() === null) rows.push({ name: 'a hundred thousand wetRider calls do not grow the heap', ok: true, got: 'performance.memory is not here, so the heap row was not measured' });
+      else { R.wet = 0.5; for (let i = 0; i < 20000; i++) wetRider(); let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < 100000; i++) wetRider(); grew = Math.min(grew, mem() - m0); }
+        row('a hundred thousand wetRider calls do not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
     }
   } finally {
     Object.assign(LOOK, keep.look); if (RIG.body !== LOOK.body) await lookWear({ body: LOOK.body }); else lookApply();
