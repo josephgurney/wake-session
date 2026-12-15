@@ -20,24 +20,38 @@ The version sits small in the top-right corner of the start card (`v0.12.0` at t
 
 ## Controls
 
-| Input | On the water | In the air |
+Two schemes, picked in Settings and kept: **Flick** (the default) and **Simple** (the buttons and gamepad map the game had before). The keyboard is the same in both. The table is Flick.
+
+| Keyboard / gamepad | On the water | In the air |
 |---|---|---|
 | `←` `→` / left stick | heelside / toeside edge | spin, wound up off the lip: tap for a 180, hold longer for more (release the edge through neutral first). Then keep pushing to tuck and turn faster, or push back to open up and slow down |
-| `Space` / `A` button or right stick pulled down | hold to load the line, release at the lip to pop | |
-| `↑` `↓` / left stick up/down | press the nose / tail: the other end lifts clear, the board grips less and spins more easily | front roll / backroll (set off the lip the same way; hold through it to tuck) |
-| `Q` `E` / right stick left/right | slide the board round under you: hold it across for a butter, let go past square for a surface 180, keep holding for a 360 | tantrum / front flip |
-| `Shift` or `F` / `X` button | pull the handle in to your hip: a shorter line and a harder cut, until your arms give | |
-| `X` / `B` button | let the handle out long: softer on the arms when the line snaps tight | |
-| `A` `D` / LB RB | | melon / indy grab: hold to reach, catch and tweak it, let go before you land |
-| `W` `S` / LT RT | | nose / tail grab, the same way |
+| `Space` / right stick pulled down or pushed up, or `A` | hold to load the line, release at the lip to pop | |
+| `↑` `↓` / left stick up/down | press the nose / tail: the other end lifts clear, the board grips less and spins more easily | keys: front roll / backroll (set off the lip the same way; hold through it to tuck). Stick: up tucks and down opens whichever flip or roll is turning |
+| `Q` `E` / right stick left/right | slide the board round under you: hold it across for a butter, let go past square for a surface 180, keep holding for a 360 | keys: tantrum / front flip |
+| right stick flicked as it lets go of a load | throws a rotation with the pop: on through the middle to the far side (down to up a front flip, up to down a tantrum), or out to a side for a roll that way. The further the stick gets, the more it winds in | |
+| `Shift` or `F` / right trigger (or `X` button) | pull the handle in to your hip: a shorter line and a harder cut, until your arms give. A trigger pulls by how far it is squeezed | |
+| `X` / left trigger (or `B` button) | let the handle out long: softer on the arms when the line snaps tight | |
+| `A` `D` `W` `S` / right stick, or LB RB | | melon / indy / nose / tail grab: hold to reach, catch and tweak it, let go before you land. The stick grabs the way it is pushed: left melon, right indy, up nose, down tail. The bumpers are melon and indy |
 | `C` or `V` / `Y` button | cycle cameras: Filmer, Classic, Long lens, Tower, Helmet | |
 | `P` | cycle quality: high, medium, low, auto | |
-| `R` | reset behind the boat | |
+| `R` / Start | reset behind the boat | |
 | `M` | mute (music too) | |
-| `Esc` | settings: volumes, lens effects and the light (pauses the ride) | |
+| `Esc` | settings: volumes, lens effects, the light, and the controls (pauses the ride) | |
 | `N` `B` / d-pad ▶ ◀ | next / previous tune from the boat | |
 
-**Touch:** drag anywhere on the left half for a floating stick (left/right to edge, and off the lip to spin; up/down to press the nose or tail on the water, and in the air for front roll / backroll). Right side: hold **Pop** to load and release at the lip, hold a grab button while airborne, hold **Tantrum** or **Front flip** to slide the board on the water and to rotate in the air, tap **Cam** or **Reset**. **Pull** and **Out**, just above Pop, pull the handle in or let it out: tap one to set it, tap it again to let go (they latch, since that thumb is busy with Pop). The DJ panel under the score plays, pauses and skips the music, and its sliders button opens Settings.
+**Touch (Flick):** two thumbs and nothing to find. The left thumb is the board: drag anywhere on the left half for a floating stick, left/right to edge (and off the lip to spin), up/down to press the nose or tail; in the air, up tucks and down opens whichever flip or roll is turning. The right thumb is the line and the body, anywhere on the right half under the read-outs:
+
+- **Hold and lift**: load the line, and pop.
+- **Drag slowly down or up while holding**: pull the handle in, or let it out, by how far you drag.
+- **Flick as you lift**: a pop with a rotation thrown on it. Up is a front flip, down a tantrum, sideways a roll that way (a backroll or a front roll, by which way the board is heading; the callout names it). A harder flick winds in more.
+- **Swipe straight across as the thumb lands**: slide the board that way instead of loading. Hold for a butter, lift for a surface 180, swipe again for a 360.
+- **In the air, thumb down**: a grab. Indy where it lands, and dragged it is the grab that way: up nose, down tail, left melon, right indy.
+
+A faint ring shows where the thumb landed, and a small key beside it lists what up, down, left and right do right then; both keep off the rider, and Settings switches it off ("Thumb guide"). **Cam** and **Reset** are the only buttons. Sideways gestures are read against the lake, not the camera, so on the Tower camera (looking back from the boat) left and right swap, as they do for steering.
+
+**Simple** puts the old buttons back: hold **Pop** to load and release at the lip, hold a grab button while airborne, hold **Tantrum** or **Front flip** to slide the board on the water and to rotate in the air, and tap **Pull** or **Out** to latch the handle in or out. On a gamepad Simple is the old map: left stick up/down rolls in the air, right stick left/right flips, LT RT are the nose and tail grabs, `X` and `B` the handle.
+
+**The first ride:** the first session on a device walks through five things on a small card, one line at a time, each ticked off by doing it: both edges, a load and a pop, that off the wake, a flick at the lip, a grab. It is worded for whatever is in your hands, never pauses the game, has a Skip button, and can be started again from Settings ("Replay the first ride"). The DJ panel under the score plays, pauses and skips the music, and its sliders button opens Settings.
 
 On a phone (or any window under 540 px tall or 640 px wide) the HUD goes compact, so the water stays clear and the thumbs have room: score, best trick and falls in one small card top left, speed and line load top right, and the fixed lines (rope, boat speed, render quality) drop out. The DJ deck under the score rolls up to one line, what's playing and play/pause; its ▾ button (or a tap on the title) opens the full deck with skip and the volume sliders, and it rolls itself back up after 8 seconds left alone. Held sideways, Cam and Reset sit in the top-right corner and the grabs line up in one row above Tantrum and Pop. Everything keeps clear of the notch and the rounded corners.
 

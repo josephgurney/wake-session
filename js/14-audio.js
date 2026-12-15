@@ -195,11 +195,16 @@ for(const el of settingsEl.querySelectorAll('input[name="set-light"]')){
   el.checked=el.value===currentLook;
   el.addEventListener('change',()=>{ if(el.checked)setLook(el.value); });
 }
+// controls: Flick or Simple (js/15-input.js keeps the choice, and puts the switch where it was left)
+for(const el of settingsEl.querySelectorAll('input[name="set-controls"]'))el.addEventListener('change',()=>{ if(el.checked)setScheme(el.value,true); });
+// the thumb guide on or off, and the first ride again from the top (both js/15-input.js's)
+document.getElementById('set-overlay').addEventListener('change',e=>setOverlay(e.target.checked,true));
+document.getElementById('set-ride').addEventListener('click',()=>{ settingsEl.close(); rideStart(true); });
 function openSettings(){
   if(settingsEl.open)return;
   // let go of everything held, so nothing pops or grabs when the ride starts again
   for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; R.popRequest=false;
-  touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false;
+  touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; flickLetGo();
   document.getElementById('vol-mute').checked=muted;
   paused=true; settingsEl.showModal();
 }
