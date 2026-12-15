@@ -117,18 +117,25 @@ body.started #bug{opacity:1}
 /* the first ride: one line at a time, kept where the rider is not (js/15-input.js takes it away if he gets there). It
    takes no taps but Skip's. Along the bottom on a screen as square as an iPad's; down the right side, under the
    read-outs, on a wide one, where the bottom is the rider's */
-#ride{left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);width:min(400px,calc(100% - 32px));box-sizing:border-box;padding:8px 12px 10px;pointer-events:none}
-#ride[hidden]{display:none}
+#ride{left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);width:min(480px,calc(100% - 32px));box-sizing:border-box;padding:7px 10px 7px 14px;pointer-events:none;display:flex;align-items:center;gap:12px}
+#ride[hidden]{display:none!important}
 #ride.yield{visibility:hidden}
 #ride.tick{animation:djflash .9s ease-out}
-#ride .top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
-#ride-n{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.06em;color:var(--accent);margin-left:6px}
-#ride-line{font-size:15px;line-height:1.3;margin-top:3px;color:var(--ink);text-wrap:balance}
-#ride-skip{pointer-events:auto;font-family:var(--display);font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:4px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#ride .top{display:contents}
+#ride .label{white-space:nowrap}
+#ride .label span{display:none}
+#ride-n{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.06em;color:var(--accent)}
+#ride-line{order:1;flex:1;font-size:15px;line-height:1.3;color:var(--ink);text-wrap:balance}
+#ride-skip{order:2;pointer-events:auto;font-family:var(--display);font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:4px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #ride-skip:hover{background:rgba(255,255,255,.18)}
 #ride-skip:focus-visible{outline:2px solid #fff;outline-offset:1px}
 body:not(.touch) #ride{bottom:calc(14px + var(--safe-b) + 92px)}
-@media (min-aspect-ratio:16/10){#ride,body:not(.touch) #ride{left:auto;bottom:auto;transform:none;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 204px);width:236px}}
+@media (min-aspect-ratio:16/10){
+  #ride,body:not(.touch) #ride{display:block;left:auto;bottom:auto;transform:none;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 204px);width:236px;padding:8px 12px 10px}
+  #ride .top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
+  #ride .label span{display:inline}
+  #ride-line{margin-top:3px}
+}
 #gp{position:absolute;right:max(16px,var(--safe-r));bottom:calc(14px + var(--safe-b));font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-dim);display:none}
 /* left column: score, then DJ Poorly P's deck (the remote for the boat's sound system) */
 .stack{position:absolute;display:flex;flex-direction:column;align-items:flex-start;gap:8px}
@@ -209,6 +216,8 @@ body.touch #controls{display:none}
 body.touch .card .grid.kb{display:none}
 .card .grid.tc{display:none}
 body.touch .card .grid.tc{display:grid}
+/* the start card says how the scheme in use works: .fk lines for Flick, .sm for Simple */
+body.simple .card .grid .fk,body.simple .card .grid.fk,body.flick .card .grid .sm,body.flick .card .grid.sm{display:none}
 #stick-zone{position:absolute;left:0;top:0;width:50%;height:100%;pointer-events:auto;touch-action:none}
 /* Flick: the right thumb's half of the glass, from under the read-outs and Cam and Reset down. Simple has the buttons instead */
 #flick-pad{position:absolute;right:0;bottom:0;width:50%;top:calc(14px + var(--safe-t) + 196px);pointer-events:auto;touch-action:none}
@@ -321,9 +330,10 @@ body.simple #flick-pad,body.flick #pad{display:none}
 }
 /* the first ride on a phone on its side: a narrow card in the top right, under Cam and Reset, clear of the rider */
 @media (max-height:540px) and (min-aspect-ratio:16/10){
-  #ride,body:not(.touch) #ride{top:calc(8px + var(--safe-t) + 84px);right:max(10px,var(--safe-r));width:178px;padding:5px 9px 8px}
+  #ride,body:not(.touch) #ride{top:calc(8px + var(--safe-t) + 98px);right:max(10px,var(--safe-r));width:178px;padding:5px 9px 8px}
+  #ride .top{min-height:22px}
   #ride-line{font-size:12px;line-height:1.25;margin-top:2px}
-  #ride-skip{padding:3px 10px}
+  #ride-skip{padding:2px 10px}
 }
 /* phone upright: the score card stays narrow so the logo fits between it and the speed (the best trick wraps), Cam
    and Reset sit under the speed, and the trick callout drops below the read-outs */
@@ -393,9 +403,9 @@ body.simple #flick-pad,body.flick #pad{display:none}
   <div id="controls">
     <span><kbd>←</kbd><kbd>→</kbd> edge · spin off the lip</span>
     <span><kbd>Space</kbd> hold to load, release to pop</span>
-    <span><kbd>↑</kbd><kbd>↓</kbd> press nose · tail, rolls in the air</span>
-    <span><kbd>Q</kbd><kbd>E</kbd> slide the board, flips in the air</span>
-    <span><kbd>Shift</kbd><kbd>X</kbd> handle in · out</span>
+    <span><kbd>↑</kbd><kbd>↓</kbd> press nose · tail, front roll · backroll in the air</span>
+    <span><kbd>Q</kbd><kbd>E</kbd> slide the board, tantrum · front flip in the air</span>
+    <span><kbd>Shift</kbd><kbd>X</kbd> pull the handle in · let it out</span>
     <span><kbd>A</kbd><kbd>D</kbd><kbd>W</kbd><kbd>S</kbd> grabs</span>
     <span><kbd>C</kbd> camera</span>
     <span><kbd>N</kbd><kbd>B</kbd> next · previous tune</span>
@@ -405,7 +415,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
   </div>
   <img id="bug" src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349">
   <div id="gp">Gamepad connected</div>
-  <div id="ride" class="panel" hidden><div class="top"><span class="label">First ride <b id="ride-n">1 / 5</b></span><button type="button" id="ride-skip">Skip</button></div><div id="ride-line" role="status"></div></div>
+  <div id="ride" class="panel" hidden><div class="top"><span class="label"><span>First ride </span><b id="ride-n">1 / 5</b></span><button type="button" id="ride-skip">Skip</button></div><div id="ride-line" role="status"></div></div>
   <div id="fade"></div>
   <div id="start" class="loading">
     <div id="loader">
@@ -426,7 +436,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
       <div class="presents"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>presents</span></div>
       <h1>Thursday <em>Yacht Club</em></h1>
       <div class="tagline">No Risk, No Story.</div>
-      <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake. On the water the board is yours to play with: <kbd>Q</kbd> or <kbd>E</kbd> slides it round under you (hold it square for a butter, keep going for a surface 180), <kbd>↑</kbd> and <kbd>↓</kbd> press the nose or the tail, and <kbd>Shift</kbd> pulls the handle in for a harder cut. Sliding, keep your weight off the edge that's leading, or the lake keeps the board and you carry on without it.</p>
+      <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake. On the water the board is yours to play with: <kbd>Q</kbd> or <kbd>E</kbd> slides it round under you (hold it square for a butter, keep going for a surface 180), <kbd>↑</kbd> and <kbd>↓</kbd> press the nose or the tail, and <kbd>Shift</kbd> pulls the handle in for a harder cut. Sliding, keep your weight off the edge that's leading, or the lake keeps the board and you carry on without it. On glass it is two thumbs: the left one is the board, the right one loads, pops and flicks.</p>
       <p>DJ Poorly P is driving, and his SoundCloud is playing through the tower speakers. Skip a tune with <kbd>N</kbd> or the DJ panel.</p>
       <div class="grid kb">
         <div><span><kbd>←</kbd> <kbd>→</kbd></span><span>heelside / toeside edge · spin off the lip (tap for 180, hold to wind up more)</span></div>
@@ -440,9 +450,21 @@ body.simple #flick-pad,body.flick #pad{display:none}
         <div><span><kbd>C</kbd> <kbd>R</kbd> <kbd>P</kbd></span><span>camera · reset · quality</span></div>
         <div><span><kbd>N</kbd> <kbd>B</kbd> <kbd>M</kbd></span><span>next · previous tune · mute</span></div>
         <div><span><kbd>Esc</kbd></span><span>settings: music, boat and effects volume</span></div>
-        <div><span>Gamepad</span><span>left stick edge, up / down to press · right stick pull down then flick, left / right to slide · X pulls the handle, B lets it out · bumpers grab · d-pad skips tunes</span></div>
+        <div class="fk"><span>Gamepad</span><span>left stick edge, up / down to press (in the air: tuck / open) · right stick down or up to load, let go to pop, flick it on through the middle or out to a side to throw a flip or a roll · left / right to slide · in the air the right stick grabs · triggers pull the handle in / let it out · bumpers grab · d-pad skips tunes</span></div>
+        <div class="sm"><span>Gamepad</span><span>left stick edge, up / down to press · right stick pull down then flick, left / right to slide · X pulls the handle, B lets it out · bumpers grab · d-pad skips tunes</span></div>
       </div>
-      <div class="grid tc">
+      <div class="grid tc fk">
+        <div><span><kbd>Left thumb</kbd></span><span>drag left / right to edge, and off the lip to spin</span></div>
+        <div><span><kbd>Left thumb</kbd></span><span>drag up / down to press the nose / tail · in the air: tuck / open a flip or roll</span></div>
+        <div><span><kbd>Right thumb</kbd></span><span>hold to load the line, lift at the lip to pop</span></div>
+        <div><span><kbd>Flick</kbd></span><span>lift with a flick to throw it: up front flip, down tantrum, sideways a roll</span></div>
+        <div><span><kbd>Drag</kbd></span><span>slowly down while holding pulls the handle in, up lets it out</span></div>
+        <div><span><kbd>Swipe</kbd></span><span>straight across slides the board: hold for a butter, lift for a surface 180</span></div>
+        <div><span><kbd>In the air</kbd></span><span>thumb down is a grab: drag up nose, down tail, left melon, right indy</span></div>
+        <div><span><kbd>Cam</kbd> <kbd>Reset</kbd></span><span>tap to switch view or get back behind the boat</span></div>
+        <div><span><kbd>DJ panel</kbd></span><span>top left: play, pause or skip Poorly P's tunes, and the sliders button for volume and the old buttons (on a phone, tap ▾ to open it)</span></div>
+      </div>
+      <div class="grid tc sm">
         <div><span><kbd>Left side</kbd></span><span>drag left / right to edge, and off the lip to spin</span></div>
         <div><span><kbd>Left side</kbd></span><span>drag up / down to press the nose / tail, and in the air for front roll / backroll</span></div>
         <div><span><kbd>Pop</kbd></span><span>hold to load the line, let go at the lip</span></div>
@@ -453,7 +475,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
         <div><span><kbd>DJ panel</kbd></span><span>top left: play, pause or skip Poorly P's tunes, and the sliders button for volume (on a phone, tap ▾ to open it)</span></div>
       </div>
       <button id="go" type="button" disabled>Take the handle</button>
-      <div class="note label">Keyboard, gamepad or touch · sound and music start on first input</div>
+      <div class="note label">Keyboard, gamepad or touch · Flick or the old buttons, in settings · sound and music start on first input</div>
     </div>
   </div>
 </div>

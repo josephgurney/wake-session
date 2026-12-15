@@ -345,8 +345,8 @@ function gatherFlick(){
 // up) his head, hips and the board's tips and middle go through the camera and its lens, as the last frame showed them,
 // into a box in CSS px. Anything within SEE_NEAR px of that box is taken away, and comes back once it is SEE_BACK px
 // clearer than that, so it does not flicker on the edge. One vector and one pair, written in place.
-const SEE_NEAR=36, SEE_BACK=22;
-const OB={seen:false,ok:false,x0:0,y0:0,x1:0,y1:0}, _ov=V3(), _on=[0,0];
+const SEE_NEAR=18, SEE_BACK=12;
+const OB={seen:false,ok:false,x0:0,y0:0,x1:0,y1:0,px0:0,py0:0,px1:0,py1:0,pt:-1}, _ov=V3(), _on=[0,0];
 function seeRider(){
   if(OB.seen)return; OB.seen=true;
   const m=camera.matrixWorldInverse, tv=Math.tan(camera.fov*DEG/2), asp=camera.aspect, th=tv*asp, fish=(CAMS[cam.mode]||CAMS[0]).fish, rough=J.sh.lengthSq()<1e-6;
@@ -361,7 +361,11 @@ function seeRider(){
     const x=(_on[0]+1)/2*innerWidth, y=(1-_on[1])/2*innerHeight;
     if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y;
   }
-  OB.ok=x1>=x0; OB.x0=x0; OB.y0=y0; OB.x1=x1; OB.y1=y1;
+  // and where he is going: the box is stretched by how far each side moved since the frame before, because what is
+  // drawn next is a frame on from what was measured
+  const ok=x1>=x0, go=ok&&OB.pt>=0&&simTime>OB.pt&&simTime-OB.pt<0.1&&!cam.snap, dx0=go?x0-OB.px0:0, dy0=go?y0-OB.py0:0, dx1=go?x1-OB.px1:0, dy1=go?y1-OB.py1:0;
+  OB.px0=x0; OB.py0=y0; OB.px1=x1; OB.py1=y1; OB.pt=ok?simTime:-1;
+  OB.ok=ok; OB.x0=x0+Math.min(dx0,0); OB.y0=y0+Math.min(dy0,0); OB.x1=x1+Math.max(dx1,0); OB.y1=y1+Math.max(dy1,0);
 }
 // is this rectangle on (or, if it was taken away, still too near) the rider?
 function onRider(l,t,r,b,was){ const g=SEE_NEAR+(was?SEE_BACK:0); return OB.ok&&r>OB.x0-g&&l<OB.x1+g&&b>OB.y0-g&&t<OB.y1+g; }
