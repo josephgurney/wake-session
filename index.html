@@ -652,7 +652,7 @@ function bootFail(msg) {
 // (js/, in GAME_PARTS order) as ordinary scripts, so their state and functions stay global (tools/jump_bench.py drives
 // them from outside). Each waits for the one before it, so a script can use, while it loads, anything the ones before it
 // declared. The version on the start card goes on their addresses, so a release never runs a stale part from a cache.
-const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider',
+const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look',
   '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
 const GAME_VER = encodeURIComponent(document.querySelector('.ver')?.textContent.trim() || '');
 const gameSrc = GAME_PARTS.map(p => `js/${p}.js?v=${GAME_VER}`);

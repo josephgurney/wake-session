@@ -1306,7 +1306,7 @@ export function poseTrace(move, fps = 60, every = 1) {
 // one frame and where; null without a skinned rider or a helmet camera.
 function poseHelmetCut(move) {
   const hm = CAMS.findIndex(c => c.id === 'helmet'), hb = RIG.ready && RIG.bones.head; if (hm < 0 || !hb) return null;
-  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.geometry.index) meshes.push(o); });
+  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.visible && o.geometry.index) meshes.push(o); });
   const bufs = meshes.map(m => new Float32Array(m.geometry.attributes.position.count * 3)), v = new THREE.Vector3(), inv = new THREE.Matrix4(), SPH = POSE_SPEC.helmet, keep = hb.scale.x;
   const fx = lens.fx; lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand, which checkLens plays on from
   let frames = 0, cut = 0, max = 0, at = null;
