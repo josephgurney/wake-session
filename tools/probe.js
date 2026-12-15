@@ -1986,7 +1986,7 @@ export async function checkBoard() {
 // ======================================================================================================================
 // v0.13 Flick: the controls (docs/superpowers/specs/2026-12-08-flick-design.md). One block: keep it at the end of the file.
 // ======================================================================================================================
-/* global touch, ROT, GRAB_CATCH, pressLeads, fade, rideStart, PointerEvent, KeyboardEvent, navigator, localStorage, innerWidth, innerHeight */
+/* global touch, FL, ROT, GRAB_CATCH, pressLeads, fade, rideStart, PointerEvent, KeyboardEvent, navigator, localStorage, innerWidth, innerHeight */
 
 // What the probe's own thumb, stick and keys do, and what has to come of it. Distances are shares of the screen's short
 // side, speeds short sides a second: the game's thresholds are its own business (js/15-input.js), but they have to sit
@@ -2203,7 +2203,7 @@ export async function checkFlick() {
   try {
     hud(true); F.down(9, 4, 4); F.up(9); F.tick(2);   // a first touch anywhere puts the touch layer up
     const D = flickDevs(F), [sx, sy] = F.stick0;
-    const ring = () => document.getElementById('flick-ring'), card = () => document.getElementById('ride');
+    const ring = () => document.getElementById('flick-ring'), legend = () => document.getElementById('flick-legend'), card = () => document.getElementById('ride');
 
     // ---- Simple first: v0.12, input for input
     const hasSwitch = !!document.querySelector('input[name="set-controls"]');
@@ -2375,21 +2375,21 @@ export async function checkFlick() {
 
     // ---- the overlay
     { const cb = document.getElementById('set-overlay'); if (cb && !cb.checked) cb.click();
-      F.flat(); F.down(2, qx, qy); F.tick(3); let el = ring(), r = fkShown(el) ? el.getBoundingClientRect() : null; const text = el ? el.textContent : '', lab = d => { const e = el && el.querySelector(`[data-d="${d}"]`); return e ? e.textContent.trim() : ''; };
+      F.flat(); F.down(2, qx, qy); F.tick(3); let el = ring(), r = fkShown(el) ? el.getBoundingClientRect() : null; const lg = legend(), text = fkShown(lg) ? lg.textContent : '', lab = d => { const e = lg && lg.querySelector(`[data-d="${d}"]`); return e && fkShown(lg) && fkShown(e) ? e.textContent.trim() : ''; };
       row('overlay: a ring where the right thumb lands', r && Math.abs((r.left + r.right) / 2 - qx) < 3 && Math.abs((r.top + r.bottom) / 2 - qy) < 3, r ? `centred ${Math.round((r.left + r.right) / 2 - qx)}, ${Math.round((r.top + r.bottom) / 2 - qy)} px from the thumb, ${Math.round(r.width)} px across` : 'no #flick-ring showing');
       row('overlay: on the water it names the four flicks, and the pull', /front flip/i.test(lab('n')) && /tantrum/i.test(lab('s')) && /roll/i.test(lab('w')) && /roll/i.test(lab('e')) && lab('w') !== lab('e') && /pull/i.test(text), el ? `up "${lab('n')}", down "${lab('s')}", left "${lab('w')}", right "${lab('e')}"${/pull/i.test(text) ? ', and pull' : ', no pull'}` : 'no ring');
       const dot = document.getElementById('flick-dot'), d0 = dot && dot.getBoundingClientRect(); F.drag(2, 20, 12, 6); F.tick(2); const d1 = dot && dot.getBoundingClientRect();
       row('overlay: a mark follows the thumb', d0 && d1 && Math.abs(d1.left - d0.left - 20) < 2 && Math.abs(d1.top - d0.top - 12) < 2, d0 && d1 ? `the thumb moved 20, 12 px; the mark ${Math.round(d1.left - d0.left)}, ${Math.round(d1.top - d0.top)}` : 'no #flick-dot');
-      F.tick(8); F.up(2); F.tick(3); row('overlay: gone when the thumb lifts', !fkShown(ring()), fkShown(ring()) ? 'still showing' : 'gone');
-      let airLab = null; flickCut(F, D.touch, { each: ph => { if (ph === 'air' && R.state === 'air' && R.airT > 0.3 && R.airT < 0.6) { if (!F.ptr[2]) F.down(2, qx, qy); else if (!airLab) { el = ring(); airLab = fkShown(el) || (el && el.classList.contains('yield')) ? ['n', 's', 'w', 'e'].map(lab) : ['no ring']; } } else if (F.ptr[2] && ph === 'air' && R.airT >= 0.6) F.up(2); } });
+      F.tick(8); F.up(2); F.tick(3); row('overlay: gone when the thumb lifts', !fkShown(ring()) && !fkShown(legend()), fkShown(ring()) || fkShown(legend()) ? 'still showing' : 'gone');
+      let airLab = null; flickCut(F, D.touch, { each: ph => { if (ph === 'air' && R.state === 'air' && R.airT > 0.3 && R.airT < 0.6) { if (!F.ptr[2]) F.down(2, qx, qy); else if (!airLab && R.airT > 0.4) airLab = fkShown(legend()) ? ['n', 's', 'w', 'e'].map(lab) : ['no legend showing']; } else if (F.ptr[2] && ph === 'air' && R.airT >= 0.6) F.up(2); } });
       row('overlay: in the air it names the four grabs', airLab && /nose/i.test(airLab[0]) && /tail/i.test(airLab[1]) && /melon/i.test(airLab[2]) && /indy/i.test(airLab[3]), airLab ? `up "${airLab[0]}", down "${airLab[1]}", left "${airLab[2]}", right "${airLab[3]}"` : 'no thumb went down in the air');
-      if (cb) { cb.click(); F.flat(); F.down(2, qx, qy); F.tick(3); const off = !fkShown(ring()); F.up(2); F.tick(40); let saved = null; try { saved = localStorage.getItem('tyc-overlay'); } catch (_) { /* */ } cb.click();
+      if (cb) { cb.click(); F.flat(); F.down(2, qx, qy); F.tick(3); const off = !fkShown(ring()) && !fkShown(legend()); F.up(2); F.tick(40); let saved = null; try { saved = localStorage.getItem('tyc-overlay'); } catch (_) { /* */ } cb.click();
         row('overlay: off in settings', off && saved === '0', `${off ? 'no ring with it switched off' : 'the ring still shows'}, tyc-overlay saved as ${JSON.stringify(saved)}`); }
       else row('overlay: off in settings', false, 'no #set-overlay switch in the settings dialog'); }
 
     // ---- the first ride
     { const rp = document.getElementById('set-ride'), n = () => { const e = document.getElementById('ride-n'); return fkShown(card()) && e ? e.textContent.trim() : null; }, line = () => { const e = document.getElementById('ride-line'); return e ? e.textContent.trim() : ''; };
-      if (!rp || !card()) { for (const what of ['"Replay the first ride" in settings starts it', 'worded for the input in use', 'each step ticks when done, in order', 'done after the grab, and remembered', 'Skip ends it', 'it does not come back on a second visit', 'it never pauses the ride or takes a tap meant for it']) row(`first ride: ${what}`, false, `no ${rp ? '#ride card' : '#set-ride button in the settings dialog'}`); }
+      if (!rp || !card()) { for (const what of ['"Replay the first ride" in settings starts it', 'worded for the input in use', 'each step ticks when done, in order', 'done after the grab, and remembered', 'Skip is out of the right thumb\'s pad', 'Skip ends it', 'it does not come back on a second visit', 'it never pauses the ride or takes a tap meant for it']) row(`first ride: ${what}`, false, `no ${rp ? '#ride card' : '#set-ride button in the settings dialog'}`); }
       else {
         F.reset(); rp.click(); F.tick(2); const at0 = n();
         row('first ride: "Replay the first ride" in settings starts it', /^1\s*\/\s*5$/.test(at0 || ''), `the card reads ${JSON.stringify(at0)}`);
@@ -2417,6 +2417,7 @@ export async function checkFlick() {
         rp.click(); F.tick(2); const again = n(), sk = document.getElementById('ride-skip'), kr = sk && sk.getClientRects().length ? sk.getBoundingClientRect() : null, under = kr && document.elementFromPoint(kr.left + kr.width / 2, kr.top + kr.height / 2);
         const cr = fkShown(card()) ? card().getBoundingClientRect() : null, mid = cr && document.elementFromPoint(cr.left + 12, cr.top + cr.height / 2), wasPaused = (0, eval)('paused');
         if (sk) sk.click(); F.tick(2); const gone = n() === null, flag2 = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })();
+        row('first ride: Skip is out of the right thumb\'s pad', kr && zr && !fkOver(kr, { x0: zr.left, x1: zr.right, y0: zr.top, y1: zr.bottom }), kr && zr ? `Skip x ${Math.round(kr.left)} to ${Math.round(kr.right)}, y ${Math.round(kr.top)} to ${Math.round(kr.bottom)}; the pad x ${Math.round(zr.left)} to ${Math.round(zr.right)}, y ${Math.round(zr.top)} to ${Math.round(zr.bottom)}` : 'no Skip button, or no pad');
         row('first ride: Skip ends it', /^1/.test(again || '') && under === sk && gone, `replayed: ${again}; the Skip button ${under === sk ? 'takes its tap' : 'is not what is under its centre'}; after it: ${gone ? 'gone' : 'still there'}`);
         if (typeof rideStart === 'function') rideStart(false); F.tick(2);
         row('first ride: it does not come back on a second visit', flag2 != null && n() === null, `tyc-ride is ${JSON.stringify(flag2)}; started the way a new session starts it, the card is ${n() === null ? 'not shown' : 'back'}`);
@@ -2425,14 +2426,23 @@ export async function checkFlick() {
 
     // ---- nothing over the rider, on the Filmer
     { const rp = document.getElementById('set-ride'); if (rp) { rp.click(); F.tick(2); }
-      cam.mode = 3; cam.snap = true; const C = { ring: { shown: 0, frames: 0, over: 0, worst: 0 }, card: { shown: 0, frames: 0, over: 0, worst: 0 } }, depth = (r, b) => Math.min(r.right - b.x0, b.x1 - r.left, r.bottom - b.y0, b.y1 - r.top);
-      const look = () => { const b = F.box(); for (const [k, el] of [['ring', ring()], ['card', card()]]) { const c = C[k]; if (k === 'ring' && !F.ptr[2]) continue; c.frames++; if (!fkShown(el)) continue; c.shown++; const r = el.getBoundingClientRect(); if (fkOver(r, b)) { c.over++; c.worst = Math.max(c.worst, depth(r, b)); } } };
+      cam.mode = 3; cam.snap = true; const C = { ring: { shown: 0, frames: 0, over: 0, worst: 0 }, card: { shown: 0, frames: 0, over: 0, worst: 0 }, legend: { shown: 0, frames: 0, over: 0, worst: 0, part: 0, off: 0, moved: 0, at: null } }, depth = (r, b) => Math.min(r.right - b.x0, b.x1 - r.left, r.bottom - b.y0, b.y1 - r.top);
+      const look = () => { const b = F.box(); for (const [k, el] of [['ring', ring()], ['card', card()]]) { const c = C[k]; if (k === 'ring' && !F.ptr[2]) continue; c.frames++; if (!fkShown(el)) continue; c.shown++; const r = el.getBoundingClientRect(); if (fkOver(r, b)) { c.over++; c.worst = Math.max(c.worst, depth(r, b)); } }
+        // the legend: wanted whenever the thumb is down and means something (on the water, swiped, or in the air); whole when it shows
+        const lg = legend(), c = C.legend, want = F.ptr[2] && (typeof FL === 'undefined' ? R.state !== 'bail' : (FL.mode === 1 && R.state === 'riding') || FL.mode === 3);
+        if (want) { c.frames++; if (fkShown(lg)) { c.shown++; const r = lg.getBoundingClientRect(), at = `${Math.round(r.left)},${Math.round(r.top)}`; if (c.at !== null && c.at !== at) c.moved++; c.at = at;
+            if (fkOver(r, b)) { c.over++; c.worst = Math.max(c.worst, depth(r, b)); } if (r.left < 0 || r.top < 0 || r.right > F.W || r.bottom > F.H) c.off++;
+            let whole = true; for (const d of ['n', 's', 'w', 'e']) { const e = lg.querySelector(`[data-d="${d}"]`), q = e && fkShown(e) && e.textContent.trim() ? e.getBoundingClientRect() : null; if (!q || q.left < r.left - 0.5 || q.right > r.right + 0.5 || q.top < r.top - 0.5 || q.bottom > r.bottom + 0.5) whole = false; } if (!whole) c.part++; } else c.at = null; } };
       // the thumb down in three places through the bench's cut, and in the air
       for (const [fx, fy] of [[0.55, 0.55], [0.12, 0.3], [0.85, 0.85]]) { const x = zr ? zr.left + zr.width * fx : F.W * (0.5 + 0.5 * fx), y = zr ? zr.top + zr.height * fy : F.H * (0.3 + 0.7 * fy);
         flickCut(F, D.touch, { each: ph => { if (ph === 'out' || ph === 'coast') { if (!F.ptr[2]) { F.down(2, x, y); } } else if (ph === 'in' && F.ptr[2] && F.ptr[2].x !== qx && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 4)) { /* the load goes on with it */ } if (ph === 'air' && R.state === 'air' && R.airT > 0.25 && !F.ptr[2]) F.down(2, x, y); look(); } }); }
       F.flat(); for (let i = 0; i < 240; i++) { if (i === 20) F.down(2, qx, qy); F.tick(); look(); }
       res.clear = C; cam.mode = keep.mode; cam.snap = true;
       row('on the Filmer, the ring is never over the rider', C.ring.frames > 0 && C.ring.shown > 0 && C.ring.over === 0, `${C.ring.shown} of ${C.ring.frames} frames with the thumb down it shows; over the rider's box in ${C.ring.over}${C.ring.over ? ` (by up to ${Math.round(C.ring.worst)} px)` : ''}`);
+      { const c = C.legend, share = c.frames ? c.shown / c.frames : 0; res.legend = { ...c, share: r3(share) };
+        row('the legend is whole whenever it shows: all four ways in its one block, on the screen', c.shown > 0 && c.part === 0 && c.off === 0, `${c.shown} frames showing; a way missing or outside its block in ${c.part}; off the screen in ${c.off}`);
+        row('on the Filmer, the legend is never over the rider', c.shown > 0 && c.over === 0, `over the rider's box in ${c.over} of ${c.shown} frames${c.over ? ` (by up to ${Math.round(c.worst)} px)` : ''}`);
+        row('the legend shows nearly all the time the thumb is down and means something', share >= 0.95, `${c.shown} of ${c.frames} frames (${(share * 100).toFixed(1)}%); it moved ${c.moved} times`); }
       row('on the Filmer, the first ride card is never over the rider', C.card.frames > 0 && C.card.shown > 0 && C.card.over === 0, `${C.card.shown} of ${C.card.frames} frames it shows; over the rider's box in ${C.card.over}${C.card.over ? ` (by up to ${Math.round(C.card.worst)} px)` : ''}`);
       const sk = document.getElementById('ride-skip'); if (sk && fkShown(card())) sk.click(); }
   } catch (e) { bad.push(`checkFlick stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }

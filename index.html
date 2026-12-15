@@ -115,8 +115,8 @@ body{padding:0}
 #bug{position:absolute;left:50%;top:calc(10px + var(--safe-t));transform:translateX(-50%);height:clamp(40px,7vh,60px);width:auto;opacity:0;transition:opacity .6s;filter:drop-shadow(0 2px 6px rgba(0,0,0,.35))}
 body.started #bug{opacity:1}
 /* the first ride: one line at a time, kept where the rider is not (js/15-input.js takes it away if he gets there). It
-   takes no taps but Skip's. Along the bottom on a screen as square as an iPad's; down the right side, under the
-   read-outs, on a wide one, where the bottom is the rider's */
+   takes no taps but Skip's, which is kept out of the right thumb's half. Along the bottom on a screen as square as an
+   iPad's, Skip at its left end; down the left side, under the DJ deck, on a wide one, where the bottom is the rider's */
 #ride{left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);width:min(480px,calc(100% - 32px));box-sizing:border-box;padding:7px 10px 7px 14px;pointer-events:none;display:flex;align-items:center;gap:12px}
 #ride[hidden]{display:none!important}
 #ride.yield{visibility:hidden}
@@ -126,12 +126,12 @@ body.started #bug{opacity:1}
 #ride .label span{display:none}
 #ride-n{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.06em;color:var(--accent)}
 #ride-line{order:1;flex:1;font-size:15px;line-height:1.3;color:var(--ink);text-wrap:balance}
-#ride-skip{order:2;pointer-events:auto;font-family:var(--display);font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:4px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#ride-skip{order:-1;pointer-events:auto;font-family:var(--display);font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:5px;padding:4px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #ride-skip:hover{background:rgba(255,255,255,.18)}
 #ride-skip:focus-visible{outline:2px solid #fff;outline-offset:1px}
 body:not(.touch) #ride{bottom:calc(14px + var(--safe-b) + 92px)}
 @media (min-aspect-ratio:16/10){
-  #ride,body:not(.touch) #ride{display:block;left:auto;bottom:auto;transform:none;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 204px);width:236px;padding:8px 12px 10px}
+  #ride,body:not(.touch) #ride{display:block;bottom:auto;transform:none;left:max(16px,var(--safe-l));top:calc(14px + var(--safe-t) + 258px);width:250px;padding:8px 12px 10px}
   #ride .top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
   #ride .label span{display:inline}
   #ride-line{margin-top:3px}
@@ -220,29 +220,24 @@ body.touch .card .grid.tc{display:grid}
 body.simple .card .grid .fk,body.simple .card .grid.fk,body.flick .card .grid .sm,body.flick .card .grid.sm{display:none}
 #stick-zone{position:absolute;left:0;top:0;width:50%;height:100%;pointer-events:auto;touch-action:none}
 /* Flick: the right thumb's half of the glass, from under the read-outs and Cam and Reset down. Simple has the buttons instead */
-#flick-pad{position:absolute;right:0;bottom:0;width:50%;top:calc(14px + var(--safe-t) + 196px);pointer-events:auto;touch-action:none}
+#flick-pad{position:absolute;right:0;bottom:0;width:50%;top:calc(14px + var(--safe-t) + 212px);pointer-events:auto;touch-action:none}
 body.simple #flick-pad,body.flick #pad{display:none}
-/* the thumb guide: a faint ring where the right thumb landed, what each way does written round it, and a mark on the
-   thumb. js/15-input.js puts it there and takes any part of it away that would sit on the rider. The padding on #touch
+/* the thumb guide: a faint ring where the right thumb landed and a mark on the thumb, and a legend beside it of what
+   each way does. js/15-input.js places them and keeps them off the rider. The padding on #touch
    moves nothing (its children are placed from its edges): it is where the script reads the safe areas from */
 #touch{padding:var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l)}
 #flick-ring{position:absolute;box-sizing:border-box;border-radius:50%;border:1.5px solid rgba(255,255,255,.34);background:rgba(31,27,72,.14);pointer-events:none}
 #flick-ring[hidden],body.simple #flick-ring{display:none}
-#flick-ring.yield,#flick-ring .yield{visibility:hidden}
-#flick-ring .fl{position:absolute;display:flex;flex-direction:column;align-items:center;height:18px;font-family:var(--display);font-size:15px;line-height:18px;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;color:var(--ink);text-shadow:1px 1px 0 var(--navy),0 1px 8px rgba(0,0,0,.65)}
-#flick-ring .fl.n,#flick-ring .fl.s{height:30px}
-#flick-ring .fl.n{justify-content:flex-end}
-#flick-ring .fl.e{align-items:flex-start}
-#flick-ring .fl.w{align-items:flex-end}
-#flick-ring .fl b{font-weight:700}
-#flick-ring .fl small{font-family:var(--body);font-weight:500;font-size:10px;line-height:12px;letter-spacing:.06em;text-transform:none;color:var(--ink-dim)}
-#flick-ring .fl .on{color:var(--accent)}
-#flick-ring.air .fl small,#flick-ring.slide .fl small{display:none}
-/* tucked: no room right of the thumb or under it, so those two sit beside left, each with its arrow */
-#flick-ring.tuck .fl.e,#flick-ring.tuck .fl.s{align-items:flex-end}
-#flick-ring.tuck .fl.w b:not(:empty)::before{content:"← "}
-#flick-ring.tuck .fl.e b:not(:empty)::after{content:" →"}
-#flick-ring.tuck .fl.s b:not(:empty)::after{content:" ↓"}
+#flick-ring.yield{visibility:hidden}
+/* its legend: one block, four rows in one order (up, down, left, right) and the drag line, placed whole by the script */
+#flick-legend{position:absolute;box-sizing:border-box;padding:6px 10px;border-radius:8px;background:rgba(31,27,72,.42);pointer-events:none;font-family:var(--display);font-size:15px;line-height:18px;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;color:var(--ink);text-shadow:1px 1px 0 var(--navy);overflow:hidden}
+#flick-legend[hidden],body.simple #flick-legend{display:none}
+#flick-legend span{display:flex;gap:8px}
+#flick-legend span i{font-style:normal;width:14px;text-align:center;color:var(--ink-dim)}
+#flick-legend b{font-weight:700}
+#flick-legend small{display:block;font-family:var(--body);font-weight:500;font-size:10px;line-height:14px;letter-spacing:.04em;text-transform:none;color:var(--ink-dim)}
+#flick-legend .on,#flick-legend .on i{color:var(--accent)}
+#flick-legend.slide span{display:none}
 #flick-dot{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;box-sizing:border-box;border-radius:50%;border:2px solid rgba(255,255,255,.7);box-shadow:0 0 0 1px rgba(31,27,72,.35)}
 #stick-base{position:absolute;width:104px;height:104px;margin:-52px 0 0 -52px;border-radius:50%;background:rgba(31,27,72,.35);border:1.5px solid rgba(255,255,255,.35);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
 #stick-base[hidden]{display:none}
@@ -259,7 +254,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
 .hands button{height:36px;font-size:12px}
 #b-pop{grid-area:pop;width:96px;height:96px;border-radius:50%;font-size:24px;font-weight:800;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
 #b-pop small{font-family:var(--body);font-weight:500;font-size:10px;letter-spacing:.1em;opacity:.8;margin-top:4px}
-#tapbar{position:absolute;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 152px);display:flex;gap:8px}
+#tapbar{position:absolute;right:max(16px,var(--safe-r));top:calc(14px + var(--safe-t) + 170px);display:flex;gap:8px}
 #tapbar button{height:34px;padding:0 12px;font-size:13px}
 #rotate{position:absolute;left:50%;top:calc(14px + var(--safe-t) + 108px);transform:translateX(-50%);display:none;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-dim);background:var(--glass);border:1px solid var(--glass-edge);border-radius:6px;padding:6px 10px;white-space:nowrap}
 @media (orientation:portrait){body.touch #rotate{display:block;animation:hint 7s forwards}}
@@ -326,11 +321,13 @@ body.simple #flick-pad,body.flick #pad{display:none}
   .grabs{grid-template-columns:repeat(4,54px);gap:6px}
   .grabs button{height:40px}
   #pad{gap:8px}
-  #flick-ring .fl{font-size:13px}
+  #flick-legend{padding:5px 9px;font-size:13px;line-height:16px}
+  #flick-legend small{line-height:13px}
 }
-/* the first ride on a phone on its side: a narrow card in the top right, under Cam and Reset, clear of the rider */
+/* the first ride on a phone on its side: a narrow card on the left, under the DJ deck (lower while the deck is open) */
 @media (max-height:540px) and (min-aspect-ratio:16/10){
-  #ride,body:not(.touch) #ride{top:calc(8px + var(--safe-t) + 98px);right:max(10px,var(--safe-r));width:178px;padding:5px 9px 8px}
+  #ride,body:not(.touch) #ride{top:calc(8px + var(--safe-t) + 118px);left:max(10px,var(--safe-l));width:210px;padding:5px 9px 8px}
+  #hud:has(#dj:not(.rolled)) #ride{top:calc(8px + var(--safe-t) + 166px)}
   #ride .top{min-height:22px}
   #ride-line{font-size:12px;line-height:1.25;margin-top:2px}
   #ride-skip{padding:2px 10px}
@@ -354,7 +351,8 @@ body.simple #flick-pad,body.flick #pad{display:none}
 <div id="touch" hidden>
   <div id="stick-zone" aria-label="Edge and spin stick"></div>
   <div id="flick-pad" aria-label="Right thumb: load, pop, flick, slide and grab"></div>
-  <div id="flick-ring" hidden aria-hidden="true"><span class="fl n"><small>drag: out</small><b data-d="n"></b></span><span class="fl e"><b data-d="e"></b></span><span class="fl s"><b data-d="s"></b><small>drag: pull</small></span><span class="fl w"><b data-d="w"></b></span><i id="flick-dot"></i></div>
+  <div id="flick-ring" hidden aria-hidden="true"><i id="flick-dot"></i></div>
+  <div id="flick-legend" hidden aria-hidden="true"><span><i>↑</i><b data-d="n"></b></span><span><i>↓</i><b data-d="s"></b></span><span><i>←</i><b data-d="w"></b></span><span><i>→</i><b data-d="e"></b></span><small></small></div>
   <div id="stick-base" hidden><div id="stick-knob"></div></div>
   <div id="tapbar"><button type="button" id="b-cam">Cam</button><button type="button" id="b-reset">Reset</button></div>
   <div id="rotate">Rotate your phone for the best view</div>
@@ -495,7 +493,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <h3>Controls</h3>
     <div class="pick first" role="radiogroup" aria-labelledby="set-controls-name"><span id="set-controls-name">Controls<small>thumbs or a gamepad: flicks, or the old buttons</small></span>
       <span class="opts"><label><input type="radio" name="set-controls" value="flick" checked><span>Flick</span></label><label><input type="radio" name="set-controls" value="simple"><span>Simple</span></label></span></div>
-    <label class="mute"><input type="checkbox" id="set-overlay" checked><span>Thumb guide<small>a ring under your right thumb that names each flick and grab</small></span></label>
+    <label class="mute"><input type="checkbox" id="set-overlay" checked><span>Thumb guide<small>a ring under your right thumb and a key to each flick and grab</small></span></label>
     <button type="button" class="again" id="set-ride">Replay the first ride</button>
     <button class="done" value="done">Back to the water</button>
   </form>

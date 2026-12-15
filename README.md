@@ -47,7 +47,7 @@ Two schemes, picked in Settings and kept: **Flick** (the default) and **Simple**
 - **Swipe straight across as the thumb lands**: slide the board that way instead of loading. Hold for a butter, lift for a surface 180, swipe again for a 360.
 - **In the air, thumb down**: a grab. Indy where it lands, and dragged it is the grab that way: up nose, down tail, left melon, right indy.
 
-A faint ring shows where the thumb landed and what each way does right then; it steps aside rather than sit on the rider, and Settings switches it off ("Thumb guide"). **Cam** and **Reset** are the only buttons. Sideways gestures are read against the lake, not the camera, so on the Tower camera (looking back from the boat) left and right swap, as they do for steering.
+A faint ring shows where the thumb landed, and a small key beside it lists what up, down, left and right do right then; both keep off the rider, and Settings switches it off ("Thumb guide"). **Cam** and **Reset** are the only buttons. Sideways gestures are read against the lake, not the camera, so on the Tower camera (looking back from the boat) left and right swap, as they do for steering.
 
 **Simple** puts the old buttons back: hold **Pop** to load and release at the lip, hold a grab button while airborne, hold **Tantrum** or **Front flip** to slide the board on the water and to rotate in the air, and tap **Pull** or **Out** to latch the handle in or out. On a gamepad Simple is the old map: left stick up/down rolls in the air, right stick left/right flips, LT RT are the nose and tail grabs, `X` and `B` the handle.
 

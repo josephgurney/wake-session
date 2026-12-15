@@ -371,70 +371,71 @@ function seeRider(){
 function onRider(l,t,r,b,was){ const g=SEE_NEAR+(was?SEE_BACK:0); return OB.ok&&r>OB.x0-g&&l<OB.x1+g&&b>OB.y0-g&&t<OB.y1+g; }
 
 // ---------- the thumb guide ----------
-// A faint ring where the right thumb landed (#flick-ring), what each way does right now written round it, and a mark
-// that follows the thumb (#flick-dot). On the water: the four flicks, with the roll named for the way the board is
-// heading, and the slow drags that work the handle. In the air: the four grabs, the one in hand lit. On in Settings
-// until switched off. It reads the gesture reader's state and writes nothing back; the page is only touched when
-// something it shows has changed.
+// A faint ring where the right thumb landed (#flick-ring) with a mark that follows the thumb (#flick-dot), and beside
+// it a legend (#flick-legend): four rows in a fixed order, up, down, left, right, each with its arrow, and a line for
+// the slow drag. On the water the rows are the four flicks, the rolls named for the way the board is heading; in the
+// air the four grabs, the one in hand lit. The legend is one block: it is placed whole, on the first side of the thumb
+// that is on the screen and clear of the rider, parked at a fixed spot if no side is, and shown or hidden whole, never
+// in part. On in Settings until switched off. It reads the gesture reader's state and writes nothing back; the page is
+// only touched when something it shows has changed.
 const OVERLAY_KEY='tyc-overlay';
-const OV_SAYS=[null,['Front flip','Backroll','Tantrum','Front roll'],['Front flip','Front roll','Tantrum','Backroll'],['','Slide','',''],['Nose','Indy','Tail','Melon'],['','','','Slide']];   // up, right, down, left
-const OV_GRAB=[0,2,4,1,3];   // which label is lit for FL.grab
-const OV={on:true,k:-1,show:false,code:0,hi:0,hid:0,r:0,lw:0,x:0,y:0,dx:NaN,dy:NaN,sl:0,sr:0,st:0,sb:0,rc:new Float32Array(24),
-  ring:document.getElementById('flick-ring'),dot:document.getElementById('flick-dot'),fl:[],b:[],lit:[null]};
-for(const d of ['n','e','s','w']){ const b=OV.ring.querySelector(`[data-d="${d}"]`); OV.b.push(b); OV.fl.push(b.parentNode); OV.lit.push(b); }
-OV.lit.push(OV.fl[0].querySelector('small'),OV.fl[2].querySelector('small'));   // 5: out, 6: pull
+const OV_SAYS=[null,['Front flip','Tantrum','Front roll','Backroll'],['Front flip','Tantrum','Backroll','Front roll'],['','','',''],['Nose','Tail','Melon','Indy']];   // up, down, left, right
+const OV_LINE=[null,'slow drag: ↓ pull ↑ out','slow drag: ↓ pull ↑ out','hold: butter · lift: 180','hold · lift to let go'];
+const OV_GRAB=[0,4,3,1,2];   // which row is lit for FL.grab
+const OV={on:true,k:-1,show:false,code:0,hi:0,rh:false,r:0,x:0,y:0,dx:NaN,dy:NaN,sl:0,sr:0,st:0,sb:0,top:0,lw:0,lh:0,lp:-1,ls:-1,lx:0,ly:0,
+  ring:document.getElementById('flick-ring'),dot:document.getElementById('flick-dot'),leg:document.getElementById('flick-legend'),b:[],lit:[null]};
+for(const d of ['n','s','w','e']){ const b=OV.leg.querySelector(`[data-d="${d}"]`); OV.b.push(b); OV.lit.push(b.parentNode); }
+OV.lit.push(OV.leg.querySelector('small'));   // 5: the drag line
 try{ if(localStorage.getItem(OVERLAY_KEY)==='0')OV.on=false; }catch(_){}
 function setOverlay(v,save){
   OV.on=!!v; const cb=document.getElementById('set-overlay'); if(cb)cb.checked=OV.on;
   if(save){ try{ localStorage.setItem(OVERLAY_KEY,OV.on?'1':'0'); }catch(_){} }
 }
-// its size for this screen: big enough to show round a thumb, and the safe areas its labels keep inside
+// its size for this screen: a ring big enough to show round a thumb, the legend's box, and the safe areas it keeps inside
 function ovSize(){
-  const u=clamp(Math.min(innerWidth,innerHeight),320,800), cs=getComputedStyle(document.getElementById('touch'));
-  OV.r=Math.round(clamp(0.085*u,48,68)); OV.lw=u<540?84:98;
+  const u=clamp(Math.min(innerWidth,innerHeight),320,800), cs=getComputedStyle(document.getElementById('touch')), small=innerHeight<=540;
+  OV.r=Math.round(clamp(0.085*u,48,68)); OV.lw=small?130:144; OV.lh=small?87:98;
   OV.st=parseFloat(cs.paddingTop)||0; OV.sr=parseFloat(cs.paddingRight)||0; OV.sb=parseFloat(cs.paddingBottom)||0; OV.sl=parseFloat(cs.paddingLeft)||0;
-  OV.ring.style.width=OV.ring.style.height=2*OV.r+'px'; for(const e of OV.fl)e.style.width=OV.lw+'px';
+  OV.ring.style.width=OV.ring.style.height=2*OV.r+'px'; OV.leg.style.width=OV.lw+'px'; OV.leg.style.height=OV.lh+'px';
   OV.k=-1;
 }
 ovSize(); addEventListener('resize',ovSize);
-function ovPart(i,l,t,w,h){
-  const c=OV.rc, j=i*4; c[j]=l; c[j+1]=t; c[j+2]=l+w; c[j+3]=t+h;
-  if(i>0&&i<5){ const s=OV.fl[i-1].style; s.left=(l-OV.x+OV.r-1.5)+'px'; s.top=(t-OV.y+OV.r-1.5)+'px'; }   // from inside the ring's border
-}
-// A new touch: the ring goes where it landed, with a label on each side of it. A right thumb mostly lands near the
-// right and bottom edges, where there is no room to its right or under it (and the hand is over what room there is):
-// then right and down are tucked in beside left, each with an arrow to say which way it means.
-function ovLay(){
-  const r=OV.r, lw=OV.lw, g=6, x=OV.x=FL.x0, y=OV.y=FL.y0, x0=OV.sl+6, y0=OV.st+6, x1=innerWidth-OV.sr-6, y1=innerHeight-OV.sb-6, s=OV.ring.style;
-  s.left=(x-r)+'px'; s.top=(y-r)+'px';
-  const cx=clamp(x-lw/2,x0,Math.max(x0,x1-lw)), lx=Math.max(x-r-g-lw,x0), tuck=x+r+g+lw>x1||y+r+g+30>y1;
-  OV.ring.classList.toggle('tuck',tuck);
-  ovPart(0,x-r,y-r,2*r,2*r);
-  ovPart(1,cx,Math.max(y-r-g-30,y0),lw,30);
-  if(tuck){ ovPart(4,lx,y-28,lw,18); ovPart(2,lx,y-9,lw,18); ovPart(3,lx,y+10,lw,30); }
-  else { ovPart(4,lx,y-9,lw,18); ovPart(2,x+r+g,y-9,lw,18); ovPart(3,cx,y+r+g,lw,30); }
-  OV.dx=NaN;
+// Where the legend could go, in order of liking: left of the ring, above it, right of it, up and to the left, down and
+// to the left; then parked: the lower middle (above where the first ride's card sits), the bottom right corner, the
+// lower left. Writes OV.lx, OV.ly and says whether that place is on the screen, off the ring and off the rider.
+function ovSpot(i,was){
+  const r=OV.r, g=8, w=OV.lw, h=OV.lh, x=OV.x, y=OV.y, x0=OV.sl+6, x1=innerWidth-OV.sr-6, y1=innerHeight-OV.sb-6;
+  let lx, ly;
+  if(i===0){ lx=x-r-g-w; ly=y-h/2; } else if(i===1){ lx=x-w/2; ly=y-r-g-h; } else if(i===2){ lx=x+r+g; ly=y-h/2; }
+  else if(i===3){ lx=x-r-g-w; ly=y-r-h; } else if(i===4){ lx=x-r-g-w; ly=y+r-h/2; }
+  else if(i===5){ lx=(innerWidth-w)/2; ly=y1-h-64; } else if(i===6){ lx=x1-w; ly=y1-h; } else { lx=innerWidth*0.25-w/2; ly=y1-h-64; }
+  OV.lx=lx; OV.ly=ly;
+  if(lx<x0||lx+w>x1||ly<OV.top||ly+h>y1)return false;
+  if(i>4&&lx<x+r+g&&lx+w>x-r-g&&ly<y+r+g&&ly+h>y-r-g)return false;   // parked under the thumb is no use
+  return !onRider(lx,ly,lx+w,ly+h,was);
 }
 function flickShow(){
-  const m=FL.mode, ring=OV.ring;
-  if(!(OV.on&&scheme==='flick'&&((m===1&&R.state==='riding')||m===2||m===3))){ if(OV.show){ OV.show=false; ring.hidden=true; } return; }
-  if(OV.k!==FL.k){ OV.k=FL.k; ovLay(); }
+  const m=FL.mode, ring=OV.ring, leg=OV.leg;
+  if(!(OV.on&&scheme==='flick'&&((m===1&&R.state==='riding')||m===2||m===3))){ if(OV.show){ OV.show=false; ring.hidden=true; leg.hidden=true; OV.ls=-1; } return; }
+  if(OV.k!==FL.k){ OV.k=FL.k; OV.x=FL.x0; OV.y=FL.y0; ring.style.left=(OV.x-OV.r)+'px'; ring.style.top=(OV.y-OV.r)+'px'; OV.lp=-1; OV.dx=NaN;
+    const z=document.getElementById('flick-pad').getBoundingClientRect(); OV.top=z.height>0?z.top+4:OV.st+6; }   // once a touch: the legend keeps under the read-outs, as the pad does
   // what it says: in the air the grabs; swiped, the slide; else the flicks, the roll to the left being whichever one
   // a flick that way would throw off this heading (flickStep, as the board leaves)
   let code, hi=0;
   if(m===3){ code=4; hi=OV_GRAB[FL.grab]; }
-  else if(m===2)code=SW.dir>0?3:5;
-  else { const yaw=R.travelYaw+(R.switchStance?Math.PI:0), lat=Math.sin(yaw); code=(Math.abs(lat)>0.05?lat>0:Math.cos(yaw)>=0)?1:2; hi=FL.handle>0?6:FL.handle<0?5:0; }
-  if(code!==OV.code){ OV.code=code; const says=OV_SAYS[code]; for(let i=0;i<4;i++)OV.b[i].textContent=says[i]; ring.classList.toggle('air',code===4); ring.classList.toggle('slide',code===3||code===5); }
+  else if(m===2)code=3;
+  else { const yaw=R.travelYaw+(R.switchStance?Math.PI:0), lat=Math.sin(yaw); code=(Math.abs(lat)>0.05?lat>0:Math.cos(yaw)>=0)?1:2; hi=FL.handle!==0?5:0; }
+  if(code!==OV.code){ OV.code=code; const says=OV_SAYS[code]; for(let i=0;i<4;i++)OV.b[i].textContent=says[i]; OV.lit[5].textContent=OV_LINE[code]; leg.classList.toggle('slide',code===3); }
   if(hi!==OV.hi){ if(OV.lit[OV.hi])OV.lit[OV.hi].classList.remove('on'); if(OV.lit[hi])OV.lit[hi].classList.add('on'); OV.hi=hi; }
-  if(FL.x!==OV.dx||FL.y!==OV.dy){ OV.dx=FL.x; OV.dy=FL.y; OV.dot.style.transform='translate('+(FL.x-OV.x)+'px,'+(FL.y-OV.y)+'px)'; ovPart(5,FL.x-27,FL.y-27,54,54); }
-  // off the rider: the ring takes all of it away with it, a label or the mark only itself
-  seeRider(); const c=OV.rc; let hid=0;
-  for(let i=0;i<6;i++){ const j=i*4; if(onRider(c[j],c[j+1],c[j+2],c[j+3],OV.hid>>i&1))hid|=1<<i; }
-  if(hid!==OV.hid){ const ch=hid^OV.hid; OV.hid=hid;
-    if(ch&1)ring.classList.toggle('yield',(hid&1)!==0);
-    for(let i=1;i<5;i++)if(ch>>i&1)OV.fl[i-1].classList.toggle('yield',(hid>>i&1)!==0);
-    if(ch&32)OV.dot.classList.toggle('yield',(hid&32)!==0); }
+  if(FL.x!==OV.dx||FL.y!==OV.dy){ OV.dx=FL.x; OV.dy=FL.y; OV.dot.style.transform='translate('+(FL.x-OV.x)+'px,'+(FL.y-OV.y)+'px)'; }
+  seeRider();
+  // the ring and its mark are under the thumb; where the rider is under it too, they go
+  const rh=onRider(Math.min(OV.x-OV.r,FL.x-27),Math.min(OV.y-OV.r,FL.y-27),Math.max(OV.x+OV.r,FL.x+27),Math.max(OV.y+OV.r,FL.y+27),OV.rh);
+  if(rh!==OV.rh){ OV.rh=rh; ring.classList.toggle('yield',rh); }
+  // the legend stays where it is while that is clear, and when it is not moves to the first place that is clear with room to spare
+  let p=OV.lp;
+  if(p<0||!ovSpot(p,false)){ p=-1; for(let i=0;i<8&&p<0;i++)if(ovSpot(i,true))p=i; for(let i=0;i<8&&p<0;i++)if(ovSpot(i,false))p=i; if(p>=0)ovSpot(p,false); OV.lp=p; }
+  if(p!==OV.ls){ OV.ls=p; if(p<0)leg.hidden=true; else { leg.style.left=OV.lx+'px'; leg.style.top=OV.ly+'px'; leg.hidden=false; } }
   if(!OV.show){ OV.show=true; ring.hidden=false; }
 }
 
