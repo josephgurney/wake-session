@@ -801,18 +801,34 @@ function frameQuat(a1,b1,a2,b2,out){
   _fm1.makeBasis(_fa,_fb,_fc).transpose(); _fm2.makeBasis(_ga,_gb,_gc).multiply(_fm1);
   return out.setFromRotationMatrix(_fm2);
 }
-function loadRiderModel(){ // settles once the model is on the rider (or has failed to load)
+function loadRiderModel(which){ // settles once the model is on the rider (or has failed to load); true if it is. which: 'a' (the default body) or 'b'
+  which=which||(typeof LOOK!=='undefined'&&LOOK.body==='b'?'b':'a');
   return new Promise(done=>{
-    if(!window.WAKE_RIDER_GLB || !THREE.GLTFLoader) return done(); // no model: the primitive rider carries on
-    let buf;
-    try{ const s=atob(window.WAKE_RIDER_GLB); buf=new Uint8Array(s.length); for(let i=0;i<s.length;i++)buf[i]=s.charCodeAt(i); }catch(e){ return done(); }
-    new THREE.GLTFLoader().parse(buf.buffer,'',g=>{ try{ setupRig(g); }catch(e){ console.warn('rider model:',e); } done(); },e=>{ console.warn('rider model:',e); done(); });
+    const go=()=>{
+      const data=which==='b'?window.WAKE_RIDER_GLB_B:window.WAKE_RIDER_GLB;
+      const fail=()=>{ if(which==='b'){ if(typeof LOOK!=='undefined')LOOK.body='a'; loadRiderModel('a').then(done); } else done(false); }; // the second body would not load: the first carries on
+      if(!data || !THREE.GLTFLoader) return fail();
+      let buf;
+      try{ const s=atob(data); buf=new Uint8Array(s.length); for(let i=0;i<s.length;i++)buf[i]=s.charCodeAt(i); }catch(e){ return fail(); }
+      new THREE.GLTFLoader().parse(buf.buffer,'',g=>{ let ok=false; try{ setupRig(g); ok=RIG.ready; }catch(e){ console.warn('rider model:',e); } if(ok||which!=='b')done(ok); else fail(); },e=>{ console.warn('rider model:',e); fail(); });
+    };
+    if(which==='b'&&!window.WAKE_RIDER_GLB_B&&typeof lookLoadScript==='function')lookLoadScript('assets/rider-b.js').then(go); else go(); // only the body that is chosen is fetched
   });
 }
+function riderRemove(){ // the model comes off the rider (a new body is going on): nothing of it stays in the rig
+  const R=RIG; if(!R.holder)return;
+  R.ready=false; rider.remove(R.holder);
+  R.holder.traverse(o=>{ if(o.isMesh){ o.geometry.dispose(); if(o.material)o.material.dispose(); } if(o.isSkinnedMesh&&o.skeleton)o.skeleton.dispose(); });
+  for(const k of ['bones','rest','rd','wq','wp','curl'])for(const n in R[k])delete R[k][n];
+  R.wetMats.length=0; R.holder=null; RIG_ARM.l.fingers=RIG_ARM.r.fingers=null;
+  if(typeof HEADS!=='undefined')HEADS.meshes=null; // the camera's head shrinking hooks the meshes of the old body
+}
 function setupRig(gltf){
+  riderRemove();
   const model=gltf.scene, holder=new THREE.Group(), R=RIG;
   holder.rotation.y=-Math.PI/2; holder.add(model); // the model faces +z; the rider's chest faces -x, nose of the board on their left
   const info=(model.getObjectByName('Rider')||model).userData||{};
+  R.body=String(info.body||'A').toLowerCase();
   model.traverse(o=>{ if(o.isBone)R.bones[o.name]=o; if(o.isMesh){ o.castShadow=true; o.frustumCulled=false; riderMaterial(o); } });
   if(!R.bones.Root||!R.bones.hand_l) return;
   (function walk(b,at){ R.rest[b.name]=V3().copy(b.position).add(at); R.wq[b.name]=new THREE.Quaternion(); R.wp[b.name]=V3();
@@ -842,6 +858,7 @@ function setupRig(gltf){
   for(const k in P){ const o=P[k]; if(o&&o.isMesh)o.visible=false; }
   for(const o of P.bindings)o.visible=false;
   rider.add(holder); R.holder=holder; R.ready=true;
+  if(typeof lookAttach==='function')lookAttach(model); // which garments, which colours (js/18-rider-look.js)
 }
 const toM=(v,out)=>out.copy(v).applyQuaternion(RIG.qInv); // rider space -> model space (the holder sits at the rider's origin)
 // The model's plain materials become physical ones: sheen on the fabric (and a little warm sheen on the skin, a cheap
@@ -852,19 +869,30 @@ const RIDER_MAT={
   vest:  {sheen:0.6,sheenRoughness:0.7,sheenColor:[0.32,0.32,0.34], wet:{roughness:0.4,sheen:0.15,dark:0.62}},
   shorts:{sheen:0.5,sheenRoughness:0.6,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.42,sheen:0.12,dark:0.6}},
   strap: {sheen:0.4,sheenRoughness:0.6,sheenColor:[0.22,0.22,0.24], wet:{roughness:0.45,sheen:0.1,dark:0.8}},
-  helmet:{clearcoat:1,clearcoatRoughness:0.1}, frame:{clearcoat:0.6,clearcoatRoughness:0.15}, lens:{clearcoat:1,clearcoatRoughness:0.02}, boots:{}
+  helmet:{clearcoat:1,clearcoatRoughness:0.1}, frame:{clearcoat:0.6,clearcoatRoughness:0.15}, lens:{clearcoat:1,clearcoatRoughness:0.02}, boots:{},
+  // the rest of the wardrobe (js/18-rider-look.js shows one top and one thing on the head)
+  tee:    {sheen:0.5,sheenRoughness:0.7,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.5,sheen:0.12,dark:0.6}},
+  wetsuit:{sheen:0.3,sheenRoughness:0.5,sheenColor:[0.25,0.25,0.28],clearcoat:0.1,clearcoatRoughness:0.5, wet:{roughness:0.3,clearcoat:0.4,sheen:0.1,dark:0.8}},
+  hoodie: {sheen:0.6,sheenRoughness:0.75,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.55,sheen:0.15,dark:0.6}},
+  cap:    {sheen:0.5,sheenRoughness:0.7,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.5,sheen:0.12,dark:0.65}},
+  hat:    {sheen:0.5,sheenRoughness:0.7,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.5,sheen:0.12,dark:0.65}},
+  hair:    {sheen:0.6,sheenRoughness:0.45,sheenColor:[0.25,0.2,0.16], wet:{roughness:0.5,sheen:0.3,dark:0.7}},
+  hairlong:{sheen:0.6,sheenRoughness:0.45,sheenColor:[0.25,0.2,0.16], wet:{roughness:0.5,sheen:0.3,dark:0.7}},
+  hairtail:{sheen:0.6,sheenRoughness:0.45,sheenColor:[0.25,0.2,0.16], wet:{roughness:0.5,sheen:0.3,dark:0.7}},
+  eyes:{}
 };
 function riderMaterial(o){
   const src=o.material, spec=RIDER_MAT[src.name]; if(!spec)return;
   const m=new THREE.MeshPhysicalMaterial({name:src.name,vertexColors:src.vertexColors,side:src.side,roughness:src.roughness,metalness:src.metalness});
   for(const k in spec){ if(k==='wet')continue; if(k==='sheenColor')m.sheenColor.setRGB(...spec[k]); else m[k]=spec[k]; }
   if(spec.wet){ m.userData.dry={roughness:m.roughness,clearcoat:m.clearcoat,sheen:m.sheen}; m.userData.wet=spec.wet; RIG.wetMats.push(m); }
+  if(typeof RL_TINTED!=='undefined'&&RL_TINTED.has(src.name))lookTintMat(m); // its colours are the rider's choice
   o.material=m; src.dispose();
 }
 function wetRider(){
   for(const m of RIG.wetMats){ const d=m.userData.dry, w=m.userData.wet, k=R.wet;
     m.roughness=lerp(d.roughness,w.roughness,k); if(w.clearcoat!=null)m.clearcoat=lerp(d.clearcoat,w.clearcoat,k);
-    if(w.sheen!=null)m.sheen=lerp(d.sheen,w.sheen,k); m.color.setScalar(lerp(1,w.dark,k)); }
+    if(w.sheen!=null)m.sheen=lerp(d.sheen,w.sheen,k); const f=lerp(1,w.dark,k), bs=m.userData.base; if(bs)m.color.copy(bs).multiplyScalar(f); else m.color.setScalar(f); }
 }
 function setWorld(name,q){ const b=RIG.bones[name]; RIG.wq[name].copy(q); b.quaternion.copy(_rq2.copy(RIG.wq[b.parent.name]).invert().multiply(q)); }
 function fk(name){ const b=RIG.bones[name]; return RIG.wp[name].copy(b.position).applyQuaternion(RIG.wq[b.parent.name]).add(RIG.wp[b.parent.name]); }

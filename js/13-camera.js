@@ -256,9 +256,32 @@ function riderHeadLate(on){
   HEADS.late=on&&HEADS.meshes.length>0; return HEADS.late;
 }
 
+// The Rider screen's camera (js/18-rider-look.js). It is not in CAMS, so the camera button and the checks that go round CAMS
+// never meet it: updateCamera uses it while the screen is open. It stands in front of the rider, a little round to one side
+// (yaw), and the rider sits in the picture's left (frac: the part of the width the sheet covers), so the sheet does not.
+const RIDER_CAM={on:false,id:'rider',name:'Rider',sub:'',fish:0,blur:0,focus:0,yaw:0.55,pitch:0.1,dist:4.2,fov:34,frac:0.33,aim:camRiderScreen};
+const _rcF=V3(), _rcC=V3(), _rcR=V3();
+function camRiderScreen(dt,snap){
+  const B=camBody(false); _rcC.copy(B.hips).lerp(B.head,0.2);
+  if(RIG.holder)RIG.holder.getWorldDirection(_rcF); else _rcF.set(0,0,-1); _rcF.y=0; if(_rcF.lengthSq()<1e-6)_rcF.set(0,0,-1); _rcF.normalize();   // the way the chest faces
+  const a=RIDER_CAM.yaw, ca=Math.cos(a), sa=Math.sin(a), d=RIDER_CAM.dist, p=RIDER_CAM.pitch;
+  CT.pos.set(_rcC.x+(_rcF.x*ca+_rcF.z*sa)*d*Math.cos(p),_rcC.y+Math.sin(p)*d,_rcC.z+(_rcF.z*ca-_rcF.x*sa)*d*Math.cos(p));
+  // look a little to the camera's right of the rider, which puts the rider left of the middle of the picture
+  _rcR.set(CT.pos.z-_rcC.z,0,-(CT.pos.x-_rcC.x)).normalize();
+  const shift=RIDER_CAM.frac*Math.tan(RIDER_CAM.fov*DEG/2)*camera.aspect*d;
+  CT.look.copy(_rcC).addScaledVector(_rcR,shift);
+  CT.rigid=true; CT.clear=0.25; CT.fov0=CT.fov=RIDER_CAM.fov;
+}
+// The replay's free camera (js/19-replay.js): round the rider at any angle, dragged or pinched, where the game's own five can't go.
+const REPLAY_CAM={on:false,id:'free',name:'Free',sub:'drag to look round',fish:0,blur:0,focus:0,yaw:0.7,pitch:0.18,dist:5.5,fov:50,aim:camReplayFree};
+function camReplayFree(dt,snap){
+  const B=camBody(false); _rcC.copy(B.hips).lerp(B.head,0.3); const p=REPLAY_CAM.pitch;
+  CT.pos.set(_rcC.x+Math.sin(REPLAY_CAM.yaw)*Math.cos(p)*REPLAY_CAM.dist,_rcC.y+Math.sin(p)*REPLAY_CAM.dist,_rcC.z-Math.cos(REPLAY_CAM.yaw)*Math.cos(p)*REPLAY_CAM.dist);
+  CT.look.copy(_rcC); CT.rigid=true; CT.clear=0.25; CT.fov0=CT.fov=REPLAY_CAM.fov;
+}
 function updateCamera(dt,snap){
   snap=snap||cam.snap; cam.snap=false;
-  const C=CAMS[cam.mode]||CAMS[0], T=CT;
+  const C=RIDER_CAM.on?RIDER_CAM:REPLAY_CAM.on?REPLAY_CAM:(CAMS[cam.mode]||CAMS[0]), T=CT;
   T.own=false; T.rigid=false; T.keep=null; T.mid=0.55; T.quat=null; T.clear=0.3; T.sway=0; T.roll=0; T.near=0.1; cam.hideHead=false;
   C.aim(dt,snap);
   if(snap){ if(!T.own){ cam.pos.copy(T.pos); cam.look.copy(T.look); } cam.fov=T.fov0; }

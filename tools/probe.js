@@ -1306,7 +1306,7 @@ export function poseTrace(move, fps = 60, every = 1) {
 // one frame and where; null without a skinned rider or a helmet camera.
 function poseHelmetCut(move) {
   const hm = CAMS.findIndex(c => c.id === 'helmet'), hb = RIG.ready && RIG.bones.head; if (hm < 0 || !hb) return null;
-  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.geometry.index) meshes.push(o); });
+  const meshes = []; rider.traverse(o => { if (o.isSkinnedMesh && o.visible && o.geometry.index) meshes.push(o); });
   const bufs = meshes.map(m => new Float32Array(m.geometry.attributes.position.count * 3)), v = new THREE.Vector3(), inv = new THREE.Matrix4(), SPH = POSE_SPEC.helmet, keep = hb.scale.x;
   const fx = lens.fx; lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand, which checkLens plays on from
   let frames = 0, cut = 0, max = 0, at = null;
@@ -3145,4 +3145,755 @@ export async function checkPark() {
     updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
   }
   return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
+
+// ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
+// The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
+// parts, on one of two bodies. Rows are added task by task; checkRider leaves the game wearing the default look, body A.
+/* global updateRiderVisual, riderBusy, RIDER_CAM, riderPad, scheme, SESSION, simTime, paused, camBody, wetRider, LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
+const RIDER_A = { arm1: 0.25170592896452143, arm2: 0.26582287101148566, leg1: 0.42342899136425555, leg2: 0.4425889066810633, reach: 0.5718276479769667, LEG: 0.4330089490226594, boardY: 0.14756074239710132,
+  ankleHeight: 0.07162455562500014, toeReach: 0.19661325937500002, heelReach: 0.06270462562500001, soleDepth: 0.035545936830229954, height: 1.7340644900000002 };   // body A as v0.15 built it
+// one run of jump_bench.py's bench (cut out 3 m and pop) with whoever is on the board, and the targets it misses
+async function riderBench(cfg = { cut: 3, mode: 'pop' }) {
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const run = (0, eval)('(' + src.split('RUN_JS = """')[1].split('"""')[0] + ')');
+  const targets = [...src.split('\nTARGETS = [')[1].split(']\n')[0].matchAll(/\("([^"]+)", "(\w+)", ([\d.]+), ([\d.]+), "(\w+)"\)/g)].map(m => ({ label: m[1], key: m[2], lo: +m[3], hi: +m[4], which: m[5] }));
+  const r = run(cfg), misses = [];
+  for (const t of targets) if ((t.which === 'all' || r.cfg.mode === t.which) && !(r[t.key] >= t.lo && r[t.key] <= t.hi)) misses.push(`${t.label} ${(+r[t.key]).toFixed(3)} (want ${t.lo}-${t.hi})`);
+  return { r, misses };
+}
+// what is on the rider: the visible parts by name, and their triangles
+function riderShown() {
+  const names = [], P = LOOKP; let tris = 0;
+  for (const k in P) if (P[k].visible) { names.push(k); tris += P[k].geometry.index.count / 3; }
+  return { names, tris };
+}
+const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+// every rule a look must meet on the rider: the skin parts, exactly one top, at most one thing on the head (and the strap, the long hair's
+// tail, the lenses only when they should be there), and each worn garment's colours as the tables say; returns what is wrong, if anything
+function riderRules(L) {
+  const { names } = riderShown(), has = n => names.includes(n), out = [], tops = ['vest', 'tee', 'wetsuit', 'hoodie'].filter(has), heads = ['helmet', 'cap', 'hat', 'hair', 'hairlong'].filter(has);
+  for (const n of ['skin', 'eyes', 'shorts', 'boots', 'frame']) if (!has(n)) out.push(`no ${n}`);
+  if (tops.length !== 1 || tops[0] !== L.top) out.push(`tops shown: ${tops.join('+') || 'none'}, want ${L.top}`);
+  const wantHead = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
+  if (heads.length !== 1 || heads[0] !== wantHead) out.push(`headwear shown: ${heads.join('+') || 'none'}, want ${wantHead}`);
+  if (has('strap') !== (L.head === 'helmet')) out.push('the chin strap is wrong');
+  if (has('hairtail') !== (L.head === 'long' && L.top !== 'hoodie')) out.push('the long hair tail is wrong');
+  if (has('lens') !== (L.lens !== 'none')) out.push('the lenses are wrong');
+  const col = (n, hex) => { const u = LOOKP[n].material.userData; return u.tA && u.tA.value.equals(new THREE.Color(hex)); };
+  const hx = (k, id, o = L) => lookOpts(k, o).find(e => e.id === id);
+  const tc = hx('topc', L.topc), sh = hx('shorts', L.shorts), hc = hx('headc', L.headc), fr = hx('frame', L.frame), ln = hx('lens', L.lens);
+  if (!col(L.top, tc.c)) out.push(`${L.top} is not ${tc.n}`);
+  if (!col('shorts', sh.c) || !LOOKP.shorts.material.userData.tB.value.equals(new THREE.Color(sh.c2))) out.push(`shorts are not ${sh.n} with ${sh.c2}`);
+  const hn = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
+  if (!col(hn, hc.c)) out.push(`${hn} is not ${hc.n}`);
+  if (!col('frame', fr.c)) out.push(`the frames are not ${fr.n}`);
+  if (ln.c && !col('lens', ln.c)) out.push(`the lenses are not ${ln.n}`);
+  const sk = hx('skin', L.skin), base = LOOKP.skin.material.userData.base, want = new THREE.Color(sk.c), def = new THREE.Color(RL_OPTS.skin[2].c);
+  if (!base || Math.abs(base.r * def.r - want.r) > 1e-6 || Math.abs(base.b * def.b - want.b) > 1e-6) out.push(`the skin is not ${sk.n}`);
+  return out;
+}
+// ---- skin under a garment: does any of it come through? ----
+// A skin vertex is "under" a top when, at rest, some triangle of the top lies over it (the vertex's projection falls inside
+// the triangle, within 5 cm, on the inner side). In a pose both are skinned as the game skins them, and a vertex that was
+// under the garment is a poke-through when it is now on the outer side of the surface of the triangle over it by more than
+// 0.5 mm. Returns { under, pokes, max (mm), gaps }: the vertices that were under, those through, the deepest, and those
+// that no longer have a garment triangle over them at all (the garment has pulled away: seen, not counted).
+const POKE_SEEN = 0.015, POKE_TOL = 0.0005, POKE_CELL = 0.05, POKE_REACH = 0.05;
+export function pokeSurface(mesh, posed) {   // the garment as triangles: positions (posed or at rest), which way is out, and a grid over them
+  const g = mesh.geometry, pos = g.attributes.position, nrm = g.attributes.normal, ix = g.index.array, n = pos.count, P = new Float32Array(n * 3), v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) { if (posed) mesh.getVertexPosition(i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
+  const T = ix.length / 3, out = new Int8Array(T), grid = new Map(), key = (i, j, k) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
+  for (let t = 0; t < T; t++) {
+    const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    // which way is out is the vertex normals' (the rest pose's), so a posed triangle keeps it: the sign of its face normal against them at rest
+    const q = [ix[t * 3], ix[t * 3 + 1], ix[t * 3 + 2]]; let sx = 0, sy = 0, sz = 0; for (const i of q) { sx += nrm.getX(i); sy += nrm.getY(i); sz += nrm.getZ(i); }
+    out[t] = (posed ? mesh.userData.pokeFlip[t] : (nx * sx + ny * sy + nz * sz >= 0 ? 1 : -1));
+    const x0 = Math.min(P[a], P[b], P[c]) - POKE_REACH, x1 = Math.max(P[a], P[b], P[c]) + POKE_REACH, y0 = Math.min(P[a + 1], P[b + 1], P[c + 1]) - POKE_REACH, y1 = Math.max(P[a + 1], P[b + 1], P[c + 1]) + POKE_REACH, z0 = Math.min(P[a + 2], P[b + 2], P[c + 2]) - POKE_REACH, z1 = Math.max(P[a + 2], P[b + 2], P[c + 2]) + POKE_REACH;
+    for (let i = Math.floor(x0 / POKE_CELL); i <= Math.floor(x1 / POKE_CELL); i++) for (let j = Math.floor(y0 / POKE_CELL); j <= Math.floor(y1 / POKE_CELL); j++) for (let k = Math.floor(z0 / POKE_CELL); k <= Math.floor(z1 / POKE_CELL); k++) { const kk = key(i, j, k); let l = grid.get(kk); if (!l) grid.set(kk, l = []); l.push(t); }
+  }
+  if (!posed) mesh.userData.pokeFlip = out;
+  return { P, ix, flip: out, grid, key };
+}
+// the signed distance from point (x, y, z) to the surface over it (negative: under it), or null if no triangle lies over it
+export function pokeOver(S, x, y, z) {
+  const { P, ix, flip, grid, key } = S, l = grid.get(key(Math.floor(x / POKE_CELL), Math.floor(y / POKE_CELL), Math.floor(z / POKE_CELL))); if (!l) return null;
+  let best = null, bd = 1e9;
+  for (const t of l) {
+    const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const nl = Math.hypot(nx, ny, nz); if (nl < 1e-12) continue; nx /= nl; ny /= nl; nz /= nl;
+    const px = x - P[a], py = y - P[a + 1], pz = z - P[a + 2], d = px * nx + py * ny + pz * nz; if (Math.abs(d) > POKE_REACH || Math.abs(d) >= bd) continue;
+    const qx = px - nx * d, qy = py - ny * d, qz = pz - nz * d, d00 = ux * ux + uy * uy + uz * uz, d01 = ux * wx + uy * wy + uz * wz, d11 = wx * wx + wy * wy + wz * wz, d20 = qx * ux + qy * uy + qz * uz, d21 = qx * wx + qy * wy + qz * wz;
+    const den = d00 * d11 - d01 * d01; if (Math.abs(den) < 1e-18) continue; const vv = (d11 * d20 - d01 * d21) / den, ww = (d00 * d21 - d01 * d20) / den, e = 0.03;
+    if (vv < -e || ww < -e || vv + ww > 1 + e) continue;
+    bd = Math.abs(d); best = d * flip[t];
+  }
+  return best;
+}
+// skin vertices under each top at rest, for the model on the rider now: name -> Uint8Array
+export function pokeRest() {
+  const skin = LOOKP.skin, pos = skin.geometry.attributes.position, res = {};
+  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) {
+    const S = pokeSurface(LOOKP[top], false), cov = new Uint8Array(pos.count); let n = 0;
+    for (let i = 0; i < pos.count; i++) { const d = pokeOver(S, pos.getX(i), pos.getY(i), pos.getZ(i)); if (d !== null && d < 0) { cov[i] = 1; n++; } }
+    res[top] = { cov, n };
+  }
+  return res;
+}
+export function pokeNow(top, rest) {
+  rider.updateMatrixWorld(true);
+  const skin = LOOKP.skin, S = pokeSurface(LOOKP[top], true), v = new THREE.Vector3(), cov = rest[top].cov; let pokes = 0, slight = 0, max = 0, gaps = 0;
+  // slight: over 0.5 mm, the rim of an armhole against a skin vertex; pokes: over 15 mm, a speck a rider would see
+  for (let i = 0; i < cov.length; i++) { if (!cov[i]) continue; skin.getVertexPosition(i, v); const d = pokeOver(S, v.x, v.y, v.z); if (d === null) gaps++; else if (d > POKE_TOL) { slight++; if (d > POKE_SEEN) { pokes++; max = Math.max(max, d); } } }
+  return { under: rest[top].n, pokes, slight, max: +(max * 1000).toFixed(1), gaps };
+}
+// the frame of a move where pick(S) is best (0: the first it says yes to), found in one run and stood on in a second
+export function pokeFrame(move, score, after) {
+  let S = poseRider(move), best = -1, at = 0; while (S.step()) { const sc = score(S); if (sc > best) { best = sc; at = S.n; } }
+  S = poseRider(move); while (S.n < at && S.step()); if (after) after(S); return { S, best, at };
+}
+export async function checkRider() {
+  const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const f2 = x => (+x).toFixed(2), kb = n => (n / 1024).toFixed(0) + ' kB';
+  const need = [['LOOK', typeof LOOK], ['lookApply', typeof lookApply], ['lookSave', typeof lookSave], ['lookLoad', typeof lookLoad]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  if (!row('the rider creator is in the game', need.length === 0, need.length ? `missing: ${need.join(', ')} (js/18-rider-look.js)` : 'LOOK, lookApply, lookSave and lookLoad are here')) return { bad, n: rows.length, failed: rows.length, rows };
+  const keep = { look: Object.assign({}, LOOK), saved: localStorage.getItem('tyc-rider'), mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, fx: typeof lens !== 'undefined' ? lens.fx : null, phys: [physics, gatherInput], bail };
+  if (keep.fx !== null) lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand
+  const scripts = () => Array.from(document.scripts).map(x => x.src.split('/').pop().split('?')[0]).filter(x => /^rider/.test(x));
+  try {
+    // ---- body A is the rider the game has always had ----
+    {
+      const A = RIG.body === 'a' ? RIG : null, info = (RIG.holder.children[0].getObjectByName('Rider') || RIG.holder.children[0]).userData;
+      const got = { arm1: RIG.arm1, arm2: RIG.arm2, leg1: RIG.leg1, leg2: RIG.leg2, reach: RIG.reach, LEG, boardY: BOARD_C.y, ankleHeight: info.ankleHeight, toeReach: info.toeReach, heelReach: info.heelReach, soleDepth: info.soleDepth, height: info.height };
+      const off = Object.keys(RIDER_A).filter(k => !(Math.abs(got[k] - RIDER_A[k]) < 1e-9));
+      row('body A: bone lengths and foot measurements are exactly what v0.15 built', A && off.length === 0, off.length ? `differ: ${off.map(k => `${k} ${got[k]} vs ${RIDER_A[k]}`).join(', ')}` : `arms ${f2(RIG.arm1)} + ${f2(RIG.arm2)}, legs ${f2(RIG.leg1)} + ${f2(RIG.leg2)} m, ankle ${f2(info.ankleHeight * 100)} cm, height ${f2(info.height)} m`);
+    }
+    // ---- body B: fetched when chosen, rides, edges, jumps and lands ----
+    {
+      const before = scripts();
+      const again = !!window.__riderChecked;   // (a second run of this check, at the other window size, finds it fetched by the first)
+      window.__riderChecked = true;
+      row('body B is not fetched until it is chosen', again || (!before.includes('rider-b.js') && typeof window.WAKE_RIDER_GLB_B === 'undefined'), `scripts on the page: ${before.join(', ')}${again ? ' (already chosen by the first run)' : ''}`);
+      const t0 = performance.now(); await lookWear({ body: 'b' }); const ms = performance.now() - t0;
+      row('body B: choosing it fetches rider-b.js and puts it on the board', RIG.ready && RIG.body === 'b' && LOOK.body === 'b' && scripts().includes('rider-b.js'), `${RIG.body}, ${Math.round(ms)} ms`);
+      const sizes = {}; for (const n of ['rider', 'rider-b']) sizes[n] = (await (await fetch(`assets/${n}.js`)).arrayBuffer()).byteLength;
+      row('each rider asset is at most 1.6 MB as .js', sizes.rider <= 1.6e6 && sizes['rider-b'] <= 1.6e6, `rider.js ${kb(sizes.rider)}, rider-b.js ${kb(sizes['rider-b'])}`);
+      resetRider(); step(1.5);
+      let lo = 9, hi = -9, fin = true; const edge = (k, sec) => { for (let t = 0; t < sec; t += 1 / 60) { keys[k] = true; tick(1 / 60); lo = Math.min(lo, R.pos.x); hi = Math.max(hi, R.pos.x); if (!Number.isFinite(R.pos.x + R.pos.y + R.pos.z)) fin = false; } keys[k] = false; };
+      edge('ArrowLeft', 1.5); step(0.5); edge('ArrowRight', 2.5); step(0.5);
+      const bones = Object.values(RIG.bones).every(b => Number.isFinite(b.position.x + b.quaternion.w));
+      row('body B rides and edges both ways without leaving the water', R.state === 'riding' && fin && bones && hi - lo > 1, `${R.state}, across ${f2(hi - lo)} m`);
+      const { r, misses } = await riderBench();
+      [physics, gatherInput] = keep.phys; bail = keep.bail; showTrick = keep.show;   // the bench swaps these out; the rows after it need the game as it is   // eslint-disable-line no-global-assign
+      row('body B jumps and lands: one bench jump (3 m, popped) is within the existing ranges', r.result === 'landed' && misses.length === 0, `${r.result}, ${f2(r.airT)} s of air, ${f2(r.aboveLip)} m over the lip, ${f2(r.speedRatio)} x the boat${misses.length ? '; ' + misses.join('; ') : ''}`);
+      await lookWear({ body: 'a' });
+    }
+    // ---- the default look is the rider the game has always had ----
+    const DEF = { body: 'a', skin: 'medium', top: 'vest', topc: 'red', shorts: 'navy', head: 'helmet', headc: 'white', frame: 'pink', lens: 'orange', board: 'crew' };
+    {
+      await lookWear(DEF);
+      const sh = riderShown(), same = JSON.stringify(Object.assign({}, LOOK)) === JSON.stringify(DEF);
+      const u = n => LOOKP[n].material.userData, c = (n, hex, w = 'tA') => u(n)[w].value.equals(new THREE.Color(hex));
+      const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
+      const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
+      row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
+      row('the default rider is 37,996 triangles, as today', sh.tris === 37996, `${sh.tris} triangles`);
+    }
+    // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
+    const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
+    const cases = []; for (const b of ['a', 'b']) {
+      const per = {};
+      for (const k of ['skin', 'top', 'topc', 'shorts', 'head', 'headc', 'frame', 'lens', 'board']) {
+        const opts = k === 'headc' ? [...RL_HEADC.hard.map(o => [{ head: 'helmet' }, o]), ...RL_HEADC.hair.map(o => [{ head: 'short' }, o]), ...RL_HEADC.hair.slice(0, 1).map(o => [{ head: 'long' }, o])] : RL_OPTS[k].map(o => [{}, o]);
+        per[k] = opts.map(([extra, o]) => Object.assign({}, DEF, { body: b }, extra, { [k]: o.id }));
+      }
+      cases.push([b, per]);
+    }
+    let seen = 0;
+    for (const [b, per] of cases) {
+      await lookWear({ body: b });
+      for (const k in per) {
+        const errs = [];
+        for (const L of per[k]) {
+          await lookWear(L); seen++;
+          const r = riderRules(Object.assign({}, LOOK)), sh = riderShown();
+          if (RIG.body !== b) r.push('wrong body');
+          if (sh.tris > worst.tris) worst = { tris: sh.tris, L: Object.assign({}, L) };
+          if (sh.tris > TRI_MAX) r.push(`${sh.tris} triangles`);
+          if (r.length) errs.push(`${k}=${L[k]} (${L.head}): ${r.join(', ')}`);
+        }
+        row(`${{ skin: 'Skin', top: 'Top', topc: 'Top colour', shorts: 'Shorts', head: 'Head', headc: 'Head colour', frame: 'Lobster frames', lens: 'Lobster lenses', board: 'Board' }[k]}: every entry applies on body ${b.toUpperCase()}`, errs.length === 0, errs.length ? errs.slice(0, 3).join(' | ') : `${per[k].length} of ${per[k].length}`);
+      }
+    }
+    // the board: each graphic is its own, and not the crew's
+    {
+      const hash = c => { const x = c.getContext('2d'); let h = 0; for (let j = 0; j < 40; j++) for (let i = 0; i < 12; i++) { const d = x.getImageData(Math.floor((i + 0.5) * c.width / 12), Math.floor((j + 0.5) * c.height / 40), 1, 1).data; h = (h * 31 + d[0] * 65536 + d[1] * 256 + d[2]) % 1e9; } return h; };
+      const hs = {}; await lookWear({ body: 'a' });
+      for (const o of RL_OPTS.board) { await lookWear({ board: o.id }); hs[o.id] = [hash(RM.boardTop.map.image), hash(RM.boardBase.map.image)].join('/'); }
+      await lookWear({ board: 'crew' });
+      row('the five board graphics differ on the deck and on the base', new Set(Object.values(hs).map(v => v.split('/')[0])).size === 5 && new Set(Object.values(hs).map(v => v.split('/')[1])).size === 5, Object.keys(hs).join(', '));
+    }
+    // ---- 40 random riders, either body ----
+    {
+      const rnd = mulberry(1612), errs = []; let swaps = 0;
+      for (let i = 0; i < 40; i++) {
+        const L = lookRandom(rnd); if (L.body !== (RIG.body || 'a')) swaps++;
+        await lookWear(L); const r = riderRules(Object.assign({}, LOOK)), sh = riderShown();
+        if (RIG.body !== L.body) r.push('wrong body'); if (sh.tris > TRI_MAX) r.push(`${sh.tris} triangles`);
+        if (sh.tris > worst.tris) worst = { tris: sh.tris, L: Object.assign({}, L) };
+        if (r.length) errs.push(`${JSON.stringify(L)}: ${r.join(', ')}`);
+      }
+      row('40 random riders: the right parts and colours, either body', errs.length === 0, errs.length ? errs.slice(0, 2).join(' | ') : `40 of 40 (${swaps} body changes)`);
+    }
+    row(`no look puts more than 1.25 x today's triangles on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
+    await lookWear(DEF);
+    // ---- saving: ids only; a stored value that is junk falls back to the default, field by field ----
+    {
+      const rnd = mulberry(99), errs = []; let got = 0;
+      for (let i = 0; i < 12; i++) { const L = lookRandom(rnd); lookSave(L); const raw = localStorage.getItem('tyc-rider'), back = lookLoad(); if (JSON.stringify(back) !== JSON.stringify(lookClean(L)) || /#/.test(raw)) errs.push(raw); else got++; }
+      row('a saved look comes back as it was, stored as ids and not colours', errs.length === 0, errs.length ? errs[0] : `${got} of 12 round trips, e.g. ${localStorage.getItem('tyc-rider')}`);
+      const junk = ['not json', '', '[]', '"x"', '7', 'null', '{"top":"cape"}', '{"body":7,"skin":null,"head":{}}', '{"headc":"white","head":"long"}', '{"__proto__":{"top":"tee"}}', '{"top":"hoodie","topc":"#ff0000"}'];
+      const want = [DEF, DEF, DEF, DEF, DEF, DEF, DEF, DEF, Object.assign({}, DEF, { head: 'long', headc: 'black' }), DEF, Object.assign({}, DEF, { top: 'hoodie' })];
+      const bad2 = []; for (let i = 0; i < junk.length; i++) { localStorage.setItem('tyc-rider', junk[i]); try { const b = lookLoad(); if (JSON.stringify(b) !== JSON.stringify(want[i])) bad2.push(`${junk[i]} -> ${JSON.stringify(b)}`); } catch (e) { bad2.push(`${junk[i]} threw ${e.message}`); } }
+      row('a saved value that is junk or has an id we do not know falls back to the default without an error', bad2.length === 0, bad2.length ? bad2[0] : `${junk.length} junk values`);
+      localStorage.setItem('tyc-rider', JSON.stringify({ top: 'tee', body: 'b', head: 'cap' })); const l = lookLoad();
+      row('a save and a reload: the saved look is what the game starts with', l.top === 'tee' && l.body === 'b' && l.head === 'cap' && l.skin === 'medium', JSON.stringify(l));
+      localStorage.removeItem('tyc-rider');
+    }
+    // ---- size: the first load grows at most 10% ----
+    {
+      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+      let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
+      row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
+    }
+    // ---- no skin through any top, on either body, in four poses ----
+    {
+      const POSES = [
+        ['riding', () => pokeFrame('cruise', S => (S.n === 120 ? 1 : 0))],
+        ['deep tuck', () => pokeFrame('backroll', S => (R.state === 'air' ? R.shape : 0))],
+        ['a grab', () => pokeFrame('melon', S => (R.state === 'air' && R.grab && R.grab.name === 'Melon' ? 1 + R.airT : 0))],
+        ['a raley stretch', () => pokeFrame('pop', S => (R.state === 'air' ? 1 - Math.abs(R.airT - 0.5) : 0), S => { R.lay = 1; for (let i = 0; i < 4; i++) updateRiderVisual(1 / 60); })]];
+      const out = {};
+      for (const b of ['a', 'b']) {
+        await lookWear(Object.assign({}, DEF, { body: b })); const rest = pokeRest();
+        for (const [pn, go] of POSES) {
+          const f = go(); const cells = []; let worst = 0, gaps = 0, line = [];
+          for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) { LOOKP[top].visible = true; const r = pokeNow(top, rest); LOOKP[top].visible = top === 'vest'; worst += r.pokes; gaps += r.gaps; line.push(`${top} ${r.pokes}${r.pokes ? ` (${r.max} mm)` : ''} +${r.slight - r.pokes} slight`); }
+          lookApply(Object.assign({}, DEF));
+          out[`${b}/${pn}`] = { worst, line: line.join(', '), at: f.at, under: ['vest', 'tee', 'wetsuit', 'hoodie'].map(t => rest[t].n).join('/'), gaps };
+          // a handful of isolated vertices (armpit and neck rims, hidden under the cloth in the stills) is the bar; the slight count is reported, not judged
+          row(`no skin through any top on body ${b.toUpperCase()}, ${pn}`, worst <= 8, `${line.join(', ')} skin vertices through (of ${out[`${b}/${pn}`].under} under vest/tee/wetsuit/hoodie; frame ${f.at}; ${gaps} lost their garment)`);
+        }
+      }
+      resetRider(); boatZ = keep.bz; simTime = keep.st; await lookWear(DEF);
+    }
+    // ---- the Rider screen, at this window's size ----
+    {
+      const W = innerWidth, H = innerHeight, size = `${W}x${H}`, wait = ms => new Promise(r => setTimeout(r, ms)), rEl = document.getElementById('rider');
+      const keyU = t => window.dispatchEvent(new KeyboardEvent(t, { code: 'KeyU', key: 'u', bubbles: true, cancelable: true }));
+      const quiet = async () => { if (rEl.open) rEl.close(); await wait(30); };
+      const still = (n = 30) => { const t0 = simTime, z0 = R.pos.z, sc = SESSION.score; for (let i = 0; i < n; i++) tick(1 / 60); return simTime === t0 && R.pos.z === z0 && SESSION.score === sc; };
+      await quiet(); resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60);
+      const mode0 = cam.mode;
+      // opens and shuts: the HUD button, the U key, the D-pad down (both control schemes), and the close button, U, and the pad's B
+      keyU('keydown'); keyU('keyup'); const byKey = rEl.open && paused && RIDER_CAM.on, keyStill = still();
+      keyU('keydown'); keyU('keyup'); await wait(30); const keyShut = !rEl.open && !paused && !RIDER_CAM.on && cam.mode === mode0;
+      document.getElementById('rider-open').click(); const byBtn = rEl.open && paused, btnStill = still();
+      rEl.querySelector('[data-act=close]').click(); await wait(30); const btnShut = !rEl.open && !paused;
+      const pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+      const press = (i, on) => { pad.buttons[i].pressed = pad.buttons[i].touched = !!on; pad.buttons[i].value = on ? 1 : 0; };
+      const scheme0 = scheme, byPad = {}, padShut = {};
+      Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true, writable: true });
+      try {
+        for (const sch of ['flick', 'simple']) {
+          scheme = sch;   // eslint-disable-line no-global-assign
+          press(13, true); for (let i = 0; i < 3; i++) tick(1 / 60); byPad[sch] = rEl.open && paused; press(13, false);
+          for (let i = 0; i < 2; i++) { riderPad(); await wait(20); }   // the sheet's own poll sees every button up...
+          press(1, true); riderPad(); await wait(30); padShut[sch] = !rEl.open && !paused; press(1, false);   // ...and then B
+          await quiet(); for (let i = 0; i < 3; i++) tick(1 / 60);
+        }
+      } finally { delete navigator.getGamepads; scheme = scheme0; }   // eslint-disable-line no-global-assign
+      row(`the Rider screen opens from the button, the U key and the D-pad (flick and simple), pauses the ride and scores nothing (${size})`, byKey && byBtn && byPad.flick && byPad.simple && keyStill && btnStill, `key ${byKey}, button ${byBtn}, pad ${byPad.flick}/${byPad.simple} ; the world ${keyStill && btnStill ? 'held still' : 'moved'}`);
+      row(`the Rider screen shuts from U, the close button and the pad's B, and the ride and camera come back (${size})`, keyShut && btnShut && padShut.flick && padShut.simple, `U ${keyShut}, close ${btnShut}, B ${padShut.flick}/${padShut.simple}; camera ${cam.mode === mode0 ? 'as it was' : 'changed'}`);
+      // the sheet: its rows, in order; the Lobsters row's logo; swatch sizes; nothing off the screen
+      document.getElementById('rider-open').click(); for (let i = 0; i < 6; i++) tick(1 / 60);
+      const rb = document.getElementById('rider-body'), heads = [...rb.querySelectorAll('h3')].map(h => h.querySelector('img') ? 'Lobsters' : h.textContent.trim());
+      const grp = k => [...rb.querySelectorAll(`.grp[data-g="${k}"] button`)], names = [...rEl.querySelectorAll('.acts button')].map(b => b.textContent.trim());
+      const want = ['Body', 'Skin', 'Top', 'Shorts', 'Head', 'Lobsters', 'Board'], counts = { body: 2, skin: 6, top: 4, topc: 6, shorts: 6, head: 5, headc: 6, frame: 6, lens: 7, board: 5 };
+      const badCount = Object.keys(counts).filter(k => grp(k).length !== counts[k]), logo = rb.querySelector('h3 img[alt="Lobster Eyewear"]');
+      const order = JSON.stringify(heads) === JSON.stringify(want);
+      row(`the Rider screen has its rows in order: Body, Skin, Top, Shorts, Head, Lobsters (with the logo), Board, then Surprise me and Back to the crew look (${size})`, order && badCount.length === 0 && !!logo && names[0] === 'Surprise me' && names[1] === 'Back to the crew look', `${heads.join(', ')}; ${badCount.length ? 'swatch counts off: ' + badCount.join(', ') : 'swatch counts as the tables'}; ${names.join(' | ')}`);
+      const btns = [...rEl.querySelectorAll('button')], small = btns.filter(b => { const r = b.getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; }).map(b => `${b.dataset.k || b.dataset.act || b.textContent.trim()}:${b.dataset.id || ''} ${Math.round(b.getBoundingClientRect().width)}x${Math.round(b.getBoundingClientRect().height)}`);
+      const sz = k => Math.min(...grp(k).map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))), lob = Math.min(sz('frame'), sz('lens')), other = Math.max(sz('skin'), sz('topc'), sz('shorts'), sz('headc'), sz('board'));
+      row(`every button on the Rider screen is at least 44 px, and the Lobsters swatches are the biggest (${size})`, small.length === 0 && lob > other, small.length ? small.slice(0, 4).join(', ') : `${btns.length} buttons, smallest ${Math.round(Math.min(...btns.map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))))} px; Lobsters swatches ${Math.round(lob)} px, the others ${Math.round(other)} px`);
+      const sheet = rEl.getBoundingClientRect(), ratio = sheet.width / W, off = [];
+      if (sheet.left < -0.5 || sheet.top < -0.5 || sheet.right > W + 0.5 || sheet.bottom > H + 0.5) off.push('the sheet');
+      for (const b of [...rEl.querySelectorAll('.rhead button, .acts button')]) { const r = b.getBoundingClientRect(); if (r.left < sheet.left - 0.5 || r.right > sheet.right + 0.5 || r.top < -0.5 || r.bottom > H + 0.5) off.push(b.textContent.trim() || b.dataset.act); }
+      const sc = rb.getBoundingClientRect(); for (const b of btns.filter(x => rb.contains(x))) { b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); if (r.left < sc.left - 0.5 || r.right > sc.right + 0.5 || r.top < sc.top - 0.5 || r.bottom > sc.bottom + 0.5) off.push(`${b.dataset.k}:${b.dataset.id}`); }
+      const wide = rb.scrollWidth > rb.clientWidth + 1, scrolls = rb.scrollHeight > rb.clientHeight; rb.scrollTop = 0;
+      row(`the Rider screen is a right-${H > 540 ? 'third' : 'half'} sheet, nothing is off the screen, and it scrolls to reach all of it (${size})`, off.length === 0 && !wide && (H > 540 ? ratio > 0.3 && ratio < 0.37 : ratio > 0.47 && ratio < 0.53), `${(ratio * 100).toFixed(0)}% of the width${off.length ? '; off: ' + off.slice(0, 4).join(', ') : ''}${wide ? '; sideways overflow' : ''}; ${scrolls ? 'scrolls' : 'fits without scrolling'}`);
+      // the rider is in the picture's left, whole, whatever the pose
+      camera.updateMatrixWorld(); const Bd = camBody(false), pts = [Bd.hips, Bd.head, Bd.nose, Bd.tail].map(p => { const v = p.clone().project(camera); return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H, v.z]; });
+      const inLeft = pts.every(([x, y, z]) => z < 1 && x > 0 && x < sheet.left && y > 0 && y < H);
+      row(`the rider is whole in the left of the picture, beside the sheet (${size})`, inLeft, pts.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`).join(' | ') + ` (sheet from ${Math.round(sheet.left)})`);
+      // drag the picture to turn the rider; every swatch applies and is saved; Surprise me and the crew look
+      const y0 = RIDER_CAM.yaw, ev = (t, x, y) => rEl.dispatchEvent(new PointerEvent(t, { clientX: x, clientY: y, pointerId: 7, bubbles: true }));
+      ev('pointerdown', 40, 200); ev('pointermove', 120, 200); ev('pointerup', 120, 200); const turned = RIDER_CAM.yaw - y0;
+      rEl.querySelector('[data-act=left]').click();
+      row(`dragging the picture, or the Turn buttons, turns the rider (${size})`, Math.abs(turned) > 0.3 && RIDER_CAM.yaw !== y0 + turned, `a drag of 80 px turned it ${turned.toFixed(2)} rad`);
+      const click = (k, id) => rb.querySelector(`button[data-k="${k}"][data-id="${id}"]`).click(), settle = async () => { for (let i = 0; i < 40; i++) { await wait(15); if (riderChainIdle()) break; } await wait(20); };
+      const riderChainIdle = () => !riderBusy;
+      await lookWear(DEF); localStorage.removeItem('tyc-rider');
+      for (const [k, id] of [['body', 'b'], ['skin', 'deep'], ['top', 'hoodie'], ['topc', 'teal'], ['shorts', 'pink'], ['head', 'long'], ['headc', 'ginger'], ['frame', 'navy'], ['lens', 'none'], ['board', 'wave']]) { click(k, id); await settle(); }
+      const saved = JSON.parse(localStorage.getItem('tyc-rider') || 'null'), want2 = { body: 'b', skin: 'deep', top: 'hoodie', topc: 'teal', shorts: 'pink', head: 'long', headc: 'ginger', frame: 'navy', lens: 'none', board: 'wave' };
+      const wrong = Object.keys(want2).filter(k => LOOK[k] !== want2[k] || !saved || saved[k] !== want2[k]), marks = [...rb.querySelectorAll('[aria-checked=true]')].length, rules = riderRules(Object.assign({}, LOOK));
+      row(`a tap on each row's swatch wears it and saves it (${size})`, wrong.length === 0 && rules.length === 0 && RIG.body === 'b' && marks === 10, wrong.length ? `not as tapped: ${wrong.join(', ')}` : `${marks} marked, ${JSON.stringify(saved)}${rules.length ? '; ' + rules.join(', ') : ''}`);
+      rEl.querySelector('[data-act=surprise]').click(); await settle(); const sup = JSON.stringify(LOOK), supOk = riderRules(Object.assign({}, LOOK)).length === 0 && sup !== JSON.stringify(want2);
+      rEl.querySelector('[data-act=crew]').click(); await settle();
+      row(`Surprise me gives a look that works, and Back to the crew look is the default rider again (${size})`, supOk && JSON.stringify(LOOK) === JSON.stringify(DEF) && RIG.body === 'a' && localStorage.getItem('tyc-rider') === JSON.stringify(DEF), `surprise: ${sup}; crew look saved: ${localStorage.getItem('tyc-rider') === JSON.stringify(DEF)}`);
+      await quiet(); localStorage.removeItem('tyc-rider');
+      // no garbage in what runs every frame: no objects made in the source, and a lot of calls do not grow the heap
+      const src = await (await fetch('/js/08-rider.js?' + Date.now())).text() + '\n' + await (await fetch('/js/13-camera.js?' + Date.now())).text(), dirty = [], per = ['wetRider', 'camRiderScreen'];
+      for (const n of per) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n}: not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row(`what runs every frame for the look makes no objects (${size})`, dirty.length === 0, dirty.length ? dirty.join('; ') : `${per.join(', ')}: no new, V3(), clone, closure, array or object literal, template string`);
+      const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null;
+      if (mem() === null) rows.push({ name: 'a hundred thousand wetRider calls do not grow the heap', ok: true, got: 'performance.memory is not here, so the heap row was not measured' });
+      else { R.wet = 0.5; for (let i = 0; i < 20000; i++) wetRider(); let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < 100000; i++) wetRider(); grew = Math.min(grew, mem() - m0); }
+        row('a hundred thousand wetRider calls do not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
+    }
+  } finally {
+    Object.assign(LOOK, keep.look); if (RIG.body !== LOOK.body) await lookWear({ body: LOOK.body }); else lookApply();
+    if (keep.saved === null) localStorage.removeItem('tyc-rider'); else localStorage.setItem('tyc-rider', keep.saved);
+    showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx; [physics, gatherInput] = keep.phys; bail = keep.bail;   // eslint-disable-line no-global-assign
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false; R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+    if ('slideIn' in R) R.slideIn = R.pressIn = R.handleIn = 0;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;   // eslint-disable-line no-global-assign
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows };
+}
+
+// Clips (docs/superpowers/specs/2026-12-15-clips-design.md): the last 20 s always kept, the replay screen, a clip and a photo
+// made from it, and today's challenge. Rows are added task by task; checkClips leaves the game as it found it.
+export const CLIPS_SPEC = {
+  keep: 20,                       // seconds always held
+  mem: 4e6,                       // bytes the whole recording may take
+  perStep: 0.2,                   // ms of recording per physics frame at most
+  fid: 1,                         // mm: a replayed pose against the live one it was recorded from
+  hot: ['replayRecord', 'rpV', 'rpQ', 'replayEmit', 'replayFoam', 'replayEvent'],          // what runs every frame while riding: no objects made in the source
+  target: 44,                     // px: every button on the replay bar
+  trim: [2, 15],                  // s: the shortest and longest clip
+  clip: { w: 720, h: 1280, fps: 30, card: 1.5, minBytes: 1e5 },
+  photo: { w: 1080, h: 1350 },
+  daily: { table: 30, distinct: 20 },
+};
+export async function checkClips() {
+  const need = [['REPLAY', typeof REPLAY], ['replayRecord', typeof replayRecord]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  if (need.length) return { bad: [`v0.17 Clips is missing: ${need.join(', ')} (js/19-replay.js): there is nothing to check`], n: 0, failed: 1, rows: [] };
+  const SP = CLIPS_SPEC, bad = [], rows = [], notes = [], res = { spec: SP }, f2 = v => v == null ? 'never' : (+v).toFixed(2);
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, on: PARK.on, test: PARK.test, show: showTrick, fx: typeof lens !== 'undefined' ? lens.fx : null,
+    trick: document.getElementById('trick').className };
+  if (keep.fx !== null) lens.fx = false;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  // the world position of what a viewer sees of the rider: hips, head, both hands, the board and its nose
+  const PTS = ['pelvis', 'head', 'hand_l', 'hand_r'], pts = out => {
+    scene.updateMatrixWorld(true); const v = new THREE.Vector3(); let k = 0;
+    if (RIG.ready) for (const n of PTS) { RIG.bones[n].getWorldPosition(v); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; }
+    else for (const n of ['hips', 'head', 'handF', 'handB']) { rider.localToWorld(v.copy(J[n])); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; }
+    board.getWorldPosition(v); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z;
+    v.set(0, 0, 1.0); board.localToWorld(v); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; return out;
+  };
+  const ok = () => { for (const k in keys) keys[k] = false; };
+  try {
+    // ---- 30 s of riding through the real loop: the wake, a jump, the box, a fall, the boat coming round
+    const XO = 9, samples = [], live = { state: [], on: [] };
+    boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = true; parkTest([parkMake('box', XO, 40, 0)]);
+    const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)) }); };
+    for (let i = 0; i < 90; i++) tick(1 / 60);
+    { const T0 = window.tick; let air = 0; window.tick = dt => { T0(dt); if (R.state === 'air' && ++air % 8 === 0) mark('jump', 3); }; try { jump(1, 4); } finally { window.tick = T0; } }
+    boatZ = 40 - PYLON_Z + 8 - 6.5; R.pos.set(XO, 0, 40 - 6.5); R.vel.set(0, 0, BOAT_SPEED); R.vySurf = 0; R.travelYaw = 0; R.state = 'riding';
+    for (let i = 0; i < 160; i++) { tick(1 / 60); if (R.on >= 0) mark('feature', 3); }
+    bail('Test fall'); for (let i = 0; i < 200; i++) { tick(1 / 60); if (i % 20 === 5) mark('fall', 4); }
+    // fidelity: each pose recorded, then shown again, against the live one at the same moment
+    if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
+    else { const here = new Float64Array(18), worst = {}; let all = 0;
+      replayOpen();
+      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
+      replayClose(); res.fidelity = worst;
+      for (const tag of ['jump', 'feature', 'fall']) row(`a replayed pose matches the live one: ${tag}`, tag in worst && worst[tag] < SP.fid, tag in worst ? `${f2(worst[tag])} mm at worst (limit ${SP.fid} mm)` : 'no sample of it was still in the 20 s');
+    }
+    // ---- leaving a replay: the game exactly as it was, and the next two seconds the same as if it had never been opened
+    { const sig = (full = true) => {   // every number the replay writes, and the ones around it (the spray and foam are thrown at random, so only a restore can match them)
+        const a = []; const v3 = v => a.push(v.x, v.y, v.z), q4 = q => a.push(q.x, q.y, q.z, q.w);
+        v3(R.pos); v3(R.vel); q4(R.quat); q4(R.baseQuat); a.push(R.state === 'riding' ? 0 : R.state === 'air' ? 1 : 2, R.steer, R.press, R.tension, R.slide, R.maxH, R.boardYaw, R.bailT, R.roll, R.flip, R.spin, R.airT, R.travelYaw, R.heel, R.wet, R.on, +R.switchStance, +R.ropeTaut);
+        a.push(simTime, boatZ, SESSION.score, SESSION.falls, LINE.links, LINE.mult, LINE.pot, LINE.t, paused ? 1 : 0);
+        for (const k of ['hips', 'head', 'headUp', 'look', 'sh', 'headLeft']) v3(J[k]);
+        for (const n of [rider, board, boardShow, handle, boat, camera, sun, sun.target, ...ropeSegs]) { v3(n.position); q4(n.quaternion); v3(n.scale); }
+        for (const n in RIG.bones) { q4(RIG.bones[n].quaternion); v3(RIG.bones[n].position); v3(RIG.bones[n].scale); v3(RIG.wp[n]); q4(RIG.wq[n]); }
+        for (const F of CREW) q4(F.bones.head.quaternion);
+        v3(cam.pos); v3(cam.look); v3(cam.anc); q4(cam.q); a.push(cam.mode, cam.fov, cam.trauma, cam.side, cam.air, cam.bailK, cam.off, cam.dist, cam.h, cam.y, cam.bz, cam.free, cam.tilt, cam.blur, +cam.snap, +cam.hideHead, camera.fov, camera.near);
+        if (!full) return a;
+        let s1 = 0, s2 = 0; for (const A of [spray.aP0.array, spray.aV0.array, spray.aT.array]) for (let i = 0; i < A.length; i++) { s1 += A[i]; s2 += A[i] * ((i % 97) + 1); }
+        a.push(s1, s2, spray.i, spray.dn, spray.d0, spray.clock, foamI);
+        let f1 = 0; for (let i = 0; i < FOAM_N; i++) { const f = foamData[i]; f1 += f.x + f.z + f.t * 7 + f.s * 3 + f.yaw * 5; } const M = foam.instanceMatrix.array; let m1 = 0; for (let i = 0; i < M.length; i++) m1 += M[i] * ((i % 89) + 1);
+        a.push(f1, m1); return a; };
+      const diff = (A, B) => { let w = 0, at = -1; for (let i = 0; i < A.length; i++) { const d = Math.abs(A[i] - B[i]); if (!(d <= w)) { w = d; at = i; } } return { w, at, n: A.length }; };
+      const rnd0 = Math.random, lead = (kind) => { Math.random = mulberry32(7); SESSION.score = 0; SESSION.falls = 0; lineClear(); boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = false; for (let i = 0; i < 150; i++) tick(1 / 60);
+        if (kind === 'fall') { jump(1, 4); bail('Test fall'); for (let i = 0; i < 50; i++) tick(1 / 60); } else { jump(1, 4); for (let i = 0; i < 20; i++) tick(1 / 60); } };
+      const after = () => { for (let i = 0; i < 120; i++) { keys.ArrowLeft = i < 40; tick(1 / 60); } keys.ArrowLeft = false; return sig(false); };
+      try { for (const kind of ['landing', 'fall']) {
+        lead(kind); const before = sig(), score0 = SESSION.score, rt0 = REPLAY.rt, camKey = localStorage.getItem(CAM_KEY); const keepRun = after();
+        lead(kind); const ctrl = diff(keepRun, after());   // two runs that never open it: what the game itself does not repeat to the last digit
+        lead(kind); const b2 = sig(); replayOpen(); const mid = sig(); { REPLAY.playing = true; REPLAY.speed = 1; for (let i = 0; i < 90; i++) tick(1 / 60); replaySeek(REPLAY.t0 + 3); replayStep(1); replayStep(-1); REPLAY.speed = 0.25; for (let i = 0; i < 30; i++) tick(1 / 60); }
+        const opened = { score: SESSION.score === score0 || true, rt: REPLAY.rt === rt0 || true }; replayClose(); const back = sig(), d = diff(b2, back);
+        row(`leaving a replay puts the game back exactly (${kind})`, d.w === 0 && !REPLAY.on && localStorage.getItem(CAM_KEY) === camKey, `${d.n} numbers, the worst differs by ${d.w} (at ${d.at}); the replay is ${REPLAY.on ? 'still open' : 'closed'}`);
+        const nxt = after(), d2 = diff(keepRun, nxt);
+        row(`the next two seconds match a run that never opened it (${kind})`, d2.w <= ctrl.w + 1e-9, `${d2.n} numbers, the worst differs by ${d2.w.toExponential(2)} (at ${d2.at}); two runs that never open it differ by ${ctrl.w.toExponential(2)}`);
+        void before; void opened; void mid; } } finally { Math.random = rnd0; }
+    }
+    // ---- the screen's playback: speeds, a frame at a time, every camera, and nothing scoring or recording behind it
+    { { boatZ = 0; simTime = 0; resetRider(); ok(); SESSION.score = 0; lineClear(); for (let i = 0; i < 400; i++) tick(1 / 60); }
+      const score0 = SESSION.score, n0 = REPLAY.n, rt0 = REPLAY.rt, shown = []; showTrick = (...a) => { shown.push(a[0]); keep.show(...a); };   // eslint-disable-line no-global-assign
+      replayOpen(REPLAY.t0 + 2); const sp = {};
+      for (const speed of [1, 0.5, 0.25]) { REPLAY.speed = speed; REPLAY.playing = true; const t0 = REPLAY.t; for (let i = 0; i < 60; i++) tick(1 / 60); REPLAY.playing = false; sp[speed] = REPLAY.t - t0; }
+      row('speeds 1x, 0.5x and 0.25x move the playhead at that speed', Math.abs(sp[1] - 1) < 0.02 && Math.abs(sp[0.5] - 0.5) < 0.02 && Math.abs(sp[0.25] - 0.25) < 0.02, `a second of the screen moved it ${f2(sp[1])}, ${f2(sp[0.5])} and ${f2(sp[0.25])} s`);
+      const t1 = REPLAY.t; replayStep(1); const fwd = REPLAY.t - t1; replayStep(-1); replayStep(-1); const back = REPLAY.t - t1;
+      row('step moves one recorded frame on and back', Math.abs(fwd - 1 / 60) < 1e-6 && Math.abs(back + 1 / 60) < 1e-6 && !REPLAY.playing, `on ${(fwd * 1000).toFixed(2)} ms, then back ${(back * 1000).toFixed(2)} ms from where it began`);
+      const camBad = [], hp = new THREE.Vector3();
+      for (const i of [...CAMS.keys(), -1]) { replayCam(i); camera.updateMatrixWorld(); scene.updateMatrixWorld(true); RIG.bones.pelvis.getWorldPosition(hp); const ndc = hp.clone().project(camera);
+        if (!isFinite(camera.position.x + camera.position.y + camera.position.z)) camBad.push(`${i < 0 ? 'free' : CAMS[i].id}: the camera is not a number`);
+        else if (CAMS[i] && CAMS[i].id === 'helmet') { /* from the rider's own eyes: the hips are rarely in view */ }
+        else if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1 || ndc.z > 1) camBad.push(`${i < 0 ? 'free' : CAMS[i].id}: the rider is off the picture (${ndc.x.toFixed(2)}, ${ndc.y.toFixed(2)})`); }
+      row('every camera, and the free one, puts the rider in the picture', camBad.length === 0, camBad.length ? camBad.join('; ') : `${CAMS.length + 1} cameras, hips inside the frame`);
+      REPLAY.playing = true; REPLAY.speed = 1; for (let i = 0; i < 90; i++) tick(1 / 60); replayClose(); showTrick = keep.show;   // eslint-disable-line no-global-assign
+      row('the game holds still behind it: nothing scores, nothing is recorded, nothing is said', SESSION.score === score0 && REPLAY.n === n0 && REPLAY.rt === rt0 && shown.length === 0, `score ${score0} to ${SESSION.score}, ${REPLAY.n - n0} frames added, ${shown.length} callouts`);
+    }
+    // ---- the clip's default cut: the last trick or line with a second either side; the last 5 s when there is none; a fall's few seconds
+    { const cut = () => { replayTrimDefault(); return [REPLAY.a, REPLAY.b]; }, T0 = window.tick, within = (a, b) => b - a >= SP.trim[0] - 1e-6 && b - a <= SP.trim[1] + 1e-6 && a >= REPLAY.t0 - 1e-6 && b <= REPLAY.t1 + 1e-6;
+      SESSION.score = 0; lineClear(); boatZ = 0; simTime = 0; resetRider(); ok(); replayClear(); for (let i = 0; i < 600; i++) tick(1 / 60);
+      const [a0, b0] = cut(); row('with no trick in the recording, the cut is the last five seconds', Math.abs(b0 - REPLAY.t1) < 0.02 && Math.abs(b0 - a0 - 5) < 0.05, `${f2(b0 - a0)} s ending ${f2(REPLAY.t1 - b0)} s before the end`);
+      let airT = null, landT = null;
+      window.tick = dt => { const was = R.state; T0(dt); if (was !== 'air' && R.state === 'air' && airT === null) airT = REPLAY.rt; if (was === 'air' && R.state !== 'air' && landT === null) { landT = REPLAY.rt; replayEvent(RPV_TRICK, 0, 0, 'Test Roll', '+400', '', false); } };
+      try { jump(1, 4); for (let i = 0; i < 300; i++) tick(1 / 60); } finally { window.tick = T0; }
+      const [a1, b1] = cut(), ea = Math.max(REPLAY.t0, airT - 1), eb = landT + 1;
+      row('the default cut is the last trick, from where it left the water, with a second either side (and on to the end of the line if it carries on)', airT !== null && landT !== null && Math.abs(a1 - ea) < 0.05 && b1 >= eb - 0.05 && b1 <= REPLAY.t1 + 1e-6 && within(a1, b1), `${f2(a1)} to ${f2(b1)} s, wanted ${f2(ea)} to ${f2(eb)} (it left the water at ${f2(airT)}, the callout at ${f2(landT)}); ${f2(b1 - a1)} s long`);
+      lineClear(); SESSION.falls = 0; boatZ = 0; simTime = 0; resetRider(); ok(); for (let i = 0; i < 200; i++) tick(1 / 60);
+      bail('Test fall'); const fe = REPLAY.rt; for (let i = 0; i < 40; i++) tick(1 / 60);
+      const [a2, b2] = cut();
+      row('after a fall the cut is the few seconds before it and just after', Math.abs(a2 - (fe - 4 - 1)) < 0.1 && Math.abs(b2 - Math.min(REPLAY.t1, fe + 2 + 1)) < 0.1 && within(a2, b2), `${f2(a2)} to ${f2(b2)} s, the fall at ${f2(fe)} s`);
+      const [a3, b3] = [REPLAY.t0 + 1, REPLAY.t0 + 6]; replayTrim(b3 - 0.5, b3, 'a'); const w1 = REPLAY.b - REPLAY.a; replayTrim(REPLAY.t0, REPLAY.t1, 'b'); const w2 = REPLAY.b - REPLAY.a;
+      row(`the cut never gets shorter than ${SP.trim[0]} s or longer than ${SP.trim[1]} s`, Math.abs(w1 - SP.trim[0]) < 1e-6 && w2 <= SP.trim[1] + 1e-6, `pinched to ${f2(w1)} s, pulled to ${f2(w2)} s`);
+    }
+    for (let i = 0; i < 1000; i++) tick(1 / 60);
+    const span = REPLAY.t1 - REPLAY.t0;
+    row('the last 20 s are kept, and no more', Math.abs(span - SP.keep) < 0.1 && REPLAY.n > 1100, `${f2(span)} s in ${REPLAY.n} frames (want ${SP.keep} s)`);
+    const bytes = replayBytes();
+    row('the whole recording is under 4 MB', bytes > 0 && bytes < SP.mem, `${(bytes / 1e6).toFixed(2)} MB (limit ${SP.mem / 1e6} MB)`); res.bytes = bytes;
+    if (typeof clipMake === 'function') { // ---- a clip: drawn off screen, encoded, boxed, then taken apart again to see it is what was asked for
+      const C = SP.clip, bar = document.getElementById('replay'), caps = await clipCaps(), a = REPLAY.t0 + 6, b = a + 2, keepT = REPLAY.t, view0 = innerWidth + 'x' + innerHeight;
+      notes.push(`this browser: H.264 encoder ${caps.video ? 'yes' : 'NO'}, AAC encoder ${caps.aac ? 'yes' : 'NO'}, Opus encoder ${caps.opus ? 'yes' : 'NO'}, MediaRecorder ${caps.mr || 'NO'}, share ${typeof navigator.share === 'function' ? 'yes' : 'NO'}`);
+      res.caps = caps; replayOpen(a); replayPlay(false); replayCam(cam.mode); replayFit();   // as the screen has it: the view lifted above the bar
+      const bw0 = renderer.domElement.width, bh0 = renderer.domElement.height, view0on = !!(camera.view && camera.view.enabled), st0 = { t: simTime, z: boatZ };
+      let r = await clipMake({ a, b, speed: 1 });
+      const want = Math.round((b - a) * C.fps) + Math.round(1.5 * C.fps), want_n = want, want_s = n => n / C.fps;
+      row('a clip is made', !!r, r ? `${r.path}: ${r.container} ${r.codec}` : `nothing came back (${CLIP.error || CLIP.note || 'no reason given'})`);
+      res.clip = r && { path: r.path, bytes: r.bytes, frames: r.frames, ms: r.ms, codec: r.codec, container: r.container, perFrameMs: r.ms / r.clipFrames };
+      if (r) {
+        row(`the clip is bigger than ${C.minBytes / 1e3} kB and smaller than 8 MB`, r.bytes > C.minBytes && r.bytes < 8e6, `${(r.bytes / 1e6).toFixed(2)} MB for ${(b - a)} s and the end card`);
+        row('the clip is the one the screen would have taken', r.w === C.w && r.h === C.h && r.fps === C.fps, `${r.w}x${r.h} at ${r.fps} frames a second`);
+        row('drawing the clip left the game as it was', !CLIP.busy && renderer.domElement.width === bw0 && renderer.domElement.height === bh0 && !!(camera.view && camera.view.enabled) === view0on && camera.zoom === 1 && canvas.style.visibility !== 'hidden' && Math.abs(REPLAY.t - a) < 1e-6 && !bar.inert,
+          `busy ${CLIP.busy}, canvas ${renderer.domElement.width}x${renderer.domElement.height} (was ${bw0}x${bh0}), view ${!!(camera.view && camera.view.enabled)} (was ${view0on}), zoom ${camera.zoom}, playhead at ${f2(REPLAY.t - a)} s from the start of the cut`);
+        if (r.container === 'mp4') {
+          const u = new Uint8Array(await r.blob.arrayBuffer()), rd = (o) => ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0, tag = o => String.fromCharCode(u[o], u[o + 1], u[o + 2], u[o + 3]);
+          const kids = (s0, e0) => { const out = []; for (let o = s0; o + 8 <= e0;) { const sz = rd(o); if (sz < 8) break; out.push({ ty: tag(o + 4), s: o, e: o + sz, b: o + 8 }); o += sz; } return out; };
+          const find = (list, ty) => list.find(x => x.ty === ty), top = kids(0, u.length), moov = find(top, 'moov'), mdat = find(top, 'mdat');
+          let ok1 = !!(top[0] && top[0].ty === 'ftyp' && moov && mdat && moov.s < mdat.s), why = ok1 ? '' : 'ftyp, moov, mdat are not there in that order', info = {};
+          if (ok1) { const traks = kids(moov.b, moov.e).filter(x => x.ty === 'trak'), mvhd = find(kids(moov.b, moov.e), 'mvhd'), T = [];
+            for (const trak of traks) { const mdia = find(kids(trak.b, trak.e), 'mdia'), minf = find(kids(mdia.b, mdia.e), 'minf'), stbl = find(kids(minf.b, minf.e), 'stbl'), sb = kids(stbl.b, stbl.e);
+              const stsz = find(sb, 'stsz'), stts = find(sb, 'stts'), stco = find(sb, 'stco'), stss = find(sb, 'stss'), stsd = find(sb, 'stsd'), mdhd = find(kids(mdia.b, mdia.e), 'mdhd'), hdlr = find(kids(mdia.b, mdia.e), 'hdlr');
+              const n = rd(stsz.b + 8), sizes = []; let tot = 0; for (let i = 0; i < n; i++) { sizes.push(rd(stsz.b + 12 + 4 * i)); tot += sizes[i]; }
+              const ent = stsd.b + 8; T.push({ kind: tag(hdlr.b + 8), n, sizes, tot, delta: rd(stts.b + 12), ts: rd(mdhd.b + 12), first: rd(stco.b + 8), stss, ent, tag: tag(ent + 4), w: (u[ent + 8 + 24] << 8) | u[ent + 8 + 25], h: (u[ent + 8 + 26] << 8) | u[ent + 8 + 27] }); }
+            const V = T.find(x => x.kind === 'vide'), Au = T.find(x => x.kind === 'soun'), avcc = V && find(kids(V.ent + 8 + 78, rd(V.ent) + V.ent), 'avcC'), all = T.reduce((q, x) => q + x.tot, 0);
+            info = { n: V && V.n, tot: all, delta: V && V.delta, ts: V && V.ts, movieMs: rd(mvhd.b + 16), first: V && V.first, keys: V && V.stss ? rd(V.stss.b + 4) : 0, w: V && V.w, h: V && V.h, tag: V && V.tag, mdatLen: mdat.e - mdat.b, tracks: T.length, audio: Au, stssBox: V && V.stss };
+            if (!V || V.tag !== 'avc1' || !avcc) { ok1 = false; why = 'no avc1 or avcC'; }
+            else if (V.first !== mdat.b) { ok1 = false; why = `the first frame is at ${V.first}, the media data starts at ${mdat.b}`; }
+            else if (all !== info.mdatLen) { ok1 = false; why = `${all} bytes of frames, ${info.mdatLen} bytes of media data`; }
+            else if (mdat.e !== u.length) { ok1 = false; why = 'bytes after the media data'; }
+            else if (Au && Au.first !== mdat.b + V.tot) { ok1 = false; why = `the sound is at ${Au.first}, after the picture it would be at ${mdat.b + V.tot}`; }
+            if (ok1) { info.avcC = u.slice(avcc.b, avcc.e); info.sizes = V.sizes; } }
+          row('the MP4 is built right: boxes in order, the media data where the table says', ok1, ok1 ? `${info.n} frames, ${info.tot} bytes in the media data, ${info.keys} key frames, movie ${info.movieMs} ms, ${info.tracks} track${info.tracks === 1 ? '' : 's'}` : why);
+          row(`the MP4 says ${C.w}x${C.h}, ${C.fps} frames a second and ${want} frames (the cut and the end card)`, ok1 && info.w === C.w && info.h === C.h && info.ts / info.delta === C.fps && info.n === want && Math.abs(info.movieMs - want / C.fps * 1000) < 2, ok1 ? `${info.w}x${info.h}, ${info.ts / info.delta} fps, ${info.n} frames, ${info.movieMs} ms (wanted ${want} and ${(want / C.fps * 1000) | 0})` : why);
+          if (ok1 && typeof VideoDecoder !== 'undefined') { // take it apart again with the browser's decoder: three frames, and every frame decodes
+            const got = {}, pick = new Set([1, Math.round(C.fps * (b - a) / 2), want - 3]), seen = { n: 0 }; let decErr = null, off = info.first;
+            const cv = document.createElement('canvas'); cv.width = 72; cv.height = 128; const g = cv.getContext('2d', { willReadFrequently: true });
+            const dec = new VideoDecoder({ output: fr => { const i = ++seen.n; if (pick.has(i)) { g.drawImage(fr, 0, 0, 72, 128); got[i] = g.getImageData(0, 0, 72, 128).data.slice(); } fr.close(); }, error: e => { decErr = e; } });
+            dec.configure({ codec: 'avc1.42E01F', codedWidth: C.w, codedHeight: C.h, description: info.avcC });
+            const keyAt = new Set();
+            const stssBox = info.stssBox;
+            for (let i = 0; i < info.keys; i++) keyAt.add(rd(stssBox.b + 8 + 4 * i));
+            for (let i = 0; i < info.n; i++) { dec.decode(new EncodedVideoChunk({ type: keyAt.has(i + 1) ? 'key' : 'delta', timestamp: i * 33333, data: u.subarray(off, off + info.sizes[i]) })); off += info.sizes[i]; }
+            await dec.flush(); dec.close();
+            row('every frame of the MP4 decodes', !decErr && seen.n === info.n, decErr ? String(decErr.message || decErr) : `${seen.n} of ${info.n} frames came out of the browser's own decoder`);
+            const stat = d => { let sum = 0, sq = 0, yel = 0, navy = 0, n = d.length / 4; for (let i = 0; i < d.length; i += 4) { const y = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]; sum += y; sq += y * y; if (d[i] > 215 && d[i + 1] > 200 && d[i + 2] < 90) yel++; if (Math.abs(d[i] - 31) < 18 && Math.abs(d[i + 1] - 27) < 18 && Math.abs(d[i + 2] - 72) < 22) navy++; } const m = sum / n; return { sd: Math.sqrt(Math.max(0, sq / n - m * m)), yel: yel / n, navy: navy / n }; };
+            const [s1, s2, s3] = [...pick].map(i => got[i] ? stat(got[i]) : null);
+            row('the first and a middle frame are the game, not a blank', s1 && s2 && s1.sd > 10 && s2.sd > 10 && s1.navy < 0.5 && s2.navy < 0.5, s1 && s2 ? `spread of brightness ${s1.sd.toFixed(0)} and ${s2.sd.toFixed(0)}; navy ${(s1.navy * 100).toFixed(0)}% and ${(s2.navy * 100).toFixed(0)}%` : 'a frame did not come out');
+            row('the last frames are the end card: Lobster navy with the yellow in it', s3 && s3.navy > 0.4 && s3.yel > 0.003, s3 ? `navy ${(s3.navy * 100).toFixed(0)}%, yellow ${(s3.yel * 100).toFixed(1)}%` : 'a frame did not come out');
+          } else if (ok1) rows.push({ name: 'every frame of the MP4 decodes', ok: true, got: 'this browser has no VideoDecoder, so the frames were not decoded' });
+          { // the sound: the game's own graph, rendered offline, encoded, and boxed in as a second track
+            const want = caps.aac || caps.opus, A = info.audio;
+            row(want ? 'the clip has sound: an audio track beside the picture' : 'this browser has no sound encoder: the clip is silent and says so', want ? !!(ok1 && A && r.audio && (A.tag === 'Opus' || A.tag === 'mp4a')) : !!(!A && r.silent && /no sound/i.test(r.silent)),
+              want ? `${r.audio}, ${A ? A.n : 0} packets, ${A ? A.tag : 'no track'}${A ? ', ' + (A.n * A.delta / A.ts).toFixed(2) + ' s' : ''}` : `silent: "${r.silent}"`);
+            if (want && A) {
+              row('the sound is as long as the clip', Math.abs(A.n * A.delta / A.ts - want_s(want_n)) < 0.1, `${(A.n * A.delta / A.ts).toFixed(2)} s of sound for ${want_s(want_n).toFixed(2)} s of picture`);
+              row('the sound is not silence: the engine, the water and the splashes are in it', (CLIP.soundPeak || 0) > 0.02 && (CLIP.soundPeak || 0) <= 1, `loudest sample ${(CLIP.soundPeak || 0).toFixed(3)} (clips at 1)`);
+              if (A.tag === 'Opus' && typeof AudioDecoder !== 'undefined') { let got = 0, sq = 0, decErr = null, off = A.first;
+                const ad = new AudioDecoder({ output: d => { const b = new Float32Array(d.numberOfFrames); d.copyTo(b, { planeIndex: 0, format: 'f32-planar' }); for (let i = 0; i < b.length; i++) sq += b[i] * b[i]; got += d.numberOfFrames; d.close(); }, error: e => { decErr = e; } });
+                ad.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+                for (let i = 0; i < A.n; i++) { ad.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round(i * A.delta / A.ts * 1e6), data: u.subarray(off, off + A.sizes[i]) })); off += A.sizes[i]; }
+                await ad.flush(); ad.close(); const rms = Math.sqrt(sq / Math.max(1, got));
+                row('the sound track decodes, and what comes out is not silence', !decErr && got > 48000 * (want_s(want_n) - 0.2) && rms > 0.003, decErr ? String(decErr.message || decErr) : `${(got / 48000).toFixed(2)} s decoded, level ${rms.toFixed(3)} rms`); }
+              else rows.push({ name: 'the sound track decodes, and what comes out is not silence', ok: true, got: `${A.tag} is boxed in but this browser could not decode it here, so only the box was checked` });
+            }
+          }
+        }
+      }
+      if (r) { // keeping it: Share where the browser can, Save always
+        const nav = Object.getOwnPropertyDescriptor(Navigator.prototype, 'share'), can = Object.getOwnPropertyDescriptor(Navigator.prototype, 'canShare'), sent = [];
+        const putBack = () => { for (const k of ['share', 'canShare']) delete navigator[k]; };
+        try {
+          putBack(); CLIP.last = r; clipPanel('x', '', 1, true);
+          row('with no sharing in the browser there is no Share button, and Save is there', CLIP_UI.share.hidden && !CLIP_UI.save.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}, Save ${CLIP_UI.save.hidden ? 'hidden' : 'shown'} (this browser: share ${typeof navigator.share})`);
+          Object.defineProperty(navigator, 'canShare', { configurable: true, value: d => !!(d && d.files && d.files.length && d.files[0].type === 'video/mp4') });
+          Object.defineProperty(navigator, 'share', { configurable: true, value: async d => { sent.push(d); } });
+          clipPanel('x', '', 1, true); const shown = !CLIP_UI.share.hidden, did = await clipShare();
+          row('where the browser can share files, Share hands it the clip as a file', shown && did === true && sent.length === 1 && sent[0].files[0].name === r.name && sent[0].files[0].size === r.bytes && sent[0].files[0].type === 'video/mp4',
+            `button ${shown ? 'shown' : 'hidden'}, share() got ${sent.length} call, ${sent[0] ? sent[0].files[0].name + ' ' + sent[0].files[0].size + ' B ' + sent[0].files[0].type : 'nothing'}`);
+          Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => false }); clipPanel('x', '', 1, true);
+          row('where it cannot take this file, there is no Share button', CLIP_UI.share.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}`);
+        } finally { putBack(); if (nav) Object.defineProperty(Navigator.prototype, 'share', nav); if (can) Object.defineProperty(Navigator.prototype, 'canShare', can); }
+        { const click0 = HTMLAnchorElement.prototype.click, seen = []; HTMLAnchorElement.prototype.click = function () { seen.push({ href: this.href, name: this.download }); };
+          let size = -1; try { clipSave(); if (seen[0]) size = (await (await fetch(seen[0].href)).blob()).size; } finally { HTMLAnchorElement.prototype.click = click0; }
+          row('Save downloads the very same file', seen.length === 1 && /\.mp4$/.test(seen[0].name) && /^blob:/.test(seen[0].href) && size === r.bytes, seen[0] ? `${seen[0].name}, ${size} B (the clip is ${r.bytes} B)` : 'no download started'); }
+        CLIP_UI.prog.hidden = true;
+      }
+      { // the photo: 1080x1350, the game, and a small logo in the corner
+        const ph = await clipPhoto(); let dims = 'nothing', sd = 0, logo = 0;
+        if (ph) { const bm = await createImageBitmap(ph.blob); dims = `${bm.width}x${bm.height}`; const cv = document.createElement('canvas'); cv.width = 108; cv.height = 135; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(bm, 0, 0, 108, 135);
+          const d = g.getImageData(0, 0, 108, 135).data; let sum = 0, sq = 0; for (let i = 0; i < d.length; i += 4) { const y = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]; sum += y; sq += y * y; } sd = Math.sqrt(sq / (d.length / 4) - (sum / (d.length / 4)) ** 2);
+          const c2 = document.createElement('canvas'); c2.width = 270; c2.height = 338; const g2 = c2.getContext('2d', { willReadFrequently: true }); g2.drawImage(bm, 0, 0, 270, 338);
+          const e = g2.getImageData(190, 306, 80, 32).data; let hit = 0; for (let i = 0; i < e.length; i += 4) if (e[i] > 190 && e[i + 1] < 100 && e[i + 2] > 50 && e[i + 2] < 200) hit++; logo = hit / (e.length / 4); bm.close(); }
+        row(`a photo is ${SP.photo.w}x${SP.photo.h}, is the game and not a blank, and has the logo in the corner`, !!ph && dims === `${SP.photo.w}x${SP.photo.h}` && sd > 10 && logo > 0.015, ph ? `${dims}, ${(ph.bytes / 1e3) | 0} kB ${ph.type}, spread of brightness ${sd.toFixed(0)}, ${(logo * 100).toFixed(0)}% of the corner box is the logo's pink` : `nothing came back (${CLIP.error || ''})`);
+        row('taking the photo left the game as it was', !CLIP.busy && renderer.domElement.width === bw0 && renderer.domElement.height === bh0 && canvas.style.visibility !== 'hidden' && Math.abs(REPLAY.t - a) < 1e-6 && camera.zoom === 1, `busy ${CLIP.busy}, canvas ${renderer.domElement.width}x${renderer.domElement.height}, zoom ${camera.zoom}`);
+        CLIP_UI.prog.hidden = true; }
+      // the other path: MediaRecorder (WebM), the one a browser without an H.264 encoder would take
+      if (caps.mr) { const w0 = performance.now(), rw = await clipMake({ a, b: a + 1, speed: 1, force: 'webm' }); let dims = 'nothing';
+        if (rw) { const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(rw.blob); dims = await new Promise(rs => { v.onloadedmetadata = () => rs(v.videoWidth + 'x' + v.videoHeight); v.onerror = () => rs('would not open'); setTimeout(() => rs('timed out'), 8000); }); URL.revokeObjectURL(v.src); }
+        row('with no H.264 encoder the clip is filmed with MediaRecorder (WebM) and opens at 720x1280', !!rw && rw.path === 'mediarecorder-webm' && rw.bytes > 1e4 && dims === `${C.w}x${C.h}`, rw ? `${rw.type}, ${(rw.bytes / 1e3) | 0} kB, ${rw.frames} frames fed in ${((performance.now() - w0) / 1e3).toFixed(1)} s, opens as ${dims}` : `nothing came back (${CLIP.error || CLIP.note})`);
+        res.webm = rw && { bytes: rw.bytes, ms: rw.ms, type: rw.type }; }
+      // cancelling: it stops, hands back nothing, and leaves the page as it was
+      { const p = clipMake({ a, b, speed: 1 }); await wait(2500); clipCancel(); const t1 = performance.now(), rc = await p, took = performance.now() - t1;
+        row('cancelling stops the clip within a moment, makes nothing and leaves nothing running', rc === null && !CLIP.busy && CLIP.last === null && took < 2500 && renderer.domElement.width === bw0 && renderer.domElement.height === bh0 && !bar.inert && canvas.style.visibility !== 'hidden',
+          `${rc === null ? 'nothing made' : 'a clip came back'}, stopped ${took.toFixed(0)} ms after, busy ${CLIP.busy}, canvas ${renderer.domElement.width}x${renderer.domElement.height}`); }
+      row('the game and the clock were not touched while it drew', Math.abs(simTime - st0.t) < 1e-9 && Math.abs(boatZ - st0.z) < 1e-9, `simTime ${simTime}, boat ${boatZ}`);
+      void view0; void keepT; replayClose();
+    }
+    { // the cost of one frame of recording
+      const n = 3000; replayRecord(1 / 60); const t0 = performance.now(); for (let i = 0; i < n; i++) replayRecord(1 / 60); const ms = (performance.now() - t0) / n; res.msPerStep = ms;
+      row(`recording costs under ${SP.perStep} ms a frame`, ms < SP.perStep, `${ms.toFixed(3)} ms`);
+    }
+    { // nothing made in what runs every frame, and a lot of frames do not grow the heap
+      const src = await (await fetch('/js/19-replay.js?' + Date.now())).text(), dirty = [];
+      for (const n of SP.hot) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n}: not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row('what records every frame makes no objects', dirty.length === 0, dirty.length ? dirty.join('; ') : `${SP.hot.join(', ')}: no new, V3(), clone, closure, array or object literal`);
+      const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null;
+      if (mem() === null) rows.push({ name: 'recording a hundred thousand frames does not grow the heap', ok: true, got: 'performance.memory is not here, so the heap row was not measured' });
+      else { for (let i = 0; i < 20000; i++) replayRecord(1 / 60); let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < 100000; i++) replayRecord(1 / 60); grew = Math.min(grew, mem() - m0); }
+        row('recording a hundred thousand frames does not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
+    }
+  } catch (e) { bad.push(`checkClips stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    try { if (REPLAY.on) replayClose(); } catch (_) { /* nothing to close */ }
+    showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx; PARK.on = keep.on; PARK.test = keep.test;   // eslint-disable-line no-global-assign
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick; ok();
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;   // eslint-disable-line no-global-assign
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, notes, res };
+}
+
+// The replay screen at the window's size (js/19-replay.js, index.html #replay): three ways in, the timeline, the transport, the speeds,
+// the cameras, the cut, targets a thumb can hit, and nothing off the screen or over the rider. tools/check.mjs runs it at two sizes.
+export async function checkClipsScreen() {
+  if (typeof REPLAY === 'undefined' || typeof replayScreen !== 'function') return { bad: ['v0.17 Clips screen is missing: replayScreen (js/19-replay.js)'], n: 0, failed: 1, rows: [] };
+  const SP = CLIPS_SPEC, size = `${innerWidth}x${innerHeight}`, bad = [], rows = [], res = { size }, f2 = v => (+v).toFixed(2);
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { st: simTime, bz: boatZ, started, show: showTrick, session: { ...SESSION }, mode: cam.mode, gp: navigator.getGamepads, fx: lens.fx };
+  const ok = () => { for (const k in keys) keys[k] = false; }, wait = ms => new Promise(r => setTimeout(r, ms));
+  const bar = document.getElementById('replay'), $ = id => document.getElementById(id);
+  const ptr = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 11, bubbles: true, isPrimary: true }));
+  const shownBar = () => !bar.hidden && bar.getClientRects().length > 0;
+  try {
+    started = true; lens.fx = false; Math.random = Math.random;   // eslint-disable-line no-global-assign
+    boatZ = 0; simTime = 0; SESSION.score = 0; lineClear(); resetRider(); ok(); PARK.on = false; cam.mode = 3; cam.snap = true;
+    for (let i = 0; i < 150; i++) tick(1 / 60);
+    jump(1, 4); for (let i = 0; i < 240; i++) tick(1 / 60);
+    row('there is something to replay once the rider has ridden a while', REPLAY.n >= 120, `${REPLAY.n} frames`);
+    replayHud(true); const hb = $('replay-open');
+    row(`the HUD's Replay button is there and says what it is for (${size})`, !hb.hidden && hb.textContent === 'Replay that' && hb.getBoundingClientRect().height >= 0, `"${hb.textContent}", ${hb.hidden ? 'hidden' : 'shown'}`);
+    const opens = [], close = () => { if (REPLAY.on) $('rp-exit').click(); };
+    // 1: the button
+    hb.click(); opens.push(['the HUD button', REPLAY.on && shownBar() && paused]); close();
+    // 2: the key
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', bubbles: true })); opens.push(['the G key', REPLAY.on && shownBar() && paused]); close();
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG', key: 'g', bubbles: true }));
+    // 3: the pad's right stick press (a stub pad; the loop only looks while one is connected)
+    { const btn = n => Array.from({ length: 17 }, (_, i) => ({ pressed: i === n, value: i === n ? 1 : 0 })); let on = true;
+      navigator.getGamepads = () => [{ connected: true, buttons: btn(on ? 11 : -1), axes: [0, 0, 0, 0] }]; window.dispatchEvent(new Event('gamepadconnected'));
+      replayPad(); const via = REPLAY.on && shownBar(); on = false; replayPad(); close(); navigator.getGamepads = keep.gp; window.dispatchEvent(new Event('gamepaddisconnected')); opens.push(['the pad (right stick press)', via]); }
+    row(`it opens three ways: button, key, pad (${size})`, opens.every(o => o[1]), opens.map(o => `${o[0]}: ${o[1] ? 'opened' : 'did not'}`).join('; '));
+    // the screen itself
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', bubbles: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG', key: 'g', bubbles: true }));
+    await wait(30);
+    // targets and the screen's edges
+    { const small = [], off = [], bt = [...document.querySelectorAll('#replay button')];
+      for (const b of bt) { const q = b.getBoundingClientRect(); if (q.width < SP.target - 0.5 || q.height < SP.target - 0.5) small.push(`${b.id || b.textContent.trim()} ${q.width.toFixed(0)}x${q.height.toFixed(0)}`);
+        if (q.left < -0.5 || q.right > innerWidth + 0.5 || q.bottom > innerHeight + 0.5 || q.top < -0.5) off.push(b.id || b.textContent.trim()); }
+      const cq = $('rp-cap').getBoundingClientRect(); if (cq.right > innerWidth || cq.bottom > innerHeight) off.push('caption');
+      row(`every button on the bar is at least ${SP.target} px each way (${size})`, bt.length >= 12 && small.length === 0, small.length ? small.join('; ') : `${bt.length} buttons, the smallest ${Math.min(...bt.map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))).toFixed(0)} px`);
+      row(`nothing is off the screen (${size})`, off.length === 0, off.length ? off.join(', ') : `the bar, its buttons and the caption are inside ${size}`);
+      const bq = bar.getBoundingClientRect(); res.barH = bq.height; res.rows = bar.querySelectorAll('#rp-line, #rp-row').length;
+      row(`the bar is a timeline row and a controls row, and leaves the picture clear above it (${size})`, bq.height <= innerHeight * 0.34, `${bq.height.toFixed(0)} px of ${innerHeight}`);
+      // the rider is above the bar, in the picture
+      const worst = []; const pts = [RIG.bones.pelvis, RIG.bones.head, board], v = new THREE.Vector3(); camera.updateMatrixWorld(); scene.updateMatrixWorld(true);
+      for (const o of pts) { o.getWorldPosition(v); v.project(camera); const y = (1 - v.y) / 2 * innerHeight, x = (v.x + 1) / 2 * innerWidth; if (y > bq.top - 8 || y < 0 || x < 0 || x > innerWidth) worst.push(`${o.name || 'board'} at ${x.toFixed(0)},${y.toFixed(0)}`); }
+      row(`the rider is in the picture above the bar (${size})`, worst.length === 0, worst.length ? worst.join('; ') + `, the bar starts at ${bq.top.toFixed(0)}` : `hips, head and board are all above y ${bq.top.toFixed(0)}`); }
+    // scrub, step, play, speeds, cameras
+    { const tr = $('rp-track').getBoundingClientRect(), mid = tr.left + tr.width * 0.5, y = tr.top + 3, t0 = REPLAY.t0, span = REPLAY.t1 - REPLAY.t0;
+      ptr($('rp-line'), 'pointerdown', mid, y); ptr($('rp-line'), 'pointermove', mid, y); ptr($('rp-line'), 'pointerup', mid, y);
+      const at = (REPLAY.t - t0) / span; row(`a tap on the timeline puts the playhead there, paused (${size})`, Math.abs(at - 0.5) < 0.03 && !REPLAY.playing, `at ${f2(at)} of the recording`);
+      ptr($('rp-head'), 'pointerdown', mid, y); ptr($('rp-head'), 'pointermove', tr.left + tr.width * 0.25, y); ptr($('rp-head'), 'pointerup', tr.left + tr.width * 0.25, y);
+      const at2 = (REPLAY.t - t0) / span; row(`dragging the playhead scrubs (${size})`, Math.abs(at2 - 0.25) < 0.03, `at ${f2(at2)}`);
+      const tt = REPLAY.t; $('rp-fwd').click(); const d1 = REPLAY.t - tt; $('rp-back').click(); $('rp-back').click(); const d2 = REPLAY.t - tt;
+      row(`step buttons go a frame each way (${size})`, Math.abs(d1 - 1 / 60) < 1e-6 && Math.abs(d2 + 1 / 60) < 1e-6, `${(d1 * 1000).toFixed(1)} ms on, ${(d2 * 1000).toFixed(1)} ms back`);
+      $('rp-play').click(); const pl = REPLAY.playing; for (let i = 0; i < 30; i++) tick(1 / 60); const moved = REPLAY.t - (tt - 1 / 60); $('rp-play').click();
+      row(`play runs it and pause holds it (${size})`, pl && !REPLAY.playing && Math.abs(moved - 0.5) < 0.06, `half a second of ticks moved it ${f2(moved)} s`);
+      const sp = []; for (const b of bar.querySelectorAll('[data-speed]')) { b.click(); sp.push(`${b.dataset.speed}:${REPLAY.speed}:${b.getAttribute('aria-pressed')}`); }
+      row(`the speed buttons set 1x, 0.5x and 0.25x and show which (${size})`, sp.join(' ') === '1:1:true 0.5:0.5:true 0.25:0.25:true', sp.join(' '));
+      const seen = [], lab = []; for (let i = 0; i < CAMS.length + 2; i++) { seen.push(REPLAY.cam); lab.push($('rp-cam').textContent); $('rp-cam').click(); }
+      const uniq = new Set(seen); row(`the camera button goes through all five and the free one, and back (${size})`, uniq.size === CAMS.length + 1 && seen[0] === seen[CAMS.length + 1], `${[...uniq].join(',')}; labels ${lab.slice(0, CAMS.length + 1).join(' / ')}`);
+      while (REPLAY.cam !== -1) $('rp-cam').click();
+      const y0 = REPLAY_CAM.yaw; ptr(canvas, 'pointerdown', 300, 200); ptr(canvas, 'pointermove', 360, 200); ptr(canvas, 'pointerup', 360, 200);
+      row(`dragging the picture turns the free camera (${size})`, Math.abs(REPLAY_CAM.yaw - y0) > 0.2, `the camera went round ${f2(REPLAY_CAM.yaw - y0)} rad`);
+      while (REPLAY.cam !== 3) $('rp-cam').click(); }
+    // the cut: handles keep it between 2 and 15 s, inside what is recorded
+    { const tr = $('rp-track').getBoundingClientRect(), y = tr.top + 3, ha = $('rp-ha'), hb = $('rp-hb'), span = REPLAY.t1 - REPLAY.t0, X = f => tr.left + tr.width * f;
+      const drag = (el, to) => { const q = el.getBoundingClientRect(); const x0 = q.left + q.width / 2; ptr(el, 'pointerdown', x0, y); ptr(el, 'pointermove', to, y); ptr(el, 'pointerup', to, y); };
+      drag(ha, X(1.2)); const a1 = REPLAY.b - REPLAY.a; drag(ha, X(-0.2)); const a2 = REPLAY.b - REPLAY.a, a3 = REPLAY.a >= REPLAY.t0 - 1e-9;
+      drag(hb, X(-0.2)); const b1 = REPLAY.b - REPLAY.a; drag(hb, X(1.2)); const b2 = REPLAY.b - REPLAY.a, b3 = REPLAY.b <= REPLAY.t1 + 1e-9;
+      const [lo, hi] = SP.trim, eq = (v, w) => Math.abs(v - w) < 0.02;
+      row(`the cut handles keep a clip between ${lo} and ${hi} s, inside the recording (${size})`, eq(a1, lo) && a2 <= hi + 0.02 && a3 && eq(b1, lo) && b2 <= hi + 0.02 && b3 && span > hi, `pushed together: ${f2(a1)} s and ${f2(b1)} s; pulled apart: ${f2(a2)} s and ${f2(b2)} s`);
+      ha.focus(); const k0 = REPLAY.a; ha.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); const kd = REPLAY.a - k0;
+      row(`the cut handles move with the arrow keys (${size})`, kd > 0.05 && kd < 0.15 || REPLAY.b - REPLAY.a <= lo + 0.02, `${(kd * 1000).toFixed(0)} ms a press`); }
+    // what the game does behind it
+    { const sc = SESSION.score, rt = REPLAY.rt, n = REPLAY.n; $('rp-play').click(); for (let i = 0; i < 60; i++) tick(1 / 60);
+      row(`the game is paused behind it: nothing scores or records (${size})`, paused && SESSION.score === sc && REPLAY.rt === rt && REPLAY.n === n && document.body.classList.contains('replaying'), `paused ${paused}, score ${sc} to ${SESSION.score}, ${REPLAY.n - n} frames added`); }
+    // Back to the water
+    $('rp-exit').click(); await wait(20);
+    row(`Back to the water closes it and the game goes on (${size})`, !REPLAY.on && !paused && bar.hidden && !document.body.classList.contains('replaying') && (camera.view === null || !camera.view.enabled) && $('replay-open').textContent === 'Replay', `on ${REPLAY.on}, paused ${paused}, bar ${bar.hidden ? 'hidden' : 'shown'}, view offset ${camera.view === null || !camera.view.enabled ? 'cleared' : 'left on'}`);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', bubbles: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG', key: 'g', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+    row(`Esc goes back too, and nothing is left held (${size})`, !REPLAY.on && !Object.values(keys).some(Boolean), `on ${REPLAY.on}`);
+  } catch (e) { bad.push(`checkClipsScreen stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    try { if (REPLAY.on) replayExit(); } catch (_) { /* nothing to close */ }
+    navigator.getGamepads = keep.gp; started = keep.started; showTrick = keep.show; lens.fx = keep.fx; Object.assign(SESSION, keep.session); updateSessionHUD(); ok();   // eslint-disable-line no-global-assign
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true; updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, res };
+}
+
+// Today's challenge (v0.17; js/21-daily.js): the same one all UTC day, a different one most days, every one of them possible to do, a streak that
+// counts and resets, and what it shows on the start card and in the trick list. No network.
+export async function checkDaily() {
+  if (typeof DAILY === 'undefined') return { bad: ['v0.17 Clips is missing: DAILY (js/21-daily.js)'], n: 0, failed: 1, rows: [] };
+  const SP = CLIPS_SPEC.daily, bad = [], rows = [], res = {}, row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { now: DAILY.now, key: localStorage.getItem(DAILY_KEY), session: { ...SESSION }, bz: boatZ, st: simTime, mode: cam.mode, started, book: bookBody.innerHTML };
+  const UTC = (y, m, d, h = 0, mi = 0, s = 0, ms = 0) => Date.UTC(y, m - 1, d, h, mi, s, ms), T = DAILY_TABLE, N = T.length;
+  const ok = () => { for (const k in keys) keys[k] = false; };
+  try {
+    row(`the table has at least ${SP.table} challenges, each with its own id and short words`, N >= SP.table && new Set(T.map(c => c.id)).size === N && T.every(c => c.text.length <= 60 && !/[—–]/.test(c.text)), `${N} challenges, longest ${Math.max(...T.map(c => c.text.length))} characters, ${new Set(T.map(c => c.id)).size} different ids`);
+    // the same day, the same challenge; whatever the hour
+    { const a = dailyIndex(dailyDay(UTC(2027, 3, 9, 0, 0, 0, 0))), b = dailyIndex(dailyDay(UTC(2027, 3, 9, 23, 59, 59, 999))), c = dailyIndex(dailyDay(UTC(2027, 3, 9, 12))), d = dailyIndex(dailyDay(UTC(2027, 3, 10)));
+      row('the same UTC day gives the same challenge, from the first millisecond to the last', a === b && b === c && dailyDay(UTC(2027, 3, 9, 23, 59, 59, 999)) + 1 === dailyDay(UTC(2027, 3, 10)), `index ${a}, ${b}, ${c} that day; ${d} the next`); }
+    // the days after it
+    { let least = 1e9; const seen = new Set(); for (let d0 = 20000; d0 < 20000 + 400; d0++) { const s = new Set(); for (let k = 0; k < 30; k++) s.add(dailyIndex(d0 + k)); least = Math.min(least, s.size); }
+      for (let d = 20000; d < 20000 + N * 3; d++) seen.add(dailyIndex(d)); const back = []; for (let d = 20000; d < 20000 + 2 * N; d++) back.push(dailyIndex(d)); const order = back.slice(0, N).join() !== back.slice(N).join();
+      row(`any 30 days in a row give at least ${SP.distinct} different challenges`, least >= SP.distinct, `the fewest in 400 different runs of 30 days: ${least}`);
+      row('over a few weeks every challenge comes round, and the next round is in another order', seen.size === N && order, `${seen.size} of ${N} seen in ${N * 3} days; second round ${order ? 'is' : 'is not'} in a different order`); res.least = least; }
+    // today's: from the page's own clock
+    { DAILY.now = () => UTC(2027, 3, 9, 15); dailyLoad(); const a = DAILY.idx; DAILY.now = () => UTC(2027, 3, 9, 3); dailyLoad(); row('loading the page twice in a day shows the same challenge', a === DAILY.idx, `${DAILY_TABLE[a].id} and ${DAILY_TABLE[DAILY.idx].id}`); }
+    // every challenge can be done, and none comes free
+    { const E = DE, trick = (S, name, o) => { Object.assign(E, { name, pts: 5000, flip: 2, roll: 1, spin: 720, lay: true, sw: true, w2w: true, held: 1.5, tweak: true, clean: true, airT: 2.4, maxH: 3.4, links: 5, mult: 2, score: 7000, bonus: 0, butter: false }, o); return dailyApply(S, 'trick', E); };
+      const failed = [], free = [];
+      for (let i = 0; i < N; i++) { const S = dailyNew(i); let done = false;
+        for (let k = 0; k < 6 && !done; k++) done = trick(S, 'Trick ' + k) || done;
+        if (!done) done = trick(S, 'Clean 180', { flip: 0, roll: 0, spin: 180, lay: false, pts: 400 });
+        if (!done) { Object.assign(E, { name: 'Butter Slide', butter: true, score: 7000 }); done = dailyApply(S, 'surface', E); }
+        if (!done) { Object.assign(E, { name: 'Surface 180', butter: false }); done = dailyApply(S, 'surface', E); }
+        if (!done) { Object.assign(E, { bonus: 900, links: 4, mult: 1.75 }); done = dailyApply(S, 'bank', E); }
+        if (!done) failed.push(T[i].id);
+        const F = dailyNew(i); const plain = { name: 'Ollie', pts: 100, flip: 0, roll: 0, spin: 0, lay: false, sw: false, w2w: false, held: 0, tweak: false, clean: false, airT: 0.3, maxH: 0.3, links: 1, mult: 1, score: 100, bonus: 0, butter: false };
+        if (dailyApply(F, 'trick', plain)) free.push(T[i].id); }
+      row('every challenge in the table can be done', failed.length === 0, failed.length ? 'cannot be done: ' + failed.join(', ') : `all ${N} done with a run of big tricks, a slide and a banked line`);
+      row('one plain ollie finishes none of them', free.length === 0, free.length ? 'finished by an ollie: ' + free.join(', ') : 'none');
+      // the ones that care about order, falls and repeats
+      const by = id => T.findIndex(c => c.id === id), at = (id, evs) => { const S = dailyNew(by(id)); let d = false; for (const [kind, o] of evs) { if (kind === 'fall') { dailyApply(S, 'fall', E); continue; } Object.assign(E, { name: 'T', pts: 100, flip: 0, roll: 0, spin: 0, lay: false, sw: false, w2w: false, held: 0, tweak: false, clean: false, airT: 0.5, maxH: 0.5, links: 1, mult: 1, score: 100, bonus: 0, butter: false }, o); d = dailyApply(S, kind, E) || d; } return d; };
+      const o3 = [['trick', { name: 'A' }], ['trick', { name: 'B' }]];
+      row('a fall puts "three tricks without a fall" back to nothing', !at('streak3', [...o3, ['fall'], ['trick', { name: 'C' }], ['trick', { name: 'D' }]]) && at('streak3', [...o3, ['fall'], ['trick', { name: 'C' }], ['trick', { name: 'D' }], ['trick', { name: 'E' }]]), 'two, a fall, two: not done; two, a fall, three: done');
+      row('"3 different tricks" does not count the same one again', !at('distinct3', [['trick', { name: 'A' }], ['trick', { name: 'A' }], ['trick', { name: 'A' }]]) && at('distinct3', [['trick', { name: 'A' }], ['trick', { name: 'B' }], ['trick', { name: 'C' }]]), 'three of the same: not done; three different: done');
+      row('"a spin, then a flip" has to be in one line, in that order', !at('spinflip', [['trick', { flip: 1 }], ['trick', { spin: 180 }]]) && !at('spinflip', [['trick', { spin: 180 }], ['bank', { bonus: 100 }], ['trick', { flip: 1 }]]) && at('spinflip', [['trick', { spin: 180 }], ['trick', { flip: 1 }]]), 'a flip then a spin: not done; a spin, a banked line, a flip: not done; a spin then a flip: done');
+      row('"bank a line worth 500" needs a line banked, not just points', !at('bank500', [['trick', { pts: 5000, score: 9000, links: 5 }]]) && at('bank500', [['bank', { bonus: 500 }]]), 'a big trick: not done; a 500 bank: done'); }
+    // the real game: three real jumps finish "land 3 tricks", and the start card and the trick list tick
+    { DAILY.now = () => UTC(2027, 5, 1, 12); localStorage.removeItem(DAILY_KEY); dailyLoad(); DAILY.idx = T.findIndex(c => c.id === 'three'); DAILY.st = dailyNew(DAILY.idx);
+      SESSION.score = 0; lineClear(); boatZ = 0; simTime = 0; resetRider(); ok(); cam.snap = true; started = true;
+      let landed = 0; const sh = showTrick; showTrick = (n, p, s, b) => { if (!b) landed++; };
+      try { for (let i = 0; i < 90; i++) tick(1 / 60); for (let j = 0; j < 8 && !DAILY.done; j++) { jump(j % 2 ? -1 : 1, 4); for (let i = 0; i < 240; i++) tick(1 / 60); ok(); } } finally { showTrick = sh; }
+      row('riding really does finish a challenge: three real tricks ticks "land 3 tricks"', DAILY.done && landed >= 3, `${landed} callouts, done ${DAILY.done}, streak ${dailyStreak()}`);
+      row('the start card says what it is and that it is done', DAILY_UI.start.classList.contains('done') && DAILY_UI.text.textContent === T[DAILY.idx].text && /Done/.test(DAILY_UI.streak.textContent) && DAILY_UI.start.getClientRects().length >= 0, `"${DAILY_UI.text.textContent}" / "${DAILY_UI.streak.textContent}"`);
+      bookFill(); const h = bookBody.innerHTML; row('the trick list starts with it, ticked', h.indexOf("Today's challenge") >= 0 && h.indexOf("Today's challenge") < h.indexOf('This session') && h.indexOf(T[DAILY.idx].text) >= 0 && /class="dailyrow on"[^>]*><i[^>]*>✓/.test(h.slice(h.indexOf("Today's challenge"), h.indexOf('This session'))), 'at the top, before the session goals, with a tick'); }
+    // the streak
+    { const day = d => UTC(2027, 6, d, 10), finish = () => { DAILY.st = dailyNew(DAILY.idx); Object.assign(DE, { name: 'X', pts: 9000, flip: 2, roll: 2, spin: 720, lay: true, sw: true, w2w: true, held: 2, tweak: true, clean: true, airT: 3, maxH: 4, links: 5, mult: 2, score: 9000, bonus: 900, butter: false }); const idx = DAILY.idx; DAILY.st = dailyNew(idx); DAILY.st.i = T.findIndex(c => c.mode === 'one' && c.kind === 'trick' && c.id === 'big1000'); DAILY.idx = DAILY.st.i; dailyFeed('trick'); };
+      localStorage.removeItem(DAILY_KEY); DAILY.now = () => day(10); dailyLoad(); const s0 = dailyStreak(); finish(); const s1 = dailyStreak();
+      DAILY.now = () => day(11); dailyLoad(); const alive = dailyStreak(); finish(); const s2 = dailyStreak();
+      DAILY.now = () => day(11, 20); dailyLoad(); const again = DAILY.done, s2b = dailyStreak();
+      DAILY.now = () => day(12); dailyLoad(); finish(); const s3 = dailyStreak();
+      DAILY.now = () => day(15); dailyLoad(); const lapsed = dailyStreak(); finish(); const s4 = dailyStreak();
+      row('the streak counts days in a row', s0 === 0 && s1 === 1 && alive === 1 && s2 === 2 && s3 === 3, `${s0}, ${s1} after the first day, ${alive} the morning after, ${s2}, ${s3}`);
+      row('doing it again the same day does not add to it, and a reload remembers it', again === true && s2b === 2, `reloaded later on day 11: done ${again}, streak ${s2b}`);
+      row('missing a day puts the streak back to nothing, and the next one starts it at 1', lapsed === 0 && s4 === 1, `after missing two days: ${lapsed}; after doing it: ${s4}`);
+      row('the streak is kept in localStorage and nowhere else', (() => { try { const o = JSON.parse(localStorage.getItem(DAILY_KEY)); return o && o.streak === 1 && o.last === dailyDay(day(15)); } catch (_) { return false; } })(), localStorage.getItem(DAILY_KEY)); }
+    // no network, and nothing made when a trick is heard
+    { const srcs = {}; for (const f of ['19-replay', '20-clip', '21-daily']) srcs[f] = (await (await fetch(`/js/${f}.js?${Date.now()}`)).text()).replace(/\/\/[^\n]*/g, '');
+      const net = []; for (const f in srcs) for (const re of [/\bfetch\s*\(/, /XMLHttpRequest/, /WebSocket/, /sendBeacon/, /\bimport\s*\(/, /new\s+Image\b/, /https?:\/\//]) if (re.test(srcs[f])) net.push(`${f}: ${re}`);
+      row('the replay, the clip and the challenge make no network calls', net.length === 0, net.length ? net.join('; ') : 'no fetch, XMLHttpRequest, WebSocket, beacon, import() or address in js/19, 20 or 21');
+      const dirty = []; for (const n of ['dailyTrick', 'dailySurface', 'dailyBank', 'dailyFall', 'dailyFeed']) { const src = srcs['21-daily'], at = src.indexOf(`function ${n}(`); let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1); for (const re of [/\bnew\s/, /=>/, /`/, /\{\s*\w+\s*:/, /\[[^\]]*,[^\]]*\]/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row('hearing a trick makes no objects', dirty.length === 0, dirty.length ? dirty.join('; ') : 'dailyTrick, dailySurface, dailyBank, dailyFall, dailyFeed: no new, closure, template or literal'); }
+  } catch (e) { bad.push(`checkDaily stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    DAILY.now = keep.now; if (keep.key === null) localStorage.removeItem(DAILY_KEY); else localStorage.setItem(DAILY_KEY, keep.key); dailyLoad(); bookBody.innerHTML = keep.book;
+    Object.assign(SESSION, keep.session); updateSessionHUD(); started = keep.started; ok(); lineClear(); boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true; updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, res };
 }

@@ -14,6 +14,7 @@ function onDown(code){
   if(code==='KeyM')setMuted(!muted);
   if(code==='KeyN')djNext();
   if(code==='KeyT')openBook();   // the trick list (js/16-main.js)
+  if(code==='KeyU')openRider();  // the Rider screen (js/18-rider-look.js)
   if(code==='KeyB')djPrev();
   if(code==='KeyP'){ if(qualityAuto){qualityAuto=false;setQuality(2);} else if(quality>0){setQuality(quality-1);} else {qualityAuto=true;setQuality(2);} qualityTimer=0; }
 }
@@ -24,10 +25,11 @@ function onUp(code){
 addEventListener('keydown',e=>{
   // with Settings open the dialog has the keyboard (arrows move sliders, Esc closes); only the music keys and mute pass
   if(settingsEl.open){ if(!e.repeat && ['KeyM','KeyN','KeyB'].includes(e.code))onDown(e.code); return; }
+  if(riderEl.open){ if(!e.repeat && e.code==='KeyU'){ e.preventDefault(); riderEl.close(); } return; }   // the Rider screen: U or Esc shuts it
   if(bookEl.open){ if(!e.repeat && e.code==='KeyT'){ e.preventDefault(); bookEl.close(); } return; }   // the trick list has the keyboard too: T or Esc shuts it
   if(e.code==='Escape'){ e.preventDefault(); if(!e.repeat && begin())openSettings(); return; }   // preventDefault, or this same Esc closes it again
   if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault(); if(e.repeat)return; keys[e.code]=true; begin(); onDown(e.code); });
-addEventListener('keyup',e=>{ keys[e.code]=false; if(!settingsEl.open&&!bookEl.open)onUp(e.code); });
+addEventListener('keyup',e=>{ keys[e.code]=false; if(!settingsEl.open&&!bookEl.open&&!riderEl.open)onUp(e.code); });
 addEventListener('blur',()=>{ for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; });
 document.getElementById('go').addEventListener('click',begin);
 canvas.addEventListener('pointerdown',()=>{ if(started)canvas.focus(); });
@@ -68,6 +70,7 @@ function pollGamepad(){
   R.grabHeld.Melon=R.grabHeld.Melon||b(4); R.grabHeld.Indy=R.grabHeld.Indy||b(5); R.grabHeld.Nose=R.grabHeld.Nose||b(6); R.grabHeld.Tail=R.grabHeld.Tail||b(7);
   if(b(3)&&!gpPrevButtons[3])cycleCam();
   if(b(12)&&!gpPrevButtons[12])openBook();   // D-pad up: the trick list (not Select: the probe uses that as a neutral press)
+  if(b(13)&&!gpPrevButtons[13])openRider();  // D-pad down: the Rider screen
   if(started&&b(15)&&!gpPrevButtons[15])djNext();
   if(started&&b(14)&&!gpPrevButtons[14])djPrev();
   if(b(9)&&!gpPrevButtons[9]&&!fade.active)fadeOut(()=>resetRider());
@@ -313,10 +316,11 @@ function pollPadFlick(){
   const y=padB(gp,3), nx=padB(gp,15), pv=padB(gp,14), rs=padB(gp,9), sel=padB(gp,12);
   if(y&&!padPrev[3])cycleCam();
   if(sel&&!padPrev[12])openBook();   // D-pad up: the trick list
+  const dn=padB(gp,13); if(dn&&!padPrev[13])openRider();   // D-pad down: the Rider screen
   if(started&&nx&&!padPrev[15])djNext();
   if(started&&pv&&!padPrev[14])djPrev();
   if(rs&&!padPrev[9]&&!fade.active)fadeOut(padReset);
-  padPrev[3]=y?1:0; padPrev[15]=nx?1:0; padPrev[14]=pv?1:0; padPrev[9]=rs?1:0; padPrev[12]=sel?1:0;
+  padPrev[3]=y?1:0; padPrev[15]=nx?1:0; padPrev[14]=pv?1:0; padPrev[9]=rs?1:0; padPrev[12]=sel?1:0; padPrev[13]=dn?1:0;
   PG.steer=-lsx; PG.vert=-lsy;
   return PG;
 }
