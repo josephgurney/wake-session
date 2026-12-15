@@ -106,6 +106,9 @@ if (boot === 'ok') {
   await page.evaluate(() => { PRB.freeze(true); const T = window.__tick; window.tick = dt => window.__quiet(() => T(dt)); });
   out.info.buildMs = await page.evaluate(() => PRB.build());
   out.info.render = await page.evaluate(() => { const r = PRB.render(1); return { calls: r.calls, triangles: r.triangles, quality: r.quality }; });
+  // v0.15's park first, with the course on; it switches the course off when it is done (PARK.on = false), so everything below
+  // rides the open lake exactly as v0.14 did
+  await run('checkPark', () => PRB.checkPark());
   await run('checkWake', () => PRB.checkWake());
   await run('checkScoring', () => PRB.checkScoring());
   await run('checkWakeGPU', () => PRB.checkWakeGPU());

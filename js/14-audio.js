@@ -32,6 +32,7 @@ function initAudio(){
 const SND={
   hiss:0.2, hissLo:2400, hissEdge:1500, hissLoad:1900, hissPan:0.7,   // the edge hiss: its gain at a full edge on a loaded line; its band's centre (Hz) flat, plus this at full edge, plus this with the line loaded; how far to one side
   scrub:0.2,                       // the slide scrub with the board square at the boat's speed
+  slide:0.16, knock:[0.12,0.4],    // a slide along a feature (plastic on plastic, higher and harder than the water's scrub); the knock of the board on or off one, softest to hardest
   creak:1.0, creakLo:1.1, creakHi:1.5, creakFor:0.9,   // the rope's creak: its gain at creakHi body weights on the line; nothing below creakLo; how long a held load goes on creaking (s)
   slap:[0.14,0.4], thump:0.26, thumpLo:3.5,   // the board's slap, softest to hardest landing; the thump under a heavy one, from thumpLo m/s into the water
   twang:[0.05,0.3], twangLo:0.15, twangHi:2,   // the line snapping tight: softest to hardest, by the speed it closed at (m/s)
@@ -40,7 +41,7 @@ const SND={
 };
 function buildAudio(ctx,dest){
   const A={ctx, was:null, lastL:null, taut:true, slackT:0, whipped:false, vy:0, hiss:0, hissHz:SND.hissLo, pan:0, scrub:0, creak:0, creakLeft:1,
-    spray:0, wind:0, wash:0.05, engine:0.05, tSplash:-1, tSlap:-1, tThump:-1, tTwang:-1, tWhip:-1};
+    spray:0, wind:0, wash:0.05, engine:0.05, slide:0, onF:false, tKnock:-1, tSplash:-1, tSlap:-1, tThump:-1, tTwang:-1, tWhip:-1};
   const gain=(v,to)=>{ const g=ctx.createGain(); g.gain.value=v; if(to)g.connect(to); return g; };
   const filt=(type,hz,q,to)=>{ const f=ctx.createBiquadFilter(); f.type=type; f.frequency.value=hz; f.Q.value=q; f.connect(to); return f; };
   const osc=(type,hz,to)=>{ const o=ctx.createOscillator(); o.type=type; o.frequency.value=hz; o.connect(to); o.start(); return o; };
@@ -72,6 +73,9 @@ function buildAudio(ctx,dest){
   A.hissF=filt('bandpass',SND.hissLo,0.7,A.hissG); nEdge.connect(A.hissF);
   // the slide scrub: lower and rougher, its level wandering with the slow noise
   A.scrubG=gain(0,fx); const grain=gain(1,A.scrubG); slow.connect(gain(1.1,grain.gain)); A.scrubF=filt('bandpass',620,1.1,grain); nEdge.connect(A.scrubF);
+  // the slide along a feature: bright and thin, wandering with the slow noise; the knock: a short low note over a click of noise
+  A.slideG=gain(0,fx); const grain2=gain(1,A.slideG); slow.connect(gain(0.9,grain2.gain)); A.slideF=filt('bandpass',1250,2.2,grain2); nEdge.connect(A.slideF);
+  A.knockG=gain(0,fx); A.knockF=filt('bandpass',520,1.4,A.knockG); nHit.connect(A.knockF); A.knockO=osc('sine',150,A.knockG);
   // the creak: a slow sawtooth is a string of ticks, and a narrow band makes each one ring: fibres letting go under load
   A.creakG=gain(0,fx); A.creakF=filt('bandpass',820,7,A.creakG); A.creakO=osc('sawtooth',22,A.creakF); slow.connect(gain(7,A.creakO.frequency));
   // the one-shots, each a voice waiting at zero
@@ -124,6 +128,12 @@ function sndWhip(A,k){
 }
 // The game's own call (js/11-game.js: a landing, by how hard; a fall, always 1). A fall's is scaled here by the speed
 // the rider went in at: over the water, and down (a landing that failed has its downward speed in R.lastLanding).
+// The board knocking on or off a feature, by the speed it met it at (m/s): hollow plastic, short.
+function sndKnock(A,v){
+  const k=clamp(v/6,0,1), t=A.ctx.currentTime; if(t-A.tKnock<0.08)return; A.tKnock=t;
+  A.knockF.frequency.value=480+260*k; A.knockO.frequency.value=130+50*k;
+  sndEnv(A,A.knockG,lerp(SND.knock[0],SND.knock[1],k),0.002,0.035+0.03*k);
+}
 function playSplash(vol){
   const A=AU; if(!A)return;
   if(R.state!=='bail'||R.bailT!==0){ sndSplash(A,vol,-1); return; }
@@ -136,7 +146,8 @@ function updateAudio(dt){
   const dBoat=camera.position.distanceTo(boat.position); const eng=clamp(1.6/(1+dBoat*0.08),0.05,0.5)*(1-0.35*dj.glow); // the tower speakers drown out some of the drone
   A.engineG.gain.value=A.engine=damp(A.engine,eng,6,dt);
   A.engineOsc[0].frequency.value=58+Math.sin(simTime*3)*0.8; A.engineOsc[1].frequency.value=116.5+Math.sin(simTime*3)*1.6;
-  A.sprayG.gain.value=A.spray=damp(A.spray,riding?(0.03+edge*0.22)*spd:0,8,dt);
+  const onF=riding&&R.on>=0;   // on a feature: no water under the board
+  A.sprayG.gain.value=A.spray=damp(A.spray,riding&&!onF?(0.03+edge*0.22)*spd:0,8,dt);
   A.windG.gain.value=A.wind=damp(A.wind,st==='air'?0.07:0,6,dt);
   A.washG.gain.value=A.wash=damp(A.wash,riding?0.06:0.02,4,dt);
   // ---- what follows the ride: nothing riding flat on a calm line, and nothing while Settings holds the ride still
@@ -149,7 +160,8 @@ function updateAudio(dt){
     const e=camera.matrixWorld.elements, yaw=R.boardYaw, side=R.steer>0?-1:R.steer<0?1:0;
     A.hissP.pan.value=A.pan=damp(A.pan,clamp((Math.cos(yaw)*e[0]-Math.sin(yaw)*e[2])*side,-1,1)*SND.hissPan,6,dt); }
   // the slide scrub: the board across the flow, and a little for a pressed end ploughing
-  A.scrubG.gain.value=A.scrub=damp(A.scrub,live?SND.scrub*clamp(across+0.3*Math.abs(R.press),0,1)*pw:0,10,dt);
+  A.scrubG.gain.value=A.scrub=damp(A.scrub,live&&!onF?SND.scrub*clamp(across+0.3*Math.abs(R.press),0,1)*pw:0,10,dt);
+  A.slideG.gain.value=A.slide=damp(A.slide,live&&onF?SND.slide*clamp(0.45+across+0.3*Math.abs(R.press),0,1)*pw:0,10,dt);
   // the creak: only near the top of a hard cut, quicker the more is on the line. A line has only so much creak in it:
   // held at that load it settles (creakLeft runs out in SND.creakFor seconds) and creaks again once it has been eased
   const ck=live?smoothstep(SND.creakLo,SND.creakHi,load):0;
@@ -159,8 +171,9 @@ function updateAudio(dt){
   if(A.was===null){ A.was=st; A.lastL=R.lastLanding; A.taut=true; }
   // the board came down (R.lastLanding is a new one each time): the slap, and the thump under a heavy one, whether or not it was ridden away
   const L=R.lastLanding, landed=L!==A.lastL&&!!L; A.lastL=L;
-  if(landed){ sndSlap(A,L.vn); sndThump(A,L.vn); }
+  if(landed){ if(onF)sndKnock(A,L.vn); else sndSlap(A,L.vn); sndThump(A,L.vn); }
   else if(st==='bail'&&A.was==='air')sndThump(A,-A.vy);   // or the body did, without the board
+  if(onF!==A.onF){ if(!landed)sndKnock(A,Math.max(0.8*sp*0.4,0.5)); A.onF=onF; }   // up onto a feature, or off it onto the water: a knock
   // the line: slack for a moment, then tight again
   if(st==='bail'){ A.taut=true; A.slackT=0; }
   else if(R.ropeTaut){

@@ -125,6 +125,13 @@ const HOW={
   slide:['On flat water, hold Q or E until the board is past square, then let go','Swipe your right thumb straight across and lift','Hold Tantrum or Front flip until the board is past square, then let go','Push the right stick left or right until the board is past square, then let go','Push the right stick left or right until the board is past square, then let go'],
   slide2:['Hold Q or E past square, let go, and press it again as the board comes round','Swipe straight across twice','Hold Tantrum past square, let go, and press it again as the board comes round','Push the right stick across past square, let go, and push again as the board comes round','Push the right stick across past square, let go, and push again as the board comes round'],
   butter:['Hold Q or E and keep the board square to the boat for a second','Swipe straight across and keep your thumb down for a second','Hold Tantrum or Front flip and keep the board square for a second','Hold the right stick across and keep the board square for a second','Hold the right stick across and keep the board square for a second'],
+  park5050:'Ride up the end of a box, rail or pipe in line with it and stay on it to the far end',
+  parkboard:'Ride onto a box or rail and slide the board square to it, and keep it square the whole way down',
+  parklip:'Ollie across a box or rail from the side, turn the board square on the way down and land with the nose pointing the way you are going',
+  parknose:'Slide a box or rail with the weight over the nose end, held down for the length of it',
+  parktail:'Slide a box or rail with the weight over the tail end, held down for the length of it',
+  parktransfer:'Take off the kicker and land on a box, rail or pipe, not the water',
+  parkgap:'Fly over a box, rail or pipe, from a kicker or an ollie, and land past it'
 };
 // one trick's line for hands v (0 keys, 1 touch on Flick, 2 touch on Simple, 3 a gamepad on Flick, 4 a gamepad on Simple)
 function howLine(b,v){
@@ -196,7 +203,7 @@ function tick(dt){
   waterFar.position.set(camera.position.x,-0.02,camera.position.z);
   const hw=waterNear.geometry.userData.half; waterFar.material.uniforms.uNearRect.value.set(waterNear.position.x,waterNear.position.z,hw[0]-1,hw[1]-1);
   sky.position.copy(camera.position); hills.position.set(camera.position.x,0,camera.position.z);
-  shore.position.z=Math.round(camera.position.z/LAND_P)*LAND_P;
+  shore.position.z=Math.round(camera.position.z/LAND_P)*LAND_P; parkUpdate();
   skyUniforms.uTime.value=simTime;
   treeUniforms.uTime.value=simTime; updateTreeLod();
   for(const m of [waterNear.material,waterFar.material]){ m.uniforms.uTime.value=simTime; m.uniforms.uBoat.value.set(0,0,boatZ-STERN_OFF); m.uniforms.uWakePh.value=wakePh(boatZ); }

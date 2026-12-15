@@ -303,3 +303,18 @@ function surfaceNormal(x,z,boatZ,t,out){
   const hz=(waterAt(x,z-e,boatZ,t)-waterAt(x,z+e,boatZ,t))/(2*e);
   return out.set(hx,1,hz).normalize();
 }
+
+// ---------- the park (js/17-park.js): floating features on the boat lake ----------
+// Sizes are metres. A feature is a height over the water along its length (s) and across it (d): a ramp up at each end of
+// a box, rail or pipe, a plateau, and a kicker that is all ramp with a drop behind the lip.
+const PARK_PERIOD=100, PARK_Z0=90;   // the course repeats every 100 m of lake, and starts 90 m up it so the first runs never see it
+const PARK_STEP=0.06;     // the most the water-level rider can ride up onto: higher is a wall (a fall), lower is a ramp
+const PARK_DROP=0.10;     // a surface that falls away more than this in one physics step (a lip, a side) throws the rider
+const PARK_RAMP=2.4;      // the ramp at each end of a box, rail or pipe, 0.4 m high over 2.4 m: about 1.6 m/s at 9.4
+const PARK_SUPPORT=[0.05,0.30];   // how much of the board hangs past a feature's own half width, in line and square to it
+const PARK_CASE={kicker:5.5,box:6.5,rail:6.5,pipe:6.5};   // closing speed onto a feature (m/s) past which it is a fall
+const PARK_TOE=0.15;      // the lowest part of a ramp follows the water under it, so the toe is no step
+const PARK_LOW=0.004;     // a feature's top no higher than this over the water is not there
+const PARK_CAM=0.35;   // the lens stays this far over a feature's top
+const PARK_SIT=0.12, PARK_ARMS=0.05, PARK_ARMOUT=0.04;   // on a feature the knees are softer, the arms longer and a little out
+const PARK_GAP=250, PARK_TRANSFER=300;   // points for a gap (over a feature, down beyond it) and a transfer (off one onto another)

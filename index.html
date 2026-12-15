@@ -487,6 +487,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <span><kbd>Q</kbd><kbd>E</kbd> slide the board, tantrum · front flip in the air</span>
     <span><kbd>Shift</kbd><kbd>X</kbd> pull the handle in · let it out</span>
     <span><kbd>A</kbd><kbd>D</kbd><kbd>W</kbd><kbd>S</kbd> grabs</span>
+    <span>Park out on the lake: kicker, box, rail, pipe. Ride on, slide it square</span>
     <span><kbd>C</kbd> camera</span>
     <span><kbd>N</kbd><kbd>B</kbd> next · previous tune</span>
     <span><kbd>M</kbd> mute</span>
@@ -517,6 +518,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
       <h1>Thursday <em>Yacht Club</em></h1>
       <div class="tagline">No Risk, No Story.</div>
       <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake. On the water the board is yours to play with: <kbd>Q</kbd> or <kbd>E</kbd> slides it round under you (hold it square for a butter, keep going for a surface 180), <kbd>↑</kbd> and <kbd>↓</kbd> press the nose or the tail, and <kbd>Shift</kbd> pulls the handle in for a harder cut. Sliding, keep your weight off the edge that's leading, or the lake keeps the board and you carry on without it. On glass it is two thumbs: the left one is the board, the right one loads, pops and flicks.</p>
+      <p>There is a park floating out on the lake, a hundred metres on and then every hundred after: kickers, a box, a rail and a pipe, wide of the wake. Edge up onto one and it is yours to slide: <kbd>Q</kbd> or <kbd>E</kbd> turns the board square for a boardslide, <kbd>↑</kbd> or <kbd>↓</kbd> presses the nose or the tail. Hit a kicker with a pop for air. Miss the top and the box has you.</p>
       <p>DJ Poorly P is driving, and his SoundCloud is playing through the tower speakers. Skip a tune with <kbd>N</kbd> or the DJ panel.</p>
       <div class="grid kb">
         <div><span><kbd>←</kbd> <kbd>→</kbd></span><span>heelside / toeside edge · spin off the lip (tap for 180, hold to wind up more)</span></div>
@@ -524,6 +526,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
         <div><span><kbd>Space</kbd></span><span>hold to load, release to pop</span></div>
         <div><span><kbd>↑</kbd> <kbd>↓</kbd></span><span>on the water: nose / tail press · in the air: front roll / backroll (hold through it)</span></div>
         <div><span><kbd>Q</kbd> <kbd>E</kbd></span><span>on the water: slide the board (hold for a butter, on round for a surface 180) · in the air: tantrum / front flip</span></div>
+        <div><span>Park</span><span>edge up onto a box, rail or pipe from the water, then slide it (<kbd>Q</kbd> <kbd>E</kbd> square, <kbd>↑</kbd> <kbd>↓</kbd> press). A kicker throws you, a pop makes it bigger. Land flat or case it</span></div>
         <div><span><kbd>Shift</kbd> <kbd>X</kbd></span><span>pull the handle in (<kbd>F</kbd> does too) / let it out</span></div>
         <div><span><kbd>A</kbd> <kbd>D</kbd></span><span>melon / indy grab</span></div>
         <div><span><kbd>W</kbd> <kbd>S</kbd></span><span>nose / tail grab</span></div>
@@ -650,7 +653,7 @@ function bootFail(msg) {
 // them from outside). Each waits for the one before it, so a script can use, while it loads, anything the ones before it
 // declared. The version on the start card goes on their addresses, so a release never runs a stale part from a cache.
 const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider',
-  '09-ragdoll', '10-particles', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+  '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
 const GAME_VER = encodeURIComponent(document.querySelector('.ver')?.textContent.trim() || '');
 const gameSrc = GAME_PARTS.map(p => `js/${p}.js?v=${GAME_VER}`);
 // over http, fetch them all now, alongside three.js; they still run one at a time, below (from disk there's no wait)

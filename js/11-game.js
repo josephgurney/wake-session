@@ -14,7 +14,7 @@ const R={
   vySurf:0, airT:0, bailT:0, maxH:0, takeoffU:0, takeoffWake:false, takeoffYaw:0,
   grabs:{Indy:0,Melon:0,Nose:0,Tail:0}, grabTop:{Indy:0,Melon:0,Nose:0,Tail:0}, grabHeld:{Indy:false,Melon:false,Nose:false,Tail:false}, grab:{name:null,t:0},
   nrm:V3(0,1,0), fw:V3(0,G,0), crouch:0.3, landComp:0, quat:new THREE.Quaternion(), baseQuat:new THREE.Quaternion(), renderQuat:new THREE.Quaternion(),
-  wet:0, L:{spin:0,flip:0,roll:0}, charge:{spin:0,flip:0,roll:0}, chargeDir:{spin:0,flip:0,roll:0}, chargeT:{spin:0,flip:0,roll:0}, shape:0.45, rotPower:1, lastLanding:null,
+  on:-1, drop:null, wet:0, L:{spin:0,flip:0,roll:0}, charge:{spin:0,flip:0,roll:0}, chargeDir:{spin:0,flip:0,roll:0}, chargeT:{spin:0,flip:0,roll:0}, shape:0.45, rotPower:1, lastLanding:null,
 };
 const SESSION={score:0,best:0,bestName:'none yet',falls:0};
 // R.grab is the grab in progress and its clock; per grab, R.grabs is the time the hand was on the board this jump and
@@ -121,16 +121,16 @@ function boardStep(dt){
       if(R.surfT>=SURF_SETTLE){ const n=Math.abs(R.surf); surfaceTrick(`Surface ${180*n}`,SURF_PTS[Math.min(n,SURF_PTS.length-1)],n%2===0?'All the way round, on the water':R.switchStance?'Riding switch now':'Back the right way round'); R.surf=0; } }
     else R.surfT=0; }
 }
-function surfaceTrick(name,pts,sub){
-  const paid=lineTrick(name,pts,false);
+function surfaceTrick(name,pts,sub,air=false,book=name,goal=true){
+  const paid=lineTrick(name,pts,air);
   SESSION.score+=paid; if(paid>SESSION.best){ SESSION.best=paid; SESSION.bestName=name; }
-  bookLand(name); goalHit(name==='Butter Slide'?'butter':'surf');
+  bookLand(book); if(goal)goalHit(name==='Butter Slide'?'butter':'surf');
   showTrick(name,`+${paid}`,paid<pts?`${sub} · again ×${LINE.last}`:sub,false); updateSessionHUD();
 }
 function boardClear(){ R.commit=false; R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; R.press=0; R.pressEnd=0; R.pressWas=0; }
 function resetRider(){
   const p=pylonPos();
-  R.state='riding'; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
+  R.state='riding'; R.on=-1; parkNoFeat(); R.drop=null; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
   R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0; boardClear(); R.reach=0;
   R.lipEdge=R.lipLoad=0; R.takeoffEdge=0; R.takeoffSwitch=false; R.lay=0; R.layOn=R.layArm=false; R.layHeld=0; lineBank();   // back behind the boat: what a line had earned is kept
   R.load=0; R.loading=false; R.popRequest=false; R.airT=0; R.vySurf=0; R.bailT=0; R.landComp=0; R.tension=0; R.overload=0; R.popArm=0; R.popT=0;
@@ -138,8 +138,10 @@ function resetRider(){
   R.renderQuat.identity(); R.baseQuat.identity(); RAG.on=false;
   R.fw.set(0,G,0); poseParams.axis.copy(UP); poseParams.axisVel.set(0,0,0); cam.trauma=0;
 }
-function takeoff(vy,popped){
-  R.state='air'; R.airT=0; R.vel.y=vy; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.maxH=0;
+// keep: a drop off a feature, the board left as it was (landed on again, it is as it was; no turn is made of it)
+function takeoff(vy,popped,keep){
+  if(R.on>=0)parkExit(true); else parkNoFeat();
+  R.state='air'; R.airT=0; R.on=-1; PARK.by=R.pos.y; R.vel.y=vy; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.maxH=0;
   R.takeoffU=R.pos.x; R.takeoffWake=nearCrest(R.pos.x,boatZ-STERN_OFF-R.pos.z);
   R.takeoffYaw=R.travelYaw+(R.switchStance?Math.PI:0);
   // how it was done, for the name: the stance, and the edge held into the lip. And whether this is a takeoff a raley can
@@ -151,11 +153,12 @@ function takeoff(vy,popped){
   R.rotPower=clamp(0.55+0.1*vy,0.6,1.15); // a bigger pop leaves more to turn with
   clearGrabs();
   // leaving the water with the board turned: the air starts from where the board is, turning as it was
-  if(R.slide!==0||R.slideVel!==0){ const Lm=ROT.spin.Lmax*R.rotPower;
+  if(keep&&(R.slide!==0||R.slideVel!==0))R.drop={slide:R.slide,slideVel:R.slideVel,switchStance:R.switchStance}; else R.drop=null;
+  if(!keep&&(R.slide!==0||R.slideVel!==0)){ const Lm=ROT.spin.Lmax*R.rotPower;
     R.spin=R.slide/DEG; R.baseQuat.premultiply(_slq.setFromAxisAngle(UP,-R.slide));
     R.L.spin=clamp(R.slideVel/DEG*lerp(ROT.spin.open,ROT.spin.tight,R.shape),-Lm,Lm); }
   boardClear();
-  if(AC){sprayBurst(R.pos,18,0.6);}
+  if(AC&&!keep){sprayBurst(R.pos,18,0.6);}
 }
 function stepRider(dt){
   const pyl=pylonPos();
@@ -170,18 +173,20 @@ function stepRider(dt){
     if(sp>0.5)R.travelYaw=Math.atan2(vx,vz);
     wakeCommit(); pressStep(dt); boardStep(dt); reachStep(dt);
     // the board points down the carve line plus its slide; turned across the flow the edge has less to turn it with
+    const onF=R.on;   // on a feature (js/17-park.js): no keel and no wet drag under the board, the feature's friction instead
     const ss=Math.sin(R.slide), across=ss*ss;
-    const yaw=R.travelYaw+R.steer*EDGE_MAX*(1-across)+R.slide; R.boardYaw=yaw;
+    const yaw=R.travelYaw+(onF>=0?0:R.steer*EDGE_MAX*(1-across))+R.slide; R.boardYaw=yaw;
     const hx=Math.sin(yaw),hz=Math.cos(yaw),nx=Math.cos(yaw),nz=-Math.sin(yaw);
     const vlat=vx*nx+vz*nz;
     const grip=GRIP*(0.3+0.7*Math.abs(R.steer));
     const ap=Math.abs(R.press);
-    const aLat=clamp(-grip*vlat,-A_MAX,A_MAX)*(1-(1-SLIDE_GRIP)*across)*(1-PRESS_GRIP*ap);   // the side force: less of it the further across, and with half the board out of the water
+    const aLat=onF>=0?0:clamp(-grip*vlat,-A_MAX,A_MAX)*(1-(1-SLIDE_GRIP)*across)*(1-PRESS_GRIP*ap);   // the side force: less of it the further across, and with half the board out of the water
     R.vel.x+=nx*aLat*dt; R.vel.z+=nz*aLat*dt;
-    const along=vx*hx+vz*hz; const dragA=DRAG*along*Math.abs(along)+(0.5+Math.abs(aLat)/EDGE_LD)*clamp(along*4,-1,1);
+    const along=vx*hx+vz*hz; const dragA=onF>=0?0:DRAG*along*Math.abs(along)+(0.5+Math.abs(aLat)/EDGE_LD)*clamp(along*4,-1,1);
     R.vel.x-=hx*dragA*dt; R.vel.z-=hz*dragA*dt;
-    const scrub=SCRUB*across+PRESS_DRAG*ap, ux=sp>0.5?vx/sp:0, uz=sp>0.5?vz/sp:0;   // and what it lost in grip it scrubs, against the way it is going; a pressed end ploughs a little too
+    const scrub=onF>=0?0:SCRUB*across+PRESS_DRAG*ap, ux=sp>0.5?vx/sp:0, uz=sp>0.5?vz/sp:0;   // and what it lost in grip it scrubs, against the way it is going; a pressed end ploughs a little too
     R.vel.x-=ux*scrub*dt; R.vel.z-=uz*scrub*dt;
+    if(onF>=0)parkSlide(dt,sp);
     // Which edge the weight is on, toward the board's +x side of the line (R.heel: on the heel edge, 1 all of it): the
     // lean that was built, and sliding, some of it kept on the trailing edge unasked. Too much on the edge that leads,
     // for too long, and it digs in: the board stops and the rider goes on over it.
@@ -195,10 +200,16 @@ function stepRider(dt){
     R.lipLoad=Math.max(R.tension/(RIDER_M*G),R.lipLoad-LOAD_FADE*dt);
     if(LINE.t>0||GOAL.sw>=0)sessionStep(dt);
     if(R.loading)R.load=Math.min(1,R.load+dt/0.7);
-    const hNow=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
-    const hNext=waterAt(R.pos.x+R.vel.x*dt,R.pos.z+R.vel.z*dt,boatZ+BOAT_SPEED*dt,simTime+dt);
+    // a feature here, or just ahead (js/17-park.js): onto it from the water, along it, and its height and normal for the water's.
+    // Where there is none this is the water, step for step as it was.
+    const near=PARK.on&&(onF>=0||parkNear(R.pos.x,R.pos.z));
+    let pf=-1; if(near){ pf=parkContact(yaw); if(pf===-9)return; }
+    const hNow=pf>=0?PQ.h:waterAt(R.pos.x,R.pos.z,boatZ,simTime);
+    const hNext=near?parkSurf(R.pos.x+R.vel.x*dt,R.pos.z+R.vel.z*dt,yaw,boatZ+BOAT_SPEED*dt,simTime+dt)
+      :waterAt(R.pos.x+R.vel.x*dt,R.pos.z+R.vel.z*dt,boatZ+BOAT_SPEED*dt,simTime+dt);
     const vyS=(hNext-hNow)/dt; const aReq=(vyS-R.vySurf)/dt; const vyUp=R.vySurf; R.vySurf=vyS;
-    R.pos.y=hNow; surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,R.nrm);
+    if(pf>=0)parkTrack(dt,yaw);
+    R.pos.y=hNow; if(pf>=0)R.nrm.set(PQ.nx,PQ.ny,PQ.nz); else surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,R.nrm);
     // force the water puts on the board, per kg: grip, drag and support (including the shove up a wake face).
     // For the rider to balance, their centre of mass has to sit on this line, so the pose leans along it.
     _fw.set(nx*aLat-hx*dragA-ux*scrub, G+clamp(aReq,-G,3*G), nz*aLat-hz*dragA-uz*scrub); R.fw.lerp(_fw,1-Math.exp(-dt/0.06));
@@ -213,9 +224,14 @@ function stepRider(dt){
     // A committed rider (loading, or popping) stands tall and keeps all of the ramp's lift; a relaxed one soaks it up.
     // Unless they're popping, it takes a real lip (3-4.7 m/s up at the top) to throw them: the ripples behind a wake, the
     // prop-wash boil and the chop together can give 1.5-2.1 m/s, which a rider standing tall still rides over.
-    if(R.state==='riding' && vyUp>(R.popT>0?1.5:2.2) && aReq<-G){
+    if(R.state==='riding' && pf<0 && vyUp>(R.popT>0?1.5:2.2) && aReq<-G){
       const pop=R.popT>0?R.popArm:0, vy=vyUp-((R.loading||pop>0)?0:ABSORB)+pop;
       if(vy>0.8){ takeoff(vy,pop>0); R.popT=0; } }
+    // Off a feature it is the edge that throws the rider (a lip, an end's drop, a side), and with all the speed it came up
+    // with: nothing is soaked up. Too slow to throw it (under what a wake takes), or off a side, is a drop: the board as it was.
+    if(R.state==='riding' && pf>=0 && hNow-hNext>PARK_DROP){
+      const pop=R.popT>0?R.popArm:0, vy=Math.max(vyUp,0)+pop, jump=vyUp>2.2||pop>0;
+      takeoff(vy,pop>0,!jump); R.popT=0; }
     if(R.state==='riding' && R.catchT>CATCH_TIME){   // thrown downstream: over the toes onto the face, over the heels onto the back
       const down=vlat>0?CATCH_THROW:-CATCH_THROW; bail(`Caught your ${R.heel>0?'heel':'toe'} edge`,V3(nx*down,-CATCH_SLAM,nz*down),_impact.copy(R.vel).multiplyScalar(CATCH_KEEP)); return; }
     if(R.state==='riding' && R.overload>0.05) bail('Lost the handle');
@@ -267,7 +283,11 @@ function stepRider(dt){
       if(_ax1.y<waterAt(_ax1.x,_ax1.z,boatZ,simTime) || com.y-0.15<waterAt(com.x,com.z,boatZ,simTime)){ headFirst(); return; }
     }
     const hBoard=waterAt(_brd.x,_brd.z,boatZ,simTime);
+    if(PARK.on&&parkNear(_brd.x,_brd.z)){   // a feature under the board: down on top of it, or into its side
+      const lf=parkAirLand(hBoard); if(lf===-9)return;
+      if(lf>=0){ R.pos.copy(_brd); land(PQ.h,lf); return; } }
     if(R.airT>0.08 && _brd.y<=hBoard && R.vel.y<0){ R.pos.copy(_brd); land(hBoard); } // back on the water where the board is
+    PARK.by=_brd.y;
   }
 }
 const _aq=new THREE.Quaternion(), _slq=new THREE.Quaternion(), _ax1=V3(), _ax2=V3(), _brd=V3();
@@ -296,7 +316,9 @@ function headFirst(){
 }
 const SPIN_PTS={180:150,360:450,540:900,720:1600,900:2600,1080:4000,1260:6000};
 const _ln=V3(), _toe=V3(), _impact=V3(), _low=V3(), _lq=new THREE.Quaternion();
-function land(h){
+// lf: the feature landed on (js/17-park.js), -1 the water. A feature is still, so its normal is read against the rider's own
+// speed; the water's wake travels with the boat.
+function land(h,lf=-1){
   _impact.copy(R.vel);
   // a grab still on at touchdown: let go but not quite back is a late release; still tweaked, the board lands crooked and
   // catches on its low side
@@ -305,8 +327,10 @@ function land(h){
     if(_low.lengthSq()<1e-4)_low.set(R.vel.x,0,R.vel.z); _low.normalize(); }
   R.grab.name=null; R.grab.t=0;
   // speed into the water surface, measured against the wake (it travels with the boat): a downslope landing is soft
-  surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,_ln);
-  const vn=Math.max(0,-(R.vel.x*_ln.x+R.vel.y*_ln.y+(R.vel.z-BOAT_SPEED)*_ln.z));
+  let vn;
+  if(lf>=0){ _ln.set(PQ.nx,PQ.ny,PQ.nz); vn=Math.max(0,-(R.vel.x*_ln.x+R.vel.y*_ln.y+R.vel.z*_ln.z)); }
+  else { surfaceNormal(R.pos.x,R.pos.z,boatZ,simTime,_ln);
+    vn=Math.max(0,-(R.vel.x*_ln.x+R.vel.y*_ln.y+(R.vel.z-BOAT_SPEED)*_ln.z)); }
   R.pos.y=h; R.vel.y=0;
   cam.trauma=Math.min(1,cam.trauma+clamp((vn-2)/5,0,1)*0.8);
   // board angle: off the flight path (spin) and off flat (flips, rolls), from the nearest whole rotation
@@ -328,21 +352,26 @@ function land(h){
     fail=`${short(R.spin,spinN)}-rotated: caught your ${toeLeads?'toe':'heel'} edge`;
     fall=V3().copy(_toe).multiplyScalar(toeLeads?1:-1); // a toe edge throws you on your face, a heel edge onto your back
   }
-  else if(vn>7.5){ fail=inside?'Cased the second wake':'Too much heat into the flats'; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
+  else if(lf>=0&&vn>PARK_CASE[parkFeat(lf).kind]){ const k=parkFeat(lf).kind; fail=k==='kicker'?'Cased the kicker':`Slammed the ${k}`; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
+  else if(lf<0&&vn>7.5){ fail=inside?'Cased the second wake':'Too much heat into the flats'; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
   else if(crooked){ fail=`Held the ${grab.toLowerCase()} into the landing`; fall=V3().copy(_low); }
   const halfTurns=Math.round(R.spin/180);
   if(fail){ bail(fail,fall,_impact); return; }
   if(halfTurns%2!==0)R.switchStance=!R.switchStance;
-  R.state='riding'; R.steer=0; R.vySurf=0; R.landComp=clamp(vn/6,0.15,1); R.wet=Math.max(R.wet,clamp(vn/8,0.25,0.6));
+  R.state='riding'; R.on=lf; R.steer=0; R.vySurf=0; R.landComp=clamp(vn/6,0.15,1); R.wet=Math.max(R.wet,clamp(vn/8,0.25,0.6));
   // a hard or sideways landing scrubs speed
   const scrub=(1-0.06*Math.max(0,vn-5))*(spinErr>22?0.8:1);
   R.vel.x*=scrub; R.vel.z=BOAT_SPEED+(R.vel.z-BOAT_SPEED)*scrub;
   R.boardYaw=R.travelYaw;
+  if(R.drop){ if(R.airT<0.9&&Math.abs(R.spin)<20&&Math.abs(R.flip)<20&&Math.abs(R.roll)<20){ R.slide=R.drop.slide; R.slideVel=R.drop.slideVel; R.switchStance=R.drop.switchStance; } R.drop=null; }   // a drop off a feature keeps the board as it was
+  if(lf>=0)parkLandOn(lf,R.vel.x*parkFeat(lf).cs-R.vel.z*parkFeat(lf).sn); else parkLandWater();
+  if(lf<0){
   if(AC)playSplash(clamp(vn/6,0.25,1)*0.9);
   sprayBurst(R.pos,24+vn*8,clamp(0.45+vn*0.12,0.5,1.35));   // a soft landing slaps, a hard one throws a crown
+  }
   const lay=R.layOn&&R.layHeld>0; R.lay=0; R.layOn=false; R.lipEdge=0; R.lipLoad=0;   // a raley is one that got all the way out
   if(R.airT<0.28 && spinN===0 && flipN===0 && rollN===0)return; // small bump, no callout
-  scoreTrick({spin:spinN,flip:flipN,roll:rollN,spinErr,flipErr,rollErr,vn,inside,halfTurns,late,lay});
+  scoreTrick({spin:spinN,flip:flipN,roll:rollN,spinErr,flipErr,rollErr,vn,inside,halfTurns,late,lay,on:lf});
 }
 // ---------- the trick book ----------
 // Every named trick, each with the rotation it means: f whole backrolls (-) or front rolls (+), r whole tantrums (-) or
@@ -379,6 +408,9 @@ const BOOK=[
   {name:'Surface 180',fam:'Surface',how:'slide'},
   {name:'Surface 360',fam:'Surface',how:'slide2'},
   {name:'Butter Slide',fam:'Surface',how:'butter'},
+  {name:'50-50',fam:'Park',how:'park5050'},{name:'Boardslide',fam:'Park',how:'parkboard'},{name:'Lipslide',fam:'Park',how:'parklip'},
+  {name:'Nose Press',fam:'Park',how:'parknose'},{name:'Tail Press',fam:'Park',how:'parktail'},
+  {name:'Transfer',fam:'Park',how:'parktransfer'},{name:'Gap',fam:'Park',how:'parkgap'},
 ];
 const INVERT_F=['Backroll','Front Roll'], INVERT_R=['Tantrum','Front Flip'];
 // The name of a rotation: f, r, s and lay as BOOK has them, sw riding switch at the lip, edge the approach (1 heelside,
@@ -482,6 +514,9 @@ function scoreTrick(t){
   const said=trickName(f,r,s,!!t.lay,sw,R.takeoffEdge,w2w?2:wake?1:0), base=NAMED.base, lead=said.slice(0,said.length-base.length);
   name=plain&&grabbed?lead+name:lead+(name?name+' ':'')+base;
   const key=name;   // what a line knows it by
+  if(FS.exitName&&simTime-FS.exitT<2.5){ name=`${FS.exitName} to ${name}`; }   // off a slide into the air: the slide's name leads (it has been paid)
+  FS.exitName='';
+  if(t.on>=0)name+=` onto the ${parkFeat(t.on).kind}`;
   if(w2w&&!(plain&&!grabbed))name='W2W '+name;
   pts += SPIN_PTS[sAbs]||0;
   pts += (Math.abs(t.flip)/360)*650 + (Math.abs(t.roll)/360)*650 + (t.flip&&t.roll?400:0);
@@ -494,6 +529,7 @@ function scoreTrick(t){
   if(t.vn>5){mult*=0.85;sub.push('heavy landing ×0.85');}
   if(t.late){mult*=0.8;sub.push('late release ×0.8');}
   if(R.popped && R.takeoffWake){mult*=1.1;sub.push('popped the lip');}
+  if(t.on>=0){mult*=1.2;sub.push('landed on it ×1.2');}
   pts=Math.round(pts*mult/10)*10;
   // the line: the same trick again inside one pays less, and the callout says what the line is worth so far
   const paid=lineTrick(key,pts,true);
@@ -511,7 +547,7 @@ function scoreTrick(t){
 function bail(reason,fall,vel){
   ragStart(fall,vel||R.vel,reason); // the ragdoll takes over from the pose, with the rider's speed and spin
   R.grab.name=null; R.grab.t=0;
-  R.state='bail'; R.bailT=0; R.wet=1; boardClear(); R.reach=0; R.layOn=R.layArm=false; lineFall(); SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
+  R.state='bail'; R.on=-1; parkNoFeat(); R.bailT=0; R.wet=1; boardClear(); R.reach=0; R.layOn=R.layArm=false; lineFall(); SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
   sprayBurst(R.pos,40,1.0); if(AC)playSplash(1.0);
   showTrick(reason,'','No Risk, No Story. The boat\'s coming round.',true);
   updateSessionHUD();
