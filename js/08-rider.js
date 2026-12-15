@@ -801,18 +801,34 @@ function frameQuat(a1,b1,a2,b2,out){
   _fm1.makeBasis(_fa,_fb,_fc).transpose(); _fm2.makeBasis(_ga,_gb,_gc).multiply(_fm1);
   return out.setFromRotationMatrix(_fm2);
 }
-function loadRiderModel(){ // settles once the model is on the rider (or has failed to load)
+function loadRiderModel(which){ // settles once the model is on the rider (or has failed to load); true if it is. which: 'a' (the default body) or 'b'
+  which=which||(typeof LOOK!=='undefined'&&LOOK.body==='b'?'b':'a');
   return new Promise(done=>{
-    if(!window.WAKE_RIDER_GLB || !THREE.GLTFLoader) return done(); // no model: the primitive rider carries on
-    let buf;
-    try{ const s=atob(window.WAKE_RIDER_GLB); buf=new Uint8Array(s.length); for(let i=0;i<s.length;i++)buf[i]=s.charCodeAt(i); }catch(e){ return done(); }
-    new THREE.GLTFLoader().parse(buf.buffer,'',g=>{ try{ setupRig(g); }catch(e){ console.warn('rider model:',e); } done(); },e=>{ console.warn('rider model:',e); done(); });
+    const go=()=>{
+      const data=which==='b'?window.WAKE_RIDER_GLB_B:window.WAKE_RIDER_GLB;
+      const fail=()=>{ if(which==='b'){ if(typeof LOOK!=='undefined')LOOK.body='a'; loadRiderModel('a').then(done); } else done(false); }; // the second body would not load: the first carries on
+      if(!data || !THREE.GLTFLoader) return fail();
+      let buf;
+      try{ const s=atob(data); buf=new Uint8Array(s.length); for(let i=0;i<s.length;i++)buf[i]=s.charCodeAt(i); }catch(e){ return fail(); }
+      new THREE.GLTFLoader().parse(buf.buffer,'',g=>{ let ok=false; try{ setupRig(g); ok=RIG.ready; }catch(e){ console.warn('rider model:',e); } if(ok||which!=='b')done(ok); else fail(); },e=>{ console.warn('rider model:',e); fail(); });
+    };
+    if(which==='b'&&!window.WAKE_RIDER_GLB_B&&typeof lookLoadScript==='function')lookLoadScript('assets/rider-b.js').then(go); else go(); // only the body that is chosen is fetched
   });
 }
+function riderRemove(){ // the model comes off the rider (a new body is going on): nothing of it stays in the rig
+  const R=RIG; if(!R.holder)return;
+  R.ready=false; rider.remove(R.holder);
+  R.holder.traverse(o=>{ if(o.isMesh){ o.geometry.dispose(); if(o.material)o.material.dispose(); } if(o.isSkinnedMesh&&o.skeleton)o.skeleton.dispose(); });
+  for(const k of ['bones','rest','rd','wq','wp','curl'])for(const n in R[k])delete R[k][n];
+  R.wetMats.length=0; R.holder=null; RIG_ARM.l.fingers=RIG_ARM.r.fingers=null;
+  if(typeof HEADS!=='undefined')HEADS.meshes=null; // the camera's head shrinking hooks the meshes of the old body
+}
 function setupRig(gltf){
+  riderRemove();
   const model=gltf.scene, holder=new THREE.Group(), R=RIG;
   holder.rotation.y=-Math.PI/2; holder.add(model); // the model faces +z; the rider's chest faces -x, nose of the board on their left
   const info=(model.getObjectByName('Rider')||model).userData||{};
+  R.body=String(info.body||'A').toLowerCase();
   model.traverse(o=>{ if(o.isBone)R.bones[o.name]=o; if(o.isMesh){ o.castShadow=true; o.frustumCulled=false; riderMaterial(o); } });
   if(!R.bones.Root||!R.bones.hand_l) return;
   (function walk(b,at){ R.rest[b.name]=V3().copy(b.position).add(at); R.wq[b.name]=new THREE.Quaternion(); R.wp[b.name]=V3();

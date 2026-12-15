@@ -98,6 +98,20 @@ function lookApply(L=LOOK){
   return true;
 }
 
+// a script added to the page when it is wanted (the second body: nobody who rides the first pays for it); settles when it ran or failed
+const lookScripts={};
+function lookLoadScript(src){
+  if(lookScripts[src])return lookScripts[src];
+  const ver=encodeURIComponent(document.querySelector('.ver')?.textContent.trim()||'');
+  return lookScripts[src]=new Promise(done=>{ const el=document.createElement('script'); el.src=src+(ver?'?v='+ver:''); el.onload=()=>done(true); el.onerror=()=>{ delete lookScripts[src]; done(false); }; document.head.append(el); });
+}
+// change the look, and the body if it is another: settles with the look as it is (a body that would not load stays as it was)
+async function lookWear(next){
+  const was=RIG.body||'a'; Object.assign(LOOK,lookClean(Object.assign({},LOOK,next)));
+  if(RIG.ready&&LOOK.body!==was){ const ok=await loadRiderModel(LOOK.body); if(!ok||RIG.body!==LOOK.body)LOOK.body=RIG.ready?RIG.body:was; }
+  else lookApply();
+  return LOOK;
+}
 // a random look, from a seeded or plain random: every row, every choice in it
 function lookRandom(rnd=Math.random){
   const o={}; for(const k of RL_KEYS){ if(k==='headc')continue; const a=RL_OPTS[k]; o[k]=a[Math.floor(rnd()*a.length)%a.length].id; }

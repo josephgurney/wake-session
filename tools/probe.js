@@ -3149,10 +3149,55 @@ export async function checkPark() {
 
 // ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
 // The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
-// parts. This first version only asks that the creator is there; the rows are added task by task.
+// parts, on one of two bodies. Rows are added task by task; checkRider leaves the game wearing the default look, body A.
+/* global LOOK, lookApply, lookSave, lookLoad, lookWear, loadRiderModel, RIG, BOARD_C, LEG, hold */
+const RIDER_A = { arm1: 0.25170592896452143, arm2: 0.26582287101148566, leg1: 0.42342899136425555, leg2: 0.4425889066810633, reach: 0.5718276479769667, LEG: 0.4330089490226594, boardY: 0.14756074239710132,
+  ankleHeight: 0.07162455562500014, toeReach: 0.19661325937500002, heelReach: 0.06270462562500001, soleDepth: 0.035545936830229954, height: 1.7340644900000002 };   // body A as v0.15 built it
+// one run of jump_bench.py's bench (cut out 3 m and pop) with whoever is on the board, and the targets it misses
+async function riderBench(cfg = { cut: 3, mode: 'pop' }) {
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const run = (0, eval)('(' + src.split('RUN_JS = """')[1].split('"""')[0] + ')');
+  const targets = [...src.split('\nTARGETS = [')[1].split(']\n')[0].matchAll(/\("([^"]+)", "(\w+)", ([\d.]+), ([\d.]+), "(\w+)"\)/g)].map(m => ({ label: m[1], key: m[2], lo: +m[3], hi: +m[4], which: m[5] }));
+  const r = run(cfg), misses = [];
+  for (const t of targets) if ((t.which === 'all' || r.cfg.mode === t.which) && !(r[t.key] >= t.lo && r[t.key] <= t.hi)) misses.push(`${t.label} ${(+r[t.key]).toFixed(3)} (want ${t.lo}-${t.hi})`);
+  return { r, misses };
+}
 export async function checkRider() {
   const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const f2 = x => (+x).toFixed(2), kb = n => (n / 1024).toFixed(0) + ' kB';
   const need = [['LOOK', typeof LOOK], ['lookApply', typeof lookApply], ['lookSave', typeof lookSave], ['lookLoad', typeof lookLoad]].filter(([, t]) => t === 'undefined').map(([n]) => n);
-  row('the rider creator is in the game', need.length === 0, need.length ? `missing: ${need.join(', ')} (js/18-rider-look.js)` : 'LOOK, lookApply, lookSave and lookLoad are here');
+  if (!row('the rider creator is in the game', need.length === 0, need.length ? `missing: ${need.join(', ')} (js/18-rider-look.js)` : 'LOOK, lookApply, lookSave and lookLoad are here')) return { bad, n: rows.length, failed: rows.length, rows };
+  const keep = { look: Object.assign({}, LOOK), saved: localStorage.getItem('tyc-rider') };
+  const scripts = () => Array.from(document.scripts).map(x => x.src.split('/').pop().split('?')[0]).filter(x => /^rider/.test(x));
+  try {
+    // ---- body A is the rider the game has always had ----
+    {
+      const A = RIG.body === 'a' ? RIG : null, info = (RIG.holder.children[0].getObjectByName('Rider') || RIG.holder.children[0]).userData;
+      const got = { arm1: RIG.arm1, arm2: RIG.arm2, leg1: RIG.leg1, leg2: RIG.leg2, reach: RIG.reach, LEG, boardY: BOARD_C.y, ankleHeight: info.ankleHeight, toeReach: info.toeReach, heelReach: info.heelReach, soleDepth: info.soleDepth, height: info.height };
+      const off = Object.keys(RIDER_A).filter(k => !(Math.abs(got[k] - RIDER_A[k]) < 1e-9));
+      row('body A: bone lengths and foot measurements are exactly what v0.15 built', A && off.length === 0, off.length ? `differ: ${off.map(k => `${k} ${got[k]} vs ${RIDER_A[k]}`).join(', ')}` : `arms ${f2(RIG.arm1)} + ${f2(RIG.arm2)}, legs ${f2(RIG.leg1)} + ${f2(RIG.leg2)} m, ankle ${f2(info.ankleHeight * 100)} cm, height ${f2(info.height)} m`);
+    }
+    // ---- body B: fetched when chosen, rides, edges, jumps and lands ----
+    {
+      const before = scripts();
+      row('body B is not fetched until it is chosen', !before.includes('rider-b.js') && typeof window.WAKE_RIDER_GLB_B === 'undefined', `scripts on the page: ${before.join(', ')}`);
+      const t0 = performance.now(); await lookWear({ body: 'b' }); const ms = performance.now() - t0;
+      row('body B: choosing it fetches rider-b.js and puts it on the board', RIG.ready && RIG.body === 'b' && LOOK.body === 'b' && scripts().includes('rider-b.js'), `${RIG.body}, ${Math.round(ms)} ms`);
+      const sizes = {}; for (const n of ['rider', 'rider-b']) sizes[n] = (await (await fetch(`assets/${n}.js`)).arrayBuffer()).byteLength;
+      row('each rider asset is at most 1.6 MB as .js', sizes.rider <= 1.6e6 && sizes['rider-b'] <= 1.6e6, `rider.js ${kb(sizes.rider)}, rider-b.js ${kb(sizes['rider-b'])}`);
+      resetRider(); step(1.5);
+      let lo = 9, hi = -9, fin = true; const edge = (k, sec) => { for (let t = 0; t < sec; t += 1 / 60) { keys[k] = true; tick(1 / 60); lo = Math.min(lo, R.pos.x); hi = Math.max(hi, R.pos.x); if (!Number.isFinite(R.pos.x + R.pos.y + R.pos.z)) fin = false; } keys[k] = false; };
+      edge('ArrowLeft', 1.5); step(0.5); edge('ArrowRight', 2.5); step(0.5);
+      const bones = Object.values(RIG.bones).every(b => Number.isFinite(b.position.x + b.quaternion.w));
+      row('body B rides and edges both ways without leaving the water', R.state === 'riding' && fin && bones && hi - lo > 1, `${R.state}, across ${f2(hi - lo)} m`);
+      const { r, misses } = await riderBench();
+      row('body B jumps and lands: one bench jump (3 m, popped) is within the existing ranges', r.result === 'landed' && misses.length === 0, `${r.result}, ${f2(r.airT)} s of air, ${f2(r.aboveLip)} m over the lip, ${f2(r.speedRatio)} x the boat${misses.length ? '; ' + misses.join('; ') : ''}`);
+      await lookWear({ body: 'a' });
+    }
+  } finally {
+    Object.assign(LOOK, keep.look); if (RIG.body !== LOOK.body) await lookWear({ body: LOOK.body }); else lookApply();
+    if (keep.saved === null) localStorage.removeItem('tyc-rider'); else localStorage.setItem('tyc-rider', keep.saved);
+    resetRider(); step(0.2);
+  }
   return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows };
 }
