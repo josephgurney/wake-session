@@ -87,7 +87,7 @@ function updateHUD(dt){
 function hudText(e,s){ if(e.textContent!==s)e.textContent=s; }
 
 // ---------- the trick list ----------
-// Opened from the HUD's button, T, or Select on a gamepad; it pauses the ride as Settings does. Every trick in BOOK
+// Opened from the HUD's button, T, or D-pad up on a gamepad; it pauses the ride as Settings does. Every trick in BOOK
 // (js/11-game.js) by family, ticked if it has been landed on this device, each with how it is done on the hands in use:
 // keys, thumbs or a gamepad, on Flick or Simple (the same five the first ride's card is worded for). Above them, the
 // session: its three goals, the best trick and the falls. Built when it opens, while nothing is moving.

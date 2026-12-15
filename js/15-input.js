@@ -67,7 +67,7 @@ function pollGamepad(){
   gpLoading=loadNow;
   R.grabHeld.Melon=R.grabHeld.Melon||b(4); R.grabHeld.Indy=R.grabHeld.Indy||b(5); R.grabHeld.Nose=R.grabHeld.Nose||b(6); R.grabHeld.Tail=R.grabHeld.Tail||b(7);
   if(b(3)&&!gpPrevButtons[3])cycleCam();
-  if(b(8)&&!gpPrevButtons[8])openBook();   // Select: the trick list
+  if(b(12)&&!gpPrevButtons[12])openBook();   // D-pad up: the trick list (not Select: the probe uses that as a neutral press)
   if(started&&b(15)&&!gpPrevButtons[15])djNext();
   if(started&&b(14)&&!gpPrevButtons[14])djPrev();
   if(b(9)&&!gpPrevButtons[9]&&!fade.active)fadeOut(()=>resetRider());
@@ -310,13 +310,13 @@ function pollPadFlick(){
   const rt=padV(gp,7), lt=padV(gp,6);
   PG.handle=(rt>PADF.TRIG?rt:0)-(lt>PADF.TRIG?lt:0)+(padB(gp,2)?1:0)-(padB(gp,1)?1:0);
   PG.lb=padB(gp,4); PG.rb=padB(gp,5);
-  const y=padB(gp,3), nx=padB(gp,15), pv=padB(gp,14), rs=padB(gp,9), sel=padB(gp,8);
+  const y=padB(gp,3), nx=padB(gp,15), pv=padB(gp,14), rs=padB(gp,9), sel=padB(gp,12);
   if(y&&!padPrev[3])cycleCam();
-  if(sel&&!padPrev[8])openBook();   // Select: the trick list
+  if(sel&&!padPrev[12])openBook();   // D-pad up: the trick list
   if(started&&nx&&!padPrev[15])djNext();
   if(started&&pv&&!padPrev[14])djPrev();
   if(rs&&!padPrev[9]&&!fade.active)fadeOut(padReset);
-  padPrev[3]=y?1:0; padPrev[15]=nx?1:0; padPrev[14]=pv?1:0; padPrev[9]=rs?1:0; padPrev[8]=sel?1:0;
+  padPrev[3]=y?1:0; padPrev[15]=nx?1:0; padPrev[14]=pv?1:0; padPrev[9]=rs?1:0; padPrev[12]=sel?1:0;
   PG.steer=-lsx; PG.vert=-lsy;
   return PG;
 }
