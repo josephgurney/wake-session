@@ -3603,7 +3603,7 @@ export async function checkClips() {
       res.caps = caps; replayOpen(a); replayPlay(false); replayCam(cam.mode); replayFit();   // as the screen has it: the view lifted above the bar
       const bw0 = renderer.domElement.width, bh0 = renderer.domElement.height, view0on = !!(camera.view && camera.view.enabled), st0 = { t: simTime, z: boatZ };
       let r = await clipMake({ a, b, speed: 1 });
-      const want = Math.round((b - a) * C.fps) + Math.round(1.5 * C.fps);
+      const want = Math.round((b - a) * C.fps) + Math.round(1.5 * C.fps), want_n = want, want_s = n => n / C.fps;
       row('a clip is made', !!r, r ? `${r.path}: ${r.container} ${r.codec}` : `nothing came back (${CLIP.error || CLIP.note || 'no reason given'})`);
       res.clip = r && { path: r.path, bytes: r.bytes, frames: r.frames, ms: r.ms, codec: r.codec, container: r.container, perFrameMs: r.ms / r.clipFrames };
       if (r) {
@@ -3616,17 +3616,20 @@ export async function checkClips() {
           const kids = (s0, e0) => { const out = []; for (let o = s0; o + 8 <= e0;) { const sz = rd(o); if (sz < 8) break; out.push({ ty: tag(o + 4), s: o, e: o + sz, b: o + 8 }); o += sz; } return out; };
           const find = (list, ty) => list.find(x => x.ty === ty), top = kids(0, u.length), moov = find(top, 'moov'), mdat = find(top, 'mdat');
           let ok1 = !!(top[0] && top[0].ty === 'ftyp' && moov && mdat && moov.s < mdat.s), why = ok1 ? '' : 'ftyp, moov, mdat are not there in that order', info = {};
-          if (ok1) { const trak = find(kids(moov.b, moov.e), 'trak'), mdia = find(kids(trak.b, trak.e), 'mdia'), minf = find(kids(mdia.b, mdia.e), 'minf'), stbl = find(kids(minf.b, minf.e), 'stbl'), sb = kids(stbl.b, stbl.e);
-            const stsz = find(sb, 'stsz'), stts = find(sb, 'stts'), stco = find(sb, 'stco'), stss = find(sb, 'stss'), stsd = find(sb, 'stsd'), mvhd = find(kids(moov.b, moov.e), 'mvhd'), mdhd = find(kids(mdia.b, mdia.e), 'mdhd');
-            const n = rd(stsz.b + 8), sizes = []; let tot = 0; for (let i = 0; i < n; i++) { sizes.push(rd(stsz.b + 12 + 4 * i)); tot += sizes[i]; }
-            const ent = stsd.b + 8, avc = { w: (u[ent + 8 + 24] << 8) | u[ent + 8 + 25], h: (u[ent + 8 + 26] << 8) | u[ent + 8 + 27] }, avcc = find(kids(ent + 8 + 78, rd(ent) + ent), 'avcC');
-            info = { n, tot, delta: rd(stts.b + 12), ts: rd(mdhd.b + 12), movieMs: rd(mvhd.b + 16), first: rd(stco.b + 8), keys: stss ? rd(stss.b + 4) : 0, w: avc.w, h: avc.h, tag: tag(ent + 4), mdatLen: mdat.e - mdat.b };
-            if (info.tag !== 'avc1' || !avcc) { ok1 = false; why = 'no avc1 or avcC'; }
-            else if (info.first !== mdat.b) { ok1 = false; why = `the first frame is at ${info.first}, the media data starts at ${mdat.b}`; }
-            else if (tot !== info.mdatLen) { ok1 = false; why = `${tot} bytes of frames, ${info.mdatLen} bytes of media data`; }
+          if (ok1) { const traks = kids(moov.b, moov.e).filter(x => x.ty === 'trak'), mvhd = find(kids(moov.b, moov.e), 'mvhd'), T = [];
+            for (const trak of traks) { const mdia = find(kids(trak.b, trak.e), 'mdia'), minf = find(kids(mdia.b, mdia.e), 'minf'), stbl = find(kids(minf.b, minf.e), 'stbl'), sb = kids(stbl.b, stbl.e);
+              const stsz = find(sb, 'stsz'), stts = find(sb, 'stts'), stco = find(sb, 'stco'), stss = find(sb, 'stss'), stsd = find(sb, 'stsd'), mdhd = find(kids(mdia.b, mdia.e), 'mdhd'), hdlr = find(kids(mdia.b, mdia.e), 'hdlr');
+              const n = rd(stsz.b + 8), sizes = []; let tot = 0; for (let i = 0; i < n; i++) { sizes.push(rd(stsz.b + 12 + 4 * i)); tot += sizes[i]; }
+              const ent = stsd.b + 8; T.push({ kind: tag(hdlr.b + 8), n, sizes, tot, delta: rd(stts.b + 12), ts: rd(mdhd.b + 12), first: rd(stco.b + 8), stss, ent, tag: tag(ent + 4), w: (u[ent + 8 + 24] << 8) | u[ent + 8 + 25], h: (u[ent + 8 + 26] << 8) | u[ent + 8 + 27] }); }
+            const V = T.find(x => x.kind === 'vide'), Au = T.find(x => x.kind === 'soun'), avcc = V && find(kids(V.ent + 8 + 78, rd(V.ent) + V.ent), 'avcC'), all = T.reduce((q, x) => q + x.tot, 0);
+            info = { n: V && V.n, tot: all, delta: V && V.delta, ts: V && V.ts, movieMs: rd(mvhd.b + 16), first: V && V.first, keys: V && V.stss ? rd(V.stss.b + 4) : 0, w: V && V.w, h: V && V.h, tag: V && V.tag, mdatLen: mdat.e - mdat.b, tracks: T.length, audio: Au, stssBox: V && V.stss };
+            if (!V || V.tag !== 'avc1' || !avcc) { ok1 = false; why = 'no avc1 or avcC'; }
+            else if (V.first !== mdat.b) { ok1 = false; why = `the first frame is at ${V.first}, the media data starts at ${mdat.b}`; }
+            else if (all !== info.mdatLen) { ok1 = false; why = `${all} bytes of frames, ${info.mdatLen} bytes of media data`; }
             else if (mdat.e !== u.length) { ok1 = false; why = 'bytes after the media data'; }
-            info.avcC = u.slice(avcc.b, avcc.e); info.sizes = sizes; }
-          row('the MP4 is built right: boxes in order, the media data where the table says', ok1, ok1 ? `${info.n} frames, ${info.tot} bytes in the media data, ${info.keys} key frames, movie ${info.movieMs} ms` : why);
+            else if (Au && Au.first !== mdat.b + V.tot) { ok1 = false; why = `the sound is at ${Au.first}, after the picture it would be at ${mdat.b + V.tot}`; }
+            if (ok1) { info.avcC = u.slice(avcc.b, avcc.e); info.sizes = V.sizes; } }
+          row('the MP4 is built right: boxes in order, the media data where the table says', ok1, ok1 ? `${info.n} frames, ${info.tot} bytes in the media data, ${info.keys} key frames, movie ${info.movieMs} ms, ${info.tracks} track${info.tracks === 1 ? '' : 's'}` : why);
           row(`the MP4 says ${C.w}x${C.h}, ${C.fps} frames a second and ${want} frames (the cut and the end card)`, ok1 && info.w === C.w && info.h === C.h && info.ts / info.delta === C.fps && info.n === want && Math.abs(info.movieMs - want / C.fps * 1000) < 2, ok1 ? `${info.w}x${info.h}, ${info.ts / info.delta} fps, ${info.n} frames, ${info.movieMs} ms (wanted ${want} and ${(want / C.fps * 1000) | 0})` : why);
           if (ok1 && typeof VideoDecoder !== 'undefined') { // take it apart again with the browser's decoder: three frames, and every frame decodes
             const got = {}, pick = new Set([1, Math.round(C.fps * (b - a) / 2), want - 3]), seen = { n: 0 }; let decErr = null, off = info.first;
@@ -3634,7 +3637,7 @@ export async function checkClips() {
             const dec = new VideoDecoder({ output: fr => { const i = ++seen.n; if (pick.has(i)) { g.drawImage(fr, 0, 0, 72, 128); got[i] = g.getImageData(0, 0, 72, 128).data.slice(); } fr.close(); }, error: e => { decErr = e; } });
             dec.configure({ codec: 'avc1.42E01F', codedWidth: C.w, codedHeight: C.h, description: info.avcC });
             const keyAt = new Set();
-            const stssBox = (() => { const t = find(kids(moov.b, moov.e), 'trak'), m = find(kids(t.b, t.e), 'mdia'), mi = find(kids(m.b, m.e), 'minf'), sb = find(kids(mi.b, mi.e), 'stbl'); return find(kids(sb.b, sb.e), 'stss'); })();
+            const stssBox = info.stssBox;
             for (let i = 0; i < info.keys; i++) keyAt.add(rd(stssBox.b + 8 + 4 * i));
             for (let i = 0; i < info.n; i++) { dec.decode(new EncodedVideoChunk({ type: keyAt.has(i + 1) ? 'key' : 'delta', timestamp: i * 33333, data: u.subarray(off, off + info.sizes[i]) })); off += info.sizes[i]; }
             await dec.flush(); dec.close();
@@ -3644,8 +3647,52 @@ export async function checkClips() {
             row('the first and a middle frame are the game, not a blank', s1 && s2 && s1.sd > 10 && s2.sd > 10 && s1.navy < 0.5 && s2.navy < 0.5, s1 && s2 ? `spread of brightness ${s1.sd.toFixed(0)} and ${s2.sd.toFixed(0)}; navy ${(s1.navy * 100).toFixed(0)}% and ${(s2.navy * 100).toFixed(0)}%` : 'a frame did not come out');
             row('the last frames are the end card: Lobster navy with the yellow in it', s3 && s3.navy > 0.4 && s3.yel > 0.003, s3 ? `navy ${(s3.navy * 100).toFixed(0)}%, yellow ${(s3.yel * 100).toFixed(1)}%` : 'a frame did not come out');
           } else if (ok1) rows.push({ name: 'every frame of the MP4 decodes', ok: true, got: 'this browser has no VideoDecoder, so the frames were not decoded' });
+          { // the sound: the game's own graph, rendered offline, encoded, and boxed in as a second track
+            const want = caps.aac || caps.opus, A = info.audio;
+            row(want ? 'the clip has sound: an audio track beside the picture' : 'this browser has no sound encoder: the clip is silent and says so', want ? !!(ok1 && A && r.audio && (A.tag === 'Opus' || A.tag === 'mp4a')) : !!(!A && r.silent && /no sound/i.test(r.silent)),
+              want ? `${r.audio}, ${A ? A.n : 0} packets, ${A ? A.tag : 'no track'}${A ? ', ' + (A.n * A.delta / A.ts).toFixed(2) + ' s' : ''}` : `silent: "${r.silent}"`);
+            if (want && A) {
+              row('the sound is as long as the clip', Math.abs(A.n * A.delta / A.ts - want_s(want_n)) < 0.1, `${(A.n * A.delta / A.ts).toFixed(2)} s of sound for ${want_s(want_n).toFixed(2)} s of picture`);
+              row('the sound is not silence: the engine, the water and the splashes are in it', (CLIP.soundPeak || 0) > 0.02 && (CLIP.soundPeak || 0) <= 1, `loudest sample ${(CLIP.soundPeak || 0).toFixed(3)} (clips at 1)`);
+              if (A.tag === 'Opus' && typeof AudioDecoder !== 'undefined') { let got = 0, sq = 0, decErr = null, off = A.first;
+                const ad = new AudioDecoder({ output: d => { const b = new Float32Array(d.numberOfFrames); d.copyTo(b, { planeIndex: 0, format: 'f32-planar' }); for (let i = 0; i < b.length; i++) sq += b[i] * b[i]; got += d.numberOfFrames; d.close(); }, error: e => { decErr = e; } });
+                ad.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+                for (let i = 0; i < A.n; i++) { ad.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round(i * A.delta / A.ts * 1e6), data: u.subarray(off, off + A.sizes[i]) })); off += A.sizes[i]; }
+                await ad.flush(); ad.close(); const rms = Math.sqrt(sq / Math.max(1, got));
+                row('the sound track decodes, and what comes out is not silence', !decErr && got > 48000 * (want_s(want_n) - 0.2) && rms > 0.003, decErr ? String(decErr.message || decErr) : `${(got / 48000).toFixed(2)} s decoded, level ${rms.toFixed(3)} rms`); }
+              else rows.push({ name: 'the sound track decodes, and what comes out is not silence', ok: true, got: `${A.tag} is boxed in but this browser could not decode it here, so only the box was checked` });
+            }
+          }
         }
       }
+      if (r) { // keeping it: Share where the browser can, Save always
+        const nav = Object.getOwnPropertyDescriptor(Navigator.prototype, 'share'), can = Object.getOwnPropertyDescriptor(Navigator.prototype, 'canShare'), sent = [];
+        const putBack = () => { for (const k of ['share', 'canShare']) delete navigator[k]; };
+        try {
+          putBack(); CLIP.last = r; clipPanel('x', '', 1, true);
+          row('with no sharing in the browser there is no Share button, and Save is there', CLIP_UI.share.hidden && !CLIP_UI.save.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}, Save ${CLIP_UI.save.hidden ? 'hidden' : 'shown'} (this browser: share ${typeof navigator.share})`);
+          Object.defineProperty(navigator, 'canShare', { configurable: true, value: d => !!(d && d.files && d.files.length && d.files[0].type === 'video/mp4') });
+          Object.defineProperty(navigator, 'share', { configurable: true, value: async d => { sent.push(d); } });
+          clipPanel('x', '', 1, true); const shown = !CLIP_UI.share.hidden, did = await clipShare();
+          row('where the browser can share files, Share hands it the clip as a file', shown && did === true && sent.length === 1 && sent[0].files[0].name === r.name && sent[0].files[0].size === r.bytes && sent[0].files[0].type === 'video/mp4',
+            `button ${shown ? 'shown' : 'hidden'}, share() got ${sent.length} call, ${sent[0] ? sent[0].files[0].name + ' ' + sent[0].files[0].size + ' B ' + sent[0].files[0].type : 'nothing'}`);
+          Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => false }); clipPanel('x', '', 1, true);
+          row('where it cannot take this file, there is no Share button', CLIP_UI.share.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}`);
+        } finally { putBack(); if (nav) Object.defineProperty(Navigator.prototype, 'share', nav); if (can) Object.defineProperty(Navigator.prototype, 'canShare', can); }
+        { const click0 = HTMLAnchorElement.prototype.click, seen = []; HTMLAnchorElement.prototype.click = function () { seen.push({ href: this.href, name: this.download }); };
+          let size = -1; try { clipSave(); if (seen[0]) size = (await (await fetch(seen[0].href)).blob()).size; } finally { HTMLAnchorElement.prototype.click = click0; }
+          row('Save downloads the very same file', seen.length === 1 && /\.mp4$/.test(seen[0].name) && /^blob:/.test(seen[0].href) && size === r.bytes, seen[0] ? `${seen[0].name}, ${size} B (the clip is ${r.bytes} B)` : 'no download started'); }
+        CLIP_UI.prog.hidden = true;
+      }
+      { // the photo: 1080x1350, the game, and a small logo in the corner
+        const ph = await clipPhoto(); let dims = 'nothing', sd = 0, logo = 0;
+        if (ph) { const bm = await createImageBitmap(ph.blob); dims = `${bm.width}x${bm.height}`; const cv = document.createElement('canvas'); cv.width = 108; cv.height = 135; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(bm, 0, 0, 108, 135);
+          const d = g.getImageData(0, 0, 108, 135).data; let sum = 0, sq = 0; for (let i = 0; i < d.length; i += 4) { const y = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]; sum += y; sq += y * y; } sd = Math.sqrt(sq / (d.length / 4) - (sum / (d.length / 4)) ** 2);
+          const c2 = document.createElement('canvas'); c2.width = 270; c2.height = 338; const g2 = c2.getContext('2d', { willReadFrequently: true }); g2.drawImage(bm, 0, 0, 270, 338);
+          const e = g2.getImageData(190, 306, 80, 32).data; let hit = 0; for (let i = 0; i < e.length; i += 4) if (e[i] > 190 && e[i + 1] < 100 && e[i + 2] > 50 && e[i + 2] < 200) hit++; logo = hit / (e.length / 4); bm.close(); }
+        row(`a photo is ${SP.photo.w}x${SP.photo.h}, is the game and not a blank, and has the logo in the corner`, !!ph && dims === `${SP.photo.w}x${SP.photo.h}` && sd > 10 && logo > 0.015, ph ? `${dims}, ${(ph.bytes / 1e3) | 0} kB ${ph.type}, spread of brightness ${sd.toFixed(0)}, ${(logo * 100).toFixed(0)}% of the corner box is the logo's pink` : `nothing came back (${CLIP.error || ''})`);
+        row('taking the photo left the game as it was', !CLIP.busy && renderer.domElement.width === bw0 && renderer.domElement.height === bh0 && canvas.style.visibility !== 'hidden' && Math.abs(REPLAY.t - a) < 1e-6 && camera.zoom === 1, `busy ${CLIP.busy}, canvas ${renderer.domElement.width}x${renderer.domElement.height}, zoom ${camera.zoom}`);
+        CLIP_UI.prog.hidden = true; }
       // the other path: MediaRecorder (WebM), the one a browser without an H.264 encoder would take
       if (caps.mr) { const w0 = performance.now(), rw = await clipMake({ a, b: a + 1, speed: 1, force: 'webm' }); let dims = 'nothing';
         if (rw) { const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(rw.blob); dims = await new Promise(rs => { v.onloadedmetadata = () => rs(v.videoWidth + 'x' + v.videoHeight); v.onerror = () => rs('would not open'); setTimeout(() => rs('timed out'), 8000); }); URL.revokeObjectURL(v.src); }
