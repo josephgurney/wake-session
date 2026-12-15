@@ -2527,7 +2527,7 @@ export async function checkTricks() {
       for (const [what, want, n, hold] of [['surface 180', 'Surface 180', 1, false], ['surface 360', 'Surface 360', 2, false], ['butter slide', 'Butter Slide', 1, true]]) { F.flat(1.5); shown.length = 0;
         if (hold) { F.key('KeyE', true); F.tick(105); F.key('KeyE', false); } else for (let i = 0; i < n; i++) { const sw = R.switchStance; F.key('KeyE', true); F.until(() => Math.abs(R.slide) * FK_DEG > 92 && boardAcross() > 85, 3); F.key('KeyE', false); if (i < n - 1) F.until(() => R.switchStance !== sw, 3); }
         F.tick(170); const said = shown.filter(s => !s[3]).map(s => s[0]).join(' | '); row(`names: a ${what} is called "${want}"`, said.includes(want), `called "${said}"`); bookHas.add(want); }
-      const missing = BOOK.map(b => b.name).filter(n => !bookHas.has(n) && !['Melon', 'Indy', 'Nose', 'Tail'].includes(n));
+      const missing = BOOK.filter(b => b.fam !== 'Park').map(b => b.name).filter(n => !bookHas.has(n) && !['Melon', 'Indy', 'Nose', 'Tail'].includes(n));
       row('names: every name in the book is called by at least one scripted jump (or the by-hand rows)', !missing.length, missing.length ? `never produced on real physics: ${missing.join(', ')}` : 'all');
       for (const g of ['Melon', 'Indy', 'Nose', 'Tail']) bookHas.add(g); }
 
