@@ -56,6 +56,54 @@ TRICKS = [
     {"name": "backroll, let go", "axis": "flip", "charge": 0.3, "after": "relax", "expect": (0, False)},
 ]
 
+# (v0.14) What each scripted jump is called and pays. Every row is a popped 6 m cut unless it says otherwise, on the same water
+# as the rest. `run` is RUN_JS's config: `tricks` are rotation inputs at once (axis, wound in for `charge` s, then `after`, `dir`
+# 1 or -1), `side` -1 cuts in off the other wake (a toeside cut riding regular), `sw` rides switch, `handle` lets the handle out
+# from the pop until `until` s of air (None: to the water) and pulls it in at `pull`, `edge` is how much of the edge is held.
+# `want` is the callout's name and `pts` the points it should pay; a row with `fail` must bail with that reason instead.
+# `lay` says whether the body must lay out (True), or never (False). A bench row is not a claim that a rider can do the trick
+# with the fingers in the way riders do: it is what the game calls the rotation it is given.
+TRICK_NAMES = [
+    {"name": "a plain popped cut", "run": {"cut": 6, "mode": "pop"}, "want": "Wake to Wake", "pts": [660, 740]},
+    {"name": "a held 3 m cut", "run": {"cut": 3, "mode": "hold"}, "want": "Wake Jump", "pts": [240, 280]},
+    {"name": "tap for a 180", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "spin", "charge": 0.12, "after": "relax"}]}, "want": "W2W FS 180", "pts": [770, 850]},
+    {"name": "tap the other way", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "spin", "charge": 0.12, "after": "relax", "dir": -1}]}, "want": "W2W BS 180", "pts": [770, 850]},
+    {"name": "wind up, open: 360", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "spin", "charge": 0.3, "after": "open"}]}, "want": "W2W FS 360", "pts": [1240, 1360]},
+    {"name": "wind up the other way, open: 360", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "spin", "charge": 0.3, "after": "open", "dir": -1}]}, "want": "W2W BS 360", "pts": [1240, 1360]},
+    {"name": "wind up, tuck: 540", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "spin", "charge": 0.3, "after": "tuck"}]}, "want": "W2W FS 540", "pts": [2430, 2690]},
+    {"name": "wind up the other way, tuck: 540", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "spin", "charge": 0.3, "after": "tuck", "dir": -1}]}, "want": "W2W BS 540", "pts": [2430, 2690]},
+    {"name": "backroll, hold", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck"}]}, "want": "Backroll", "pts": [870, 970]},
+    {"name": "backroll with a tap of spin", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck"}, {"axis": "spin", "charge": 0.06, "after": "relax"}]}, "want": "W2W Roll to Revert", "pts": [1790, 1990]},
+    {"name": "backroll with a tap of spin the other way", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck"}, {"axis": "spin", "charge": 0.06, "after": "relax", "dir": -1}]}, "want": "W2W Roll to Blind", "pts": [1790, 1990]},
+    {"name": "backroll with a full spin", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck"}, {"axis": "spin", "charge": 0.16, "after": "relax"}]}, "want": "Mobe", "pts": [1280, 1420]},
+    {"name": "front roll off the toe edge", "run": {"cut": 6, "mode": "pop", "side": -1, "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck", "dir": -1}]}, "want": "W2W Front Roll", "pts": [1550, 1710]},
+    {"name": "front roll with a tap of spin", "run": {"cut": 6, "mode": "pop", "side": -1, "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck", "dir": -1}, {"axis": "spin", "charge": 0.06, "after": "relax"}]}, "want": "Scarecrow", "pts": [1000, 1120]},
+    {"name": "tantrum", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "roll", "charge": 0.3, "after": "tuck", "dir": -1}]}, "want": "W2W Tantrum", "pts": [1940, 2160]},
+    {"name": "tantrum with a tap of spin", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "roll", "charge": 0.3, "after": "tuck", "dir": -1}, {"axis": "spin", "charge": 0.06, "after": "relax", "dir": -1}]}, "want": "W2W Tantrum to Blind", "pts": [1780, 1980]},
+    {"name": "tantrum with a full spin", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "roll", "charge": 0.3, "after": "tuck", "dir": -1}, {"axis": "spin", "charge": 0.14, "after": "relax", "dir": -1}]}, "want": "W2W Whirlybird", "pts": [1580, 1760]},
+    {"name": "front flip off the toe edge", "run": {"cut": 6, "mode": "pop", "side": -1, "tricks": [{"axis": "roll", "charge": 0.3, "after": "tuck"}]}, "want": "W2W Front Flip", "pts": [1550, 1710]},
+    {"name": "front flip off the heel edge", "run": {"cut": 6, "mode": "pop", "tricks": [{"axis": "roll", "charge": 0.3, "after": "tuck"}]}, "want": "Heelside Front Flip", "pts": [870, 970]},
+    {"name": "tantrum off the toe edge", "run": {"cut": 6, "mode": "pop", "side": -1, "tricks": [{"axis": "roll", "charge": 0.3, "after": "tuck", "dir": -1}]}, "want": "Toeside Tantrum", "pts": [870, 970]},
+    {"name": "riding switch", "run": {"cut": 6, "mode": "pop", "sw": True, "side": -1}, "want": "Switch Wake to Wake", "pts": [690, 770]},
+    {"name": "switch, tap for a 180", "run": {"cut": 6, "mode": "pop", "sw": True, "side": -1, "tricks": [{"axis": "spin", "charge": 0.12, "after": "relax", "dir": -1}]}, "want": "W2W Switch FS 180", "pts": [790, 870]},
+    {"name": "switch, tap the other way", "run": {"cut": 6, "mode": "pop", "sw": True, "side": -1, "tricks": [{"axis": "spin", "charge": 0.12, "after": "relax"}]}, "want": "W2W Switch BS 180", "pts": [790, 870]},
+    {"name": "switch backroll", "run": {"cut": 6, "mode": "pop", "sw": True, "side": -1, "tricks": [{"axis": "flip", "charge": 0.3, "after": "tuck"}]}, "want": "W2W Switch Backroll", "pts": [1560, 1740]},
+    {"name": "melon, tweaked", "run": {"cut": 6, "mode": "pop", "grab": {"name": "Melon", "from": 0.15, "until": 0.75}}, "want": "W2W Tweaked Melon", "pts": [1520, 1680]},
+    {"name": "indy, tweaked", "run": {"cut": 6, "mode": "pop", "grab": {"name": "Indy", "from": 0.15, "until": 0.75}}, "want": "W2W Tweaked Indy", "pts": [1520, 1680]},
+    {"name": "nose, tweaked", "run": {"cut": 6, "mode": "pop", "grab": {"name": "Nose", "from": 0.15, "until": 0.75}}, "want": "W2W Tweaked Nose", "pts": [1520, 1680]},
+    {"name": "tail, tweaked", "run": {"cut": 6, "mode": "pop", "grab": {"name": "Tail", "from": 0.15, "until": 0.75}}, "want": "W2W Tweaked Tail", "pts": [1520, 1680]},
+    {"name": "melon, caught", "run": {"cut": 6, "mode": "pop", "grab": {"name": "Melon", "from": 0.2, "until": 0.45}}, "want": "W2W Melon", "pts": [950, 1050]},
+    {"name": "raley: handle out at the lip, pulled in at 0.9 s", "run": {"cut": 6, "mode": "pop", "handle": {"until": 0.5, "pull": 0.9}}, "want": "W2W Raley", "pts": [1830, 2030], "lay": True},
+    {"name": "raley, held out longer", "run": {"cut": 6, "mode": "pop", "handle": {"until": 0.7, "pull": 1.0}}, "want": "Raley", "pts": [1330, 1470], "lay": True},
+    {"name": "raley with a tap of spin: krypt", "run": {"cut": 6, "mode": "pop", "handle": {"until": 0.5, "pull": 0.9}, "tricks": [{"axis": "spin", "charge": 0.12, "after": "relax"}]}, "want": "Krypt", "pts": [1410, 1570], "lay": True},
+    {"name": "raley with a wound spin: s-bend", "run": {"cut": 6, "mode": "pop", "handle": {"until": 0.5, "pull": 0.9}, "tricks": [{"axis": "spin", "charge": 0.3, "after": "open", "dir": -1}]}, "want": "W2W S-Bend", "pts": [2170, 2410], "lay": True},
+    {"name": "raley, switch", "run": {"cut": 6, "mode": "pop", "sw": True, "side": -1, "handle": {"until": 0.5, "pull": 0.9}}, "want": "W2W Switch Raley", "pts": [1860, 2060], "lay": True},
+    {"name": "raley, still laid out at the water", "run": {"cut": 6, "mode": "pop", "handle": {"until": None}}, "want": None, "fail": "Still laid out at the water", "lay": True},
+    {"name": "the same cut with the handle left alone", "run": {"cut": 6, "mode": "pop"}, "want": "Wake to Wake", "pts": [660, 740], "lay": False},
+    {"name": "an easy cut, handle out", "run": {"cut": 6, "mode": "pop", "edge": 0.65, "handle": {"until": 0.5, "pull": 0.9}}, "want": "Wake to Wake", "pts": [600, 740], "lay": False},
+    {"name": "a toeside cut, handle out", "run": {"cut": 6, "mode": "pop", "side": -1, "handle": {"until": 0.5, "pull": 0.9}}, "want": "Toeside Wake Jump", "pts": [340, 420], "lay": False},
+]
+
 # Crashes off a popped 3 m jump, followed through the ragdoll. `fall` is which way the chest should face 0.3 s in:
 # 'up' (thrown on their back), 'down' (thrown on their face) or None.
 CRASHES = [
@@ -89,11 +137,27 @@ TARGETS = [
     ("Hard-cut line load (x body weight)", "maxT", 1.0, 1.5, "pop"),
 ]
 
+# (v0.15) The park: checkPark() in tools/probe.js holds the floating features to these numbers (every row it checks is in
+# PARK_SPEC there), at 60, 30 and 20 frames a second. (label, metric key, low, high). A ride on a 10 m box from the water at
+# the boat's speed with the line slack; a hit on the 4 m kicker at the same speed.
+PARK_TARGETS = [
+    ("Box: time on it (s)", "onT", 0.95, 1.3),
+    ("Box: speed off the end (m/s)", "exitSpeed", 7.0, 9.4),
+    ("Kicker: lip vertical / along speed", "lipRatio", 0.40, 0.48),
+    ("Kicker: flight (s)", "flight", 0.6, 1.1),
+    ("Kicker: a pop adds (m/s)", "pop", 0.8, 2.4),
+    ("Worst pull toward a feature's middle (m/s2)", "pull", 0.0, 1e-6),
+]
+
 # Scripted rider, run inside the page. Freezes the live loop and steps the sim by hand at 120 Hz.
 RUN_JS = """
 (cfg) => {
   physics = function(){}; gatherInput = function(){};
   boatZ = 0; simTime = 0; resetRider();   // same water, same chop, every run
+  if (cfg.sw) R.switchStance = true;       // (v0.14) riding switch from the start
+  const sd = cfg.side || 1;                // (v0.14) +1: out past the left wake and back in; -1: the right one
+  const trs = cfg.tricks || (cfg.trick ? [cfg.trick] : []);   // (v0.14) one rotation input, or several at once
+  let layMax = 0, lipLay = null;
   const dt = 1/120, traj = [], bail0 = bail, show0 = showTrick;
   let failReason = null, rot = 0, crash = null, shown = null;
   bail = (...a) => { failReason = a[0]; bail0(...a); };
@@ -103,20 +167,21 @@ RUN_JS = """
   while (t < 30) {
     const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
     if (phase === 'settle') { R.steerIn = 0; if (t > 1) phase = 'cut'; if (t > 0.8) cruiseT = R.tension/(RIDER_M*G); }
-    else if (phase === 'cut') { R.steerIn = -1; if (R.pos.x < -(xc + cfg.cut)) phase = 'hold'; }
+    else if (phase === 'cut') { R.steerIn = -sd; if (-sd * R.pos.x > xc + cfg.cut) phase = 'hold'; }
     else if (phase === 'hold') { R.steerIn = 0; if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) phase = 'edge'; }
     else if (phase === 'edge') {
-      R.steerIn = 1;
+      R.steerIn = sd * (cfg.edge == null ? 1 : cfg.edge);   // (v0.14) cfg.edge: how much of the edge, as a stick gives it
       if (cfg.mode !== 'relaxed' && R.state === 'riding') R.loading = true;
-      if (R.state === 'riding' && R.vySurf > 1.5 && R.pos.x < 0) { if (cfg.mode === 'pop') { R.popRequest = true; R.loading = false; } phase = 'go'; }
+      if (R.state === 'riding' && R.vySurf > 1.5 && sd * R.pos.x < 0) { if (cfg.mode === 'pop') { R.popRequest = true; R.loading = false; } phase = 'go'; }
       if (R.state === 'air') phase = 'go';
     } else {
-      R.steerIn = 0; R.flipIn = 0;
-      const tr = cfg.trick;
-      if (tr && R.state === 'air') {
+      R.steerIn = 0; R.flipIn = 0; R.rollIn = 0;
+      if (R.state === 'air') for (const tr of trs) {
         const inp = (R.airT < tr.charge ? 1 : tr.after === 'tuck' ? 1 : tr.after === 'open' ? -1 : 0) * (tr.dir || 1);
-        if (tr.axis === 'spin') R.steerIn = inp; else R.flipIn = -inp;   // down arrow: backroll
+        if (tr.axis === 'spin') R.steerIn = inp; else if (tr.axis === 'roll') R.rollIn = inp; else R.flipIn = -inp;   // down arrow: backroll
       }
+      const hd = cfg.handle;   // (v0.14) the handle let out from the pop (-1), until `until` s of air (null: to the water), pulled in at `pull` s
+      if (hd) R.handleIn = R.state === 'air' && hd.pull != null && R.airT >= hd.pull ? 1 : R.state === 'riding' || hd.until == null || R.airT < hd.until ? -1 : 0;
       const gb = cfg.grab;
       if (gb) R.grabHeld[gb.name] = R.state === 'air' && R.airT >= gb.from && (gb.until == null || R.airT < gb.until);
     }
@@ -125,8 +190,9 @@ RUN_JS = """
     if (phase === 'edge' || phase === 'go') {
       maxT = Math.max(maxT, R.tension/(RIDER_M*G));
       maxSpeed = Math.max(maxSpeed, Math.hypot(R.vel.x, R.vel.z));
-      if (was === 'riding' && R.state === 'air') takeoff = {x: R.pos.x, y: R.pos.y, vy: R.vel.y, lip: wakeH(-crestX(d), d)};
-      if (R.state === 'air') { traj.push([R.pos.x, R.pos.y, R.airT]); rot = cfg.trick && cfg.trick.axis === 'flip' ? R.flip : R.spin; }
+      if (was === 'riding' && R.state === 'air') { takeoff = {x: R.pos.x, y: R.pos.y, vy: R.vel.y, lip: wakeH(-crestX(d), d)}; lipLay = {arm: R.layArm, edge: R.lipEdge, load: R.lipLoad}; }
+      layMax = Math.max(layMax, R.lay);
+      if (R.state === 'air') { traj.push([R.pos.x, R.pos.y, R.airT]); rot = trs[0] && trs[0].axis === 'flip' ? R.flip : trs[0] && trs[0].axis === 'roll' ? R.roll : R.spin; }
       if (takeoff && R.state !== 'air') { landed = R.pos.x; result = R.state === 'bail' ? 'bail' : 'landed'; break; }
     }
     t += dt;
@@ -152,7 +218,8 @@ RUN_JS = """
   const wake = [];
   for (let u = -7; u <= 7.001; u += 0.05) wake.push([u, wakeH(u, d)]);
   const peak = traj.reduce((m, p) => Math.max(m, p[1]), -9);
-  return {cfg, result, traj, wake, takeoff, landed, farCrest: crestX(d), cruiseT, maxT, rot, failReason, crash, shown,
+  R.handleIn = 0;
+  return {cfg, result, traj, wake, takeoff, landed, farCrest: crestX(d), cruiseT, maxT, rot, failReason, crash, shown, lipLay, layMax, layHeld: R.layHeld,
           landingSpeed: R.lastLanding ? R.lastLanding.vn : null,
           speedRatio: maxSpeed/BOAT_SPEED, airT: traj.length ? traj[traj.length-1][2] : 0,
           aboveLip: takeoff ? peak - takeoff.lip : 0};

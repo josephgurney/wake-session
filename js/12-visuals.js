@@ -3,7 +3,7 @@
 
 // ---------- visuals per frame ----------
 const _tiltQ=new THREE.Quaternion(),_yawQ=new THREE.Quaternion(),_tmpQ=new THREE.Quaternion(),_e=new THREE.Euler();
-const handleW=V3(),handleAxisW=V3(),_v=V3(),_v2=V3(),_invQ=new THREE.Quaternion();
+const handleW=V3(),handleAxisW=V3(),_v=V3(),_v2=V3(),_invQ=new THREE.Quaternion(),_layQ=new THREE.Quaternion(),_layY=V3(),_layZ=V3();
 const poseParams={rag:false,crouch:0.3,twist:0.85,pull:0,back:0,axis:V3(0,1,0),axisVel:V3(),armReach:0.57*0.96,pylon:V3(),up:V3(0,1,0),look:V3(),handle:V3(),handleAxis:V3(0,0,1),handleFree:false,grab:{name:null,reach:0,reachV:0,tweak:0,tweakV:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},bail:0,dt:1/60};
 const OVER_LEAD=0.25, LEAN_MAX=55*DEG, BODY_W=9, BODY_Z=0.75; // how far a rider can hang off the board, and how quickly the body follows the forces
 function updateRiderVisual(dt){
@@ -28,7 +28,16 @@ function updateRiderVisual(dt){
     _tmpQ.setFromAxisAngle(UP,R.spin*DEG); R.quat.copy(_tmpQ).multiply(R.baseQuat);
     _tmpQ.setFromAxisAngle(V3(1,0,0),R.flip*DEG); R.quat.multiply(_tmpQ);
     _tmpQ.setFromAxisAngle(V3(0,0,1),R.roll*DEG); R.quat.multiply(_tmpQ);
-    R.renderQuat.copy(R.quat); riderOrigin(R.quat,rider.position);
+    R.renderQuat.copy(R.quat);
+    // A raley, as shown (R.lay, js/11-game.js): the body swings out along the line, head toward the boat, chest to the
+    // water, RALEY_TILT off upright so the board is the highest thing; a spin turns it about its own length. About the
+    // centre of mass, like any rotation in the air. R.quat, which the landing is judged by, is left as the physics has it.
+    if(R.lay>0){ const pl=pylonPos(), a=RALEY_TILT-Math.PI/2, ca=Math.cos(a), sa=Math.sin(a);
+      _v.set(pl.x-R.pos.x,0,pl.z-R.pos.z).normalize();
+      _hm.makeBasis(_v2.set(_v.x*sa,ca,_v.z*sa),_layY.set(_v.x*ca,-sa,_v.z*ca),_layZ.crossVectors(UP,_v));
+      _layQ.setFromRotationMatrix(_hm).multiply(_tmpQ.setFromAxisAngle(UP,R.spin*DEG));
+      R.renderQuat.slerp(_layQ,smootherstep(0,1,R.lay)); }
+    riderOrigin(R.renderQuat,rider.position);
   } else if(RAG.on){ // a bail: the rider's frame is the ragdoll's board
     ragBoardFrame(); rider.position.copy(RAG.org); R.renderQuat.setFromRotationMatrix(_hm.makeBasis(RAG.ex,RAG.ey,RAG.ez));
   }
@@ -134,7 +143,7 @@ function slideSheet(){ const k=slideFx.k, r=Math.random; slideThrow(1.3, 0.6+1.2
 function slideMist(){ const r=Math.random; slideThrow(1.3, 0.5, 0.8+1.0*r(), 0.8, 1.2+1.2*r(), 0.7+0.7*r(), SPRAY_MIST); }
 function updateEffects(dt){
   // the board while riding: foam on the water, and spray off the edge that's biting, thrown out of the turn
-  if(R.state==='riding'){
+  if(R.state==='riding'&&R.on<0){   // (on a feature there is no water under the board: no foam, no roost, no slide spray)
     const sp=Math.hypot(R.vel.x,R.vel.z), ssl=Math.sin(R.slide), across=ssl*ssl, edge=Math.abs(R.steer)*(1-across), spd=sp/BOAT_SPEED;   // a rail only throws a roost while the board runs along it
     if(across>0.02&&sp>1){ const F=slideFx; F.k=across*Math.pow(clamp(spd,0,1.5),1.5); F.dt=dt;
       F.x=R.pos.x; F.y=R.pos.y+0.04; F.z=R.pos.z; F.hx=Math.sin(R.boardYaw); F.hz=Math.cos(R.boardYaw); F.dx=R.vel.x/sp; F.dz=R.vel.z/sp; F.sp=sp;

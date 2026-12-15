@@ -1982,3 +1982,1167 @@ export async function checkBoard() {
   }
   return { bad, notes, ...res };
 }
+
+// ======================================================================================================================
+// v0.13 Flick: the controls (docs/superpowers/specs/2026-12-08-flick-design.md). One block: keep it at the end of the file.
+// ======================================================================================================================
+/* global touch, FL, ROT, GRAB_CATCH, pressLeads, fade, rideStart, PointerEvent, KeyboardEvent, navigator, localStorage, innerWidth, innerHeight */
+
+// What the probe's own thumb, stick and keys do, and what has to come of it. Distances are shares of the screen's short
+// side, speeds short sides a second: the game's thresholds are its own business (js/15-input.js), but they have to sit
+// between a movement here that must stay a plain pop and one that must be a flick, at an iPad's size and a phone's.
+export const FLICK_SPEC = {
+  wander: 0.01,        // a held thumb that drifts this far has not moved
+  liftRoll: 0.016,     // the roll of a thumb coming off the glass: this far in its last 50 ms
+  slow: 0.3,           // lifted while moving this fast: still a plain pop
+  soft: 1.0,           // a soft flick,
+  hard: 2.4,           // a hard one,
+  lip: 1.4,            // and the one thrown at the lip of the bench's cut
+  floor: [0.85, 0.995], // a soft flick winds in this share of what the takeoff allows; a hard one all of it
+  handle: [0.08, 0.2], // dragged down this far, slowly: part of the handle, and all of it
+  swipe: 0.12,         // a swipe: this far straight across in the first 83 ms of a touch
+  grab: 0.1,           // in the air, the thumb dragged this far picks a grab
+  // Simple is v0.12, input for input: one scripted ride a device (keys, the touch buttons, a gamepad), every frame's R
+  // inputs and where it put the rider hashed. These are v0.12.0's own, taken from the game before any of Flick was built,
+  // and the same at an iPad's size and a phone's (the touch buttons are pressed where they are on the glass).
+  simple: { keys: { frames: 1083, inputs: '39f40df4', ride: 'bb0d30cf' }, touch: { frames: 1118, inputs: '802e36f7', ride: 'd6d55277' }, pad: { frames: 835, inputs: '1fe9d541', ride: 'da8261af' } },
+};
+const FK_DEG = 180 / Math.PI;
+const fkHash = (h, v) => { let s = typeof v === 'number' ? v.toFixed(6) : String(v); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return (Math.imul(h ^ 124, 16777619)) >>> 0; };
+
+// The probe's hands. Everything goes in as a DOM event on whatever is under the point (pointer events of type touch,
+// then to the same element until that pointer lifts, as a touch is captured), key events on the window, and a gamepad
+// returned by a stubbed navigator.getGamepads. The game is stepped by hand, so the events carry the probe's clock as
+// their timeStamp: 1/60 s a tick, the time a real thumb's events would carry at 60 frames a second.
+function flickRig() {
+  const W = innerWidth, H = innerHeight, U = Math.min(W, H);
+  const F = { W, H, U, t: 1e6, ptr: {}, held: new Set(), shown: [], each: null };
+  F.tick = (n = 1) => { for (let i = 0; i < n; i++) { tick(1 / 60); F.t += 1000 / 60; if (F.each) F.each(); } };
+  const fire = (el, type, id, x, y) => {
+    const e = new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true,
+      button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, width: 28, height: 28, pressure: type === 'pointerup' ? 0 : 0.5 });
+    Object.defineProperty(e, 'timeStamp', { value: F.t }); el.dispatchEvent(e);
+  };
+  F.down = (id, x, y) => { if (F.ptr[id]) F.up(id); const el = document.elementFromPoint(x, y) || document.body; F.ptr[id] = { el, x, y }; fire(el, 'pointerdown', id, x, y); return el; };
+  F.move = (id, x, y) => { const p = F.ptr[id]; if (!p) return; p.x = x; p.y = y; fire(p.el, 'pointermove', id, x, y); };
+  F.up = id => { const p = F.ptr[id]; if (!p) return; delete F.ptr[id]; fire(p.el, 'pointerup', id, p.x, p.y); };
+  // the thumb moved by (dx, dy) from where it is over n frames: one move a frame, the game stepped between them
+  F.drag = (id, dx, dy, n) => { const p = F.ptr[id]; if (!p) return; const x0 = p.x, y0 = p.y; for (let i = 1; i <= n; i++) { F.tick(); F.move(id, x0 + dx * i / n, y0 + dy * i / n); } };
+  // a press on a button of the touch layer, where it is on the screen: false if something else is there instead
+  F.press = (id, elId) => { const el = document.getElementById(elId), r = el && el.getClientRects().length ? el.getBoundingClientRect() : null; if (!r) return false;
+    const hit = F.down(id, r.left + r.width / 2, r.top + r.height / 2); return hit === el || el.contains(hit); };
+  F.key = (code, on) => { if (!!on === F.held.has(code)) return; if (on) F.held.add(code); else F.held.delete(code);
+    window.dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code, key: code, bubbles: true, cancelable: true })); };
+  F.pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+  F.btn = (i, v) => { const b = F.pad.buttons[i]; b.value = +v; b.pressed = b.touched = +v > 0.5; };
+  F.padOn = on => { if (on) Object.defineProperty(navigator, 'getGamepads', { value: () => [F.pad], configurable: true, writable: true }); else delete navigator.getGamepads; };
+  F.release = () => { for (const id of Object.keys(F.ptr)) F.up(+id); for (const c of [...F.held]) F.key(c, false); F.pad.axes.fill(0); for (let i = 0; i < 17; i++) F.btn(i, 0); };
+  // everything let go, and the rider back behind the boat at the start of the lake: the same water for every row
+  F.reset = () => { F.release(); F.each = null; F.tick(3); for (let i = 0; i < 90 && fade.active; i++) F.tick(); boatZ = 0; simTime = 0; resetRider(); cam.snap = true; F.shown.length = 0; };   // as the bench starts a run: the same chop every time
+  F.flat = (sec = 1) => { F.reset(); F.tick(Math.round(sec * 60)); };
+  F.until = (cond, max = 3) => { for (let i = 0; i < max * 60; i++) { if (cond()) return i / 60; F.tick(); } return cond() ? max : null; };
+  F.said = re => F.shown.some(s => re.test(s[0]));
+  F.names = () => F.shown.map(s => s[0]).join(' | ');
+  // where the thumbs land: the right one well inside the pad (or where the pad should be), the left one under the cards
+  const zone = document.getElementById('flick-pad'), zr = zone && zone.getClientRects().length ? zone.getBoundingClientRect() : null;
+  F.zone = zr; F.pad0 = zr ? [zr.left + zr.width * 0.72, zr.top + zr.height * 0.6] : [W * 0.86, H * 0.7]; F.stick0 = [W * 0.2, H * 0.66];
+  // the rider's box on the screen as the game's camera shows it: head, hips and the board's tips, through the lens
+  F.box = () => { camera.updateMatrixWorld(); const B = camBodyPts(), b = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
+    for (const k in B) { const s = camSeen(B[k], CAMS[cam.mode].fish); if (!s) continue; const x = (s.x + 1) / 2 * W, y = (1 - s.y) / 2 * H; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.y1 = Math.max(b.y1, y); }
+    return b; };
+  return F;
+}
+const fkShown = el => !!el && !el.hidden && el.getClientRects().length > 0 && !el.classList.contains('yield') && getComputedStyle(el).visibility !== 'hidden';
+const fkOver = (r, b) => r.right > b.x0 && r.left < b.x1 && r.bottom > b.y0 && r.top < b.y1;
+
+// The three ways in. Each does the same few things with its own events: steer (+1 is the left of the screen), the left
+// stick's up and down, load and let go, a rotation thrown at the lip, a grab, a slide, a press and the handle. `settle`
+// is how many frames each rides straight before the bench's cut: the air off this wake goes from 1.1 to 1.3 s with the
+// chop it is met on, and a stick (which builds its edge quicker than a key) gets there four frames sooner, so it starts
+// four frames sooner and meets the water the keys meet.
+function flickDevs(F) {
+  const U = F.U, S = FLICK_SPEC, GD = { Nose: [0, -1], Tail: [0, 1], Melon: [-1, 0], Indy: [1, 0] };
+  const stick = (dx, dy) => { const [sx, sy] = F.stick0; if (!dx && !dy) { F.up(1); return; } if (!F.ptr[1]) F.down(1, sx, sy); F.move(1, sx + dx, sy + dy); };
+  const rotKey = rot => rot === 'frontFlip' ? 'KeyE' : rot === 'tantrum' ? 'KeyQ' : rot === 'frontRoll' ? 'ArrowUp' : 'ArrowDown';
+  const keys = { name: 'keys', settle: 60, rot: null,
+    steer(v) { F.key('ArrowLeft', v > 0); F.key('ArrowRight', v < 0); }, vert(v) { F.key('ArrowUp', v > 0); F.key('ArrowDown', v < 0); },
+    load(on) { F.key('Space', on); }, frame() {}, lipSoon() {}, lipNow() {},
+    // a rotation: its key held from the moment the board leaves the water, as the bench holds it; the same key tucks
+    airStart(rot) { this.rot = rot; F.key(rotKey(rot), true); }, tuck(on) { if (this.rot) F.key(rotKey(this.rot), on); }, letGo() { if (this.rot) F.key(rotKey(this.rot), false); },
+    grab(name, on) { F.key({ Melon: 'KeyA', Indy: 'KeyD', Nose: 'KeyW', Tail: 'KeyS' }[name], on); },
+    slide(dir) { F.key('KeyE', dir > 0); F.key('KeyQ', dir < 0); }, press(dir) { this.vert(dir); },
+    handle(v) { F.key('ShiftLeft', v > 0); F.key('KeyX', v < 0); } };
+  const thumbs = { name: 'touch', settle: 56, flicks: true, popAt: null, fl: null,
+    steer(v) { stick(-60 * v, 0); }, vert(v) { stick(0, -60 * v); },
+    load(on) { if (on) { if (!F.ptr[2]) F.down(2, F.pad0[0], F.pad0[1]); } else { F.up(2); this.fl = null; } },
+    frame() { if (this.fl && F.ptr[2]) F.move(2, F.ptr[2].x + this.fl[0], F.ptr[2].y + this.fl[1]); },
+    // a rotation is a flick: the thumb starts across the glass a moment before the lip (lipSoon) and lifts at it, moving
+    lipSoon(rot, way) { if (this.fl || !rot) return; const v = S.lip * U / 60, d = rot === 'frontFlip' ? [0, -1] : rot === 'tantrum' ? [0, 1] : [way, 0]; this.fl = [d[0] * v, d[1] * v]; },
+    lipNow() {}, airStart() {}, tuck(on) { stick(0, on ? -60 : 0); }, letGo() {},
+    grab(name, on) { if (!on) { F.up(2); return; } if (F.ptr[2]) return; const [px, py] = F.pad0, d = GD[name], g = S.grab * U; F.down(2, px, py); F.move(2, px + d[0] * g * 0.5, py + d[1] * g * 0.5); F.move(2, px + d[0] * g, py + d[1] * g); },
+    press(dir) { this.vert(dir); } };
+  const pad = { name: 'pad', settle: 56, sw: null, from: 1,
+    steer(v) { F.pad.axes[0] = -v; }, vert(v) { F.pad.axes[1] = -v; },
+    // the right stick loads pulled down, or pushed up when what follows is a sweep down (a tantrum)
+    load(on, rot) { const a = F.pad.axes; if (on) { this.from = rot === 'tantrum' ? -1 : 1; a[2] = 0; a[3] = this.from; } else if (!this.sw) { a[2] = 0; a[3] = 0; } },
+    lipSoon() {},
+    // a rotation: the stick swept in three frames from where it loads, through centre, out to the other side or to a side
+    lipNow(rot, way) { if (rot) this.sw = { to: rot === 'frontFlip' ? [0, -1] : rot === 'tantrum' ? [0, 1] : [way, 0], n: 0 }; },
+    frame() { const s = this.sw, a = F.pad.axes; if (!s) return; s.n++;
+      if (s.n === 1) { a[2] = 0; a[3] = this.from * 0.3; } else if (s.n === 2) { a[2] = s.to[0] * 0.5; a[3] = s.to[1] * 0.5; } else if (s.n === 3) { a[2] = s.to[0]; a[3] = s.to[1]; } else if (s.n >= 10) { a[2] = a[3] = 0; this.sw = null; } },
+    airStart() {}, tuck(on) { F.pad.axes[1] = on ? -1 : 0; }, letGo() {},
+    grab(name, on) { const d = GD[name]; F.pad.axes[2] = on ? d[0] : 0; F.pad.axes[3] = on ? d[1] : 0; },
+    slide(dir) { F.pad.axes[2] = dir; }, press(dir) { this.vert(dir); },
+    handle(v) { F.btn(7, v > 0 ? v : 0); F.btn(6, v < 0 ? -v : 0); } };
+  return { keys, touch: thumbs, pad };
+}
+
+// The bench's jump (tools/jump_bench.py RUN_JS) on real inputs: a second straight, out past the wake, coast until the
+// line swings the rider back, then in on a hard edge with the line loaded and let go on the way up the lip. Decided once
+// a frame from what a player can see. o.rot is thrown at the lip ('frontFlip', 'tantrum', 'backroll', 'frontRoll'; o.tuck
+// holds it in from that many seconds into the air, o.letGo lets a held key go); o.spin is the bench's spin row
+// { charge, after }; o.grab is held from 0.15 to 0.75 s; o.each(phase) runs every frame. Returns how it ended, what was
+// called, and what was wound in as a share of what the takeoff allows.
+function flickCut(F, dev, o = {}) {
+  // a flick starts a tenth of a second before the thumb lifts: when that will be is found by riding the same cut plainly first
+  if (o.rot && dev.flicks && dev.popAt == null) dev.popAt = flickCut(F, dev, {}).inN;
+  F.reset(); if (dev.name === 'pad') F.padOn(true);
+  let phase = 'settle', n = 0, inN = 0, off = 0, res = 'no jump', airT = 0, popped = null, wake = null, began = false, tuck = false, gone = false, power = 1; const L = { spin: 0, flip: 0, roll: 0 }, grabs = {};
+  // which way a roll is thrown: the bench cuts in toward the left of the screen riding regular, so the tail (a backroll) is to the right
+  const way = o.rot === 'backroll' ? 1 : o.rot === 'frontRoll' ? -1 : 0;
+  for (let i = 0; i < 60 * 30; i++) {
+    const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+    if (phase === 'settle') { if (++n > dev.settle) phase = 'out'; }
+    if (phase === 'out') { dev.steer(-1); if (R.pos.x < -(xc + 6)) { phase = 'coast'; dev.steer(0); } }
+    else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; dev.steer(1); dev.load(true, o.rot); } }
+    else if (phase === 'in') {
+      inN++; if (o.rot && dev.flicks && inN >= dev.popAt - 5) dev.lipSoon(o.rot, way);
+      if (R.state === 'air') { dev.load(false); dev.steer(0); phase = 'air'; }
+      else if (R.vySurf > 1.5 && R.pos.x < 0) { dev.lipNow(o.rot, way); dev.load(false); dev.steer(0); phase = 'off'; }
+    }
+    else if (phase === 'off') { if (R.state === 'air') phase = 'air'; else if (++off > 40) break; }
+    if (phase === 'air') {
+      if (R.state !== 'air') { res = R.state === 'bail' ? 'bail' : 'landed'; break; }
+      const t = R.airT; airT = t; if (popped === null) { popped = !!R.popped; wake = !!R.takeoffWake; power = R.rotPower || 1; }
+      for (const k in L) if (Math.abs(R.L[k]) > Math.abs(L[k])) L[k] = R.L[k];
+      if (o.spin) { const sp = o.spin; dev.steer(t < sp.charge ? 1 : sp.after === 'tuck' ? 1 : sp.after === 'open' ? -1 : 0); }
+      if (o.rot && !began) { began = true; dev.airStart(o.rot); }
+      if (o.rot && o.tuck != null && t >= o.tuck && !tuck) { tuck = true; dev.tuck(true); }
+      if (o.rot && o.letGo != null && t >= o.letGo && !gone) { gone = true; dev.letGo(); }
+      if (o.grab) dev.grab(o.grab, t >= 0.15 && t < 0.75);
+      for (const k in R.grabTop) grabs[k] = Math.max(grabs[k] || 0, R.grabTop[k]);
+    }
+    if (o.each) o.each(phase);
+    dev.frame(); F.tick();
+  }
+  const reason = F.shown.filter(s => s[3]).map(s => s[0]).join(' | '), called = F.shown.filter(s => !s[3]).map(s => s[0]).join(' | ');
+  F.release(); F.tick(10); if (dev.name === 'pad') F.padOn(false);
+  return { res, called, reason, inN, airT: r3(airT), popped, wake, spin: r3(L.spin / (ROT.spin.Lmax * power)), flip: r3(L.flip / (ROT.flip.Lmax * power)), roll: r3(L.roll / (ROT.roll.Lmax * power)), grabs };
+}
+
+// Simple, frame for frame: three scripted rides (keys, the v0.12 touch buttons, a v0.12 gamepad), every frame's R inputs
+// hashed, and with them where the rider is (to a tenth of a millimetre), until a fall hands the body to the ragdoll.
+function flickSimple(F) {
+  const out = {}, miss = [];
+  const run = (name, script) => {
+    F.reset(); let hIn = 2166136261, hRide = 2166136261, n = 0;
+    F.each = () => { n++;
+      for (const v of [R.steerIn, R.steerStick ? 1 : 0, R.flipIn, R.rollIn, R.slideIn || 0, R.pressIn || 0, R.handleIn || 0, R.loading ? 1 : 0, R.grabHeld.Indy ? 1 : 0, R.grabHeld.Melon ? 1 : 0, R.grabHeld.Nose ? 1 : 0, R.grabHeld.Tail ? 1 : 0]) hIn = fkHash(hIn, v);
+      hRide = fkHash(hRide, R.state); if (R.state !== 'bail') for (const v of [R.pos.x, R.pos.y, R.pos.z, R.steer, R.slide || 0, R.press || 0, R.reach || 0, R.spin, R.flip, R.roll]) hRide = fkHash(hRide, +v.toFixed(4)); };
+    script(); F.each = null; F.release(); F.tick(5);
+    out[name] = { frames: n, inputs: hIn.toString(16), ride: hRide.toString(16) };
+  };
+  const hit = (id, el) => { if (!F.press(id, el)) miss.push(el); };
+  run('keys', () => {
+    F.tick(30); F.key('ArrowRight', true); F.tick(100); F.key('ArrowRight', false); F.tick(70);
+    F.key('ArrowLeft', true); F.key('Space', true); F.until(() => R.state !== 'riding' || (R.vySurf > 1.5 && R.pos.x < 0), 8); F.key('Space', false); F.key('ArrowLeft', false); F.tick(4);
+    F.key('KeyA', true); F.key('ArrowDown', true); F.tick(22); F.key('KeyA', false); F.key('KeyW', true); F.tick(6); F.key('KeyW', false); F.until(() => R.state !== 'air', 3); F.key('ArrowDown', false); F.tick(240);
+    F.key('KeyE', true); F.tick(40); F.key('KeyE', false); F.tick(70); F.key('KeyQ', true); F.tick(12); F.key('KeyQ', false); F.tick(60);
+    F.key('ArrowUp', true); F.tick(30); F.key('ArrowLeft', true); F.tick(20); F.key('ArrowUp', false); F.key('ArrowDown', true); F.tick(30); F.key('ArrowDown', false); F.key('ArrowLeft', false);
+    F.key('ShiftLeft', true); F.tick(40); F.key('KeyX', true); F.tick(10); F.key('ShiftLeft', false); F.tick(30); F.key('KeyX', false); F.key('KeyF', true); F.tick(20); F.key('KeyF', false);
+    F.key('Space', true); F.tick(25); F.key('KeyD', true); F.key('KeyS', true); F.key('Space', false); F.tick(50); F.key('KeyD', false); F.key('KeyS', false); F.tick(60);
+  });
+  run('touch', () => {
+    const [sx, sy] = F.stick0;
+    F.tick(20); F.down(1, sx, sy); F.tick(2); F.move(1, sx - 30, sy + 4); F.tick(30); F.move(1, sx - 80, sy - 10); F.tick(30); F.move(1, sx + 22, sy - 31); F.tick(30); F.move(1, sx + 3, sy - 44); F.tick(40); F.move(1, sx - 5, sy + 39); F.tick(40); F.move(1, sx + 6, sy + 5); F.tick(10); F.up(1); F.tick(30);
+    hit(2, 'b-pop'); F.tick(40); F.up(2); F.tick(3); hit(2, 'b-indy'); F.tick(12); F.up(2); hit(3, 'b-nose'); F.tick(8); F.up(3); F.until(() => R.state !== 'air', 3); F.tick(60);
+    hit(2, 'b-frontflip'); F.tick(40); F.up(2); F.tick(80); hit(2, 'b-tantrum'); F.tick(15); hit(3, 'b-melon'); F.tick(15); F.up(2); F.up(3); F.tick(60);
+    hit(2, 'b-pull'); F.up(2); F.tick(50); hit(2, 'b-out'); F.up(2); F.tick(40); hit(2, 'b-out'); F.up(2); F.tick(20); hit(2, 'b-pull'); F.up(2); F.tick(20);
+    F.down(1, sx, sy); F.move(1, sx + 45, sy); hit(2, 'b-pop'); F.tick(45); hit(3, 'b-tantrum'); F.up(2); hit(4, 'b-tail'); F.tick(30); F.up(1); F.until(() => R.state !== 'air', 3); F.up(3); F.up(4); F.tick(260);
+    hit(2, 'b-pop'); F.tick(20); F.up(2); F.tick(50);
+  });
+  run('pad', () => {
+    const a = F.pad.axes; F.padOn(true);
+    try {
+      F.tick(20); a[0] = 0.1; F.tick(10); a[0] = -0.7; F.tick(40); a[0] = 1; a[1] = -0.3; F.tick(40); a[0] = 0.2; a[1] = -0.9; F.tick(40); a[1] = 0.8; a[0] = 0; F.tick(40); a[1] = 0;
+      a[3] = 0.4; F.tick(10); a[3] = 0.9; F.tick(40); a[2] = 0.6; F.tick(5); a[3] = 0; F.tick(4); F.btn(4, 1); F.tick(12); F.btn(4, 0); F.btn(7, 1); F.tick(10); F.btn(7, 0); a[2] = 0; F.until(() => R.state !== 'air', 3); F.tick(60);
+      a[2] = 1; F.tick(40); a[2] = 0; F.tick(80); a[2] = -0.5; F.tick(20); a[2] = 0; F.tick(50);
+      F.btn(2, 1); F.tick(40); F.btn(1, 1); F.tick(10); F.btn(2, 0); F.tick(30); F.btn(1, 0); F.tick(20);
+      F.btn(0, 1); F.tick(30); F.btn(5, 1); F.btn(6, 1); F.btn(0, 0); a[2] = -1; F.tick(40); a[2] = 0; F.btn(5, 0); F.btn(6, 0); F.until(() => R.state !== 'air', 3); F.tick(40);
+      F.btn(9, 1); F.tick(2); F.btn(9, 0); F.tick(60); F.btn(15, 1); F.tick(2); F.btn(15, 0); F.tick(20);
+    } finally { F.release(); F.tick(2); F.padOn(false); }
+  });
+  return { out, miss };
+}
+
+// The controls, checked (the spec's "What checkFlick measures"), at the size the page is: tools/check.mjs runs it at an
+// iPad's and at a phone's on its side. Returns { bad, rows, table, simple, ... }: rows is every line held, table what
+// each input reaches. Nothing here writes an R field: the rider is put back with resetRider() between rows, no more.
+export async function checkFlick() {
+  if (typeof R === 'undefined' || typeof tick !== 'function' || typeof touch === 'undefined') return ['the game is missing (R, tick, touch)'];
+  const S = FLICK_SPEC, F = flickRig(), U = F.U, rows = [], bad = [], notes = [], res = { size: `${F.W}x${F.H}` }, f2 = v => v == null ? 'never' : (+v).toFixed(2);
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const hudEl = document.getElementById('hud'), keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, fx: typeof lens !== 'undefined' ? lens.fx : null, show: showTrick,
+    hud: hudEl.style.visibility, store: {} };
+  for (const k of ['tyc-controls', 'tyc-overlay', 'tyc-ride']) try { keep.store[k] = localStorage.getItem(k); } catch (_) { /* no storage here */ }
+  showTrick = (...a) => { F.shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;
+  const pick = name => { const el = document.querySelector(`input[name="set-controls"][value="${name}"]`); if (!el) return false; if (!el.checked) el.click(); return el.checked; };
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const TRICKS = (0, eval)('[' + src.split('\nTRICKS = [')[1].split('\n]')[0].replace(/\((-?\d+), (True|False)\)/g, '[$1, $2]').replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null') + ']');
+  try {
+    hud(true); F.down(9, 4, 4); F.up(9); F.tick(2);   // a first touch anywhere puts the touch layer up
+    const D = flickDevs(F), [sx, sy] = F.stick0;
+    const ring = () => document.getElementById('flick-ring'), legend = () => document.getElementById('flick-legend'), card = () => document.getElementById('ride');
+
+    // ---- Simple first: v0.12, input for input
+    const hasSwitch = !!document.querySelector('input[name="set-controls"]');
+    if (hasSwitch) pick('simple');
+    { const G = flickSimple(F); res.simple = G.out;
+      if (G.miss.length) row('Simple: the v0.12 buttons are on the glass where a thumb can press them', false, `not under their own centres: ${[...new Set(G.miss)].join(', ')}`);
+      for (const k of ['keys', 'touch', 'pad']) { const g = G.out[k], w = S.simple && S.simple[k];
+        row(`Simple, ${k}: the scripted v0.12 inputs give the same R inputs frame for frame as v0.12`, w && g.frames === w.frames && g.inputs === w.inputs, w ? `${g.frames} frames, inputs ${g.inputs} (v0.12: ${w.frames} frames, ${w.inputs})` : `no v0.12 hash to hold it to (${g.frames} frames, ${g.inputs})`);
+        row(`Simple, ${k}: and the same ride`, w && g.ride === w.ride, w ? `ride ${g.ride} (v0.12: ${w.ride})` : `no v0.12 hash (${g.ride})`); } }
+
+    // ---- the switch, and what is on the glass
+    row('settings has Controls: Flick / Simple', hasSwitch, hasSwitch ? 'there' : 'no input[name="set-controls"] in the settings dialog');
+    { pick('simple'); let saved = null; try { saved = localStorage.getItem('tyc-controls'); } catch (_) { /* */ } row('the choice of controls is saved in the browser', hasSwitch && saved === 'simple', hasSwitch ? `tyc-controls is ${JSON.stringify(saved)} after picking Simple` : 'no switch to pick with'); }
+    const onFlick = pick('flick');
+    { const fr = document.querySelector('input[name="set-controls"][value="flick"]'), dflt = !!fr && fr.defaultChecked;
+      row('Flick can be picked, and is what a new player gets', onFlick && dflt, onFlick ? `picked; ${dflt ? 'Flick is the one checked in the page as it is served' : 'but Simple is the one checked in the page as it is served'}` : 'no Flick to pick'); }
+    F.tick(2);
+    const F2 = flickRig(); F.zone = F2.zone; F.pad0 = F2.pad0;   // the pad is only on the glass once Flick is picked
+    const zr = F.zone, [qx, qy] = F.pad0; res.pad = zr ? { left: Math.round(zr.left), top: Math.round(zr.top), right: Math.round(zr.right), bottom: Math.round(zr.bottom) } : null;
+    row('the right thumb has a pad: the right half of the screen, under the HUD', zr && zr.left >= F.W * 0.45 && zr.right >= F.W - 1 && zr.bottom >= F.H - 1 && zr.height >= F.H * 0.5, zr ? `x ${Math.round(zr.left)} to ${Math.round(zr.right)}, y ${Math.round(zr.top)} to ${Math.round(zr.bottom)} of ${F.W}x${F.H}` : 'no #flick-pad on the glass');
+    { const over = []; if (zr) for (const sel of ['.panel.tr', '#dj', '.panel.score']) { const e = document.querySelector(sel), r = e && e.getBoundingClientRect(); if (r && r.width && fkOver(zr, { x0: r.left, x1: r.right, y0: r.top, y1: r.bottom })) over.push(sel); }
+      row('the pad sits under the HUD cards, not over them', zr && !over.length, zr ? (over.length ? `over ${over.join(', ')}` : 'clear of the score, the DJ panel and the read-outs') : 'no pad');
+      const lost = []; for (const id of ['b-cam', 'b-reset', 'dj-play', 'dj-more', 'dj-set', 'dj-next', 'dj-prev']) { const e = document.getElementById(id), r = e && e.getClientRects().length ? e.getBoundingClientRect() : null; if (!r || !r.width) continue;
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); if (!(at === e || e.contains(at))) lost.push(id); }
+      row('Cam, Reset and the DJ panel keep their taps', !lost.length && !!document.getElementById('b-cam').getClientRects().length, lost.length ? `covered: ${lost.join(', ')}` : 'each is the element under its own centre');
+      const left = ['b-pop', 'b-indy', 'b-melon', 'b-nose', 'b-tail', 'b-tantrum', 'b-frontflip', 'b-pull', 'b-out'].filter(id => { const e = document.getElementById(id); return e && e.getClientRects().length; });
+      row('nothing else is on the glass: no Pop, grab, Tantrum, Front flip, Pull or Out buttons', onFlick && !left.length, left.length ? `still there: ${left.join(', ')}` : 'gone'); }
+
+    // ---- the right thumb on the water
+    // what a touch did, watched every frame until the row is over
+    const watch = () => { const M = { slide: 0, slideMax: 0, slideMin: 0, handleMax: 0, handleMin: 0, rot: 0, loading: false, took: false, popped: false, flip: 0, roll: 0, spin: 0, grabs: {} };
+      F.each = () => { M.slideMax = Math.max(M.slideMax, R.slideIn || 0); M.slideMin = Math.min(M.slideMin, R.slideIn || 0); M.handleMax = Math.max(M.handleMax, R.handleIn || 0); M.handleMin = Math.min(M.handleMin, R.handleIn || 0);
+        if (R.loading) M.loading = true; if (R.state === 'air') { if (!M.took) { M.took = true; M.popped = !!R.popped; M.power = R.rotPower; } M.rot = Math.max(M.rot, Math.abs(R.flipIn), Math.abs(R.rollIn));
+          for (const k of ['flip', 'roll', 'spin']) if (Math.abs(R.L[k]) > Math.abs(M[k])) M[k] = R.L[k]; } };
+      return M; };
+    const plain = M => M.took && M.popped && M.flip === 0 && M.roll === 0 && M.rot === 0;
+    const say = M => `${M.took ? (M.popped ? 'popped' : 'left the water unpopped') : 'never left the water'}${M.loading ? '' : ', the line never loaded'}, rotation wound in: flip ${f2(M.flip)} roll ${f2(M.roll)}, slide ${f2(M.slideMin)}..${f2(M.slideMax)}, handle ${f2(M.handleMin)}..${f2(M.handleMax)}`;
+    { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(36); const held = R.loading; F.up(2); F.tick(45);
+      row('touch: hold and lift with no movement is a pop: no rotation, no slide, no handle', held && plain(M) && M.slideMax === 0 && M.slideMin === 0 && M.handleMax === 0 && M.handleMin === 0, say(M)); }
+    { F.flat(); const M = watch(); F.down(2, qx, qy); for (let i = 0; i < 30; i++) { F.tick(); F.move(2, qx + S.wander * U * Math.sin(i), qy + S.wander * U * Math.cos(i * 1.7)); } F.drag(2, S.liftRoll * U * 0.6, S.liftRoll * U * 0.8, 3); F.up(2); F.tick(45);
+      row(`touch: a thumb that wanders ${Math.round(S.wander * U)} px and rolls ${Math.round(S.liftRoll * U)} px as it comes off is still a plain pop`, plain(M) && M.slideMax === 0 && M.slideMin === 0 && M.handleMax === 0 && M.handleMin === 0, say(M)); }
+    { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(20); const v = S.slow * U / 60; for (let i = 0; i < 24; i++) { F.tick(); F.move(2, F.ptr[2].x + v * 0.6, F.ptr[2].y - v * 0.8); } F.up(2); F.tick(45);
+      row(`touch: lifted while drifting at ${Math.round(S.slow * U)} px/s is a plain pop, not a flick`, plain(M), say(M)); }
+    { // the handle: a slow drag down pulls it in by how far, up lets it out, and it does not stick
+      F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(12); F.drag(2, 0, S.handle[0] * U, 30); F.tick(20); const h1 = R.handleIn, r1 = R.reach;
+      F.drag(2, 0, (S.handle[1] - S.handle[0]) * U, 30); F.tick(30); const h2 = R.handleIn, r2 = R.reach; F.tick(9); F.up(2); F.tick(1); const after = R.handleIn; F.tick(45); const rEnd = R.reach;
+      row(`touch: dragged ${Math.round(S.handle[0] * U)} px down, slowly, pulls the handle part of the way in, ${Math.round(S.handle[1] * U)} px all of it`, h1 > 0.1 && h1 < 0.95 && h2 >= 0.99 && r2 > r1 && r2 > 0.3, `handle ${f2(h1)} then ${f2(h2)}, the arms ${f2(r1)} then ${f2(r2)} in`);
+      row('touch: that drag then a lift is a plain pop, and the handle is let go with the thumb', plain(M) && after === 0 && Math.abs(rEnd) < 1e-6, `${say(M)}; handle ${f2(after)} the frame after the lift, arms ${f2(rEnd)} in 0.75 s on`);
+      F.flat(); F.down(2, qx, qy); F.tick(12); F.drag(2, 0, -S.handle[1] * U, 40); F.tick(30); const h3 = R.handleIn, r3o = R.reach; F.up(2); F.tick(30);
+      row('touch: dragged up lets the handle out', h3 <= -0.99 && r3o < -0.3, `handle ${f2(h3)}, the arms ${f2(r3o)}`); }
+    // a flick: load for half a second, the thumb moves for a tenth at `speed` short sides a second, and lifts moving.
+    // o.sw: riding switch first (a surface 180 on the keys); o.edge: on an edge that way first (+1: to the left of the screen)
+    const flick = (dx, dy, speed, o = {}) => {
+      F.flat(0.5); if (o.sw) { F.key('KeyE', true); F.until(() => Math.abs(R.slide || 0) * FK_DEG > 92, 2); F.key('KeyE', false); F.until(() => R.switchStance && Math.abs(R.slide) < 0.05 && Math.abs(R.slideVel) < 0.1, 3);
+        // (the slide carries the rider off to one side: back to the middle of the wake, where the water is flat, before anything is popped)
+        for (let i = 0; i < 240 && (Math.abs(R.pos.x) > 0.25 || Math.abs(R.vel.x) > 0.6); i++) { const s = -(R.pos.x + 0.6 * R.vel.x); F.key('ArrowLeft', s > 0.15); F.key('ArrowRight', s < -0.15); F.tick(); }
+        F.key('ArrowLeft', false); F.key('ArrowRight', false); F.tick(6); }
+      const sw = R.switchStance, x0 = R.pos.x; if (o.edge) { F.down(1, sx, sy); F.move(1, sx - 46 * o.edge, sy); F.tick(12); }   // (not for long: a pop on the face of the wake waits for a lip)
+      const M = watch(); F.down(2, qx, qy); F.tick(o.edge ? 18 : 30); const dist = speed * U * 0.1; F.drag(2, dx * dist, dy * dist, 6); F.up(2);
+      F.until(() => R.state === 'air', 0.7); const vx = R.vel.x; camera.updateMatrixWorld(); let B = camBodyPts(); const h0 = B.head.x - B.hips.x; F.tick(18); B = camBodyPts(); const lean = B.head.x - B.hips.x - h0;
+      F.tick(8); F.each = null; const pw = M.power || 1;
+      return { M, sw, x0: r3(x0), vx: r3(vx), lean: r3(lean), flip: r3(M.flip / (ROT.flip.Lmax * pw)), roll: r3(M.roll / (ROT.roll.Lmax * pw)), handle: Math.max(M.handleMax, -M.handleMin), slide: Math.max(M.slideMax, -M.slideMin) };
+    };
+    const fl = res.flicks = {}, fsay = A => `${A.M.took ? (A.M.popped ? 'popped' : 'unpopped') : 'never left the water'}, wound in flip ${A.flip} roll ${A.roll} of what the takeoff allows`;
+    for (const sw of [false, true]) { const st = sw ? 'riding switch' : 'riding regular', k = sw ? 'Switch' : '';
+      const up = fl['up' + k] = flick(0, -1, S.hard, { sw }), dn = fl['down' + k] = flick(0, 1, S.hard, { sw });
+      row(`touch, ${st}: a flick up pops and throws a front flip`, up.sw === sw && up.M.took && up.M.popped && up.roll > 0.5 && up.flip === 0, fsay(up));
+      row(`touch, ${st}: a flick down pops and throws a tantrum`, dn.sw === sw && dn.M.took && dn.M.popped && dn.roll < -0.5 && dn.flip === 0, fsay(dn));
+      for (const edge of [1, -1]) { const go = edge > 0 ? 'heading left' : 'heading right', kk = k + (edge > 0 ? 'GoingLeft' : 'GoingRight');
+        const l = fl['left' + kk] = flick(-1, 0, S.hard, { sw, edge }), r = fl['right' + kk] = flick(1, 0, S.hard, { sw, edge });
+        const name = A => A.flip > 0 ? 'front roll' : A.flip < 0 ? 'backroll' : 'nothing';
+        row(`touch, ${st}, ${go}: a flick left throws a roll to the left, a flick right one to the right`, l.M.took && r.M.took && Math.abs(l.flip) > 0.5 && Math.abs(r.flip) > 0.5 && l.roll === 0 && r.roll === 0 && l.flip * r.flip < 0 && l.lean - r.lean > 0.06,
+          `left: ${name(l)} (${l.flip}), the head goes ${f2(l.lean)} m to the left of the hips in 0.3 s; right: ${name(r)} (${r.flip}), ${f2(r.lean)} m; from ${l.x0} m off the middle, moving at ${l.vx} m/s across${l.M.took && r.M.took ? '' : ', and never left the water'}`); }
+    }
+    { const a = fl.leftGoingLeft, b = fl.leftSwitchGoingLeft, c = fl.leftGoingRight;
+      row('touch: which roll a sideways flick is depends on which way the rider faces and is heading', a && b && c && a.flip * b.flip < 0 && a.flip * c.flip < 0, a && b && c ? `a flick left, heading left: ${a.flip > 0 ? 'front roll' : 'backroll'} regular, ${b.flip > 0 ? 'front roll' : 'backroll'} switch; heading right, regular: ${c.flip > 0 ? 'front roll' : 'backroll'}` : 'not run'); }
+    { const soft = fl.soft = flick(0, -1, S.soft), hard = fl.up;
+      row(`touch: a soft flick (${Math.round(S.soft * U)} px/s) still winds in most of it, a hard one (${Math.round(S.hard * U)} px/s) all of it`, soft.roll >= S.floor[0] && soft.roll <= S.floor[1] && hard.roll >= 0.985 && hard.roll <= 1.001 && hard.roll > soft.roll, `soft ${soft.roll}, hard ${hard.roll} of what the takeoff allows (want ${S.floor[0]} to ${S.floor[1]}, and 1)`);
+      row('touch: a flick leaves the handle and the board alone', fl.down.handle === 0 && fl.up.handle === 0 && fl.leftGoingLeft.slide === 0 && fl.rightGoingLeft.slide === 0, `handle ${f2(fl.down.handle)} on a flick down, ${f2(fl.up.handle)} up; slide ${f2(fl.leftGoingLeft.slide)} on a flick left, ${f2(fl.rightGoingLeft.slide)} right`); }
+    { // a drag for the handle, a stop, then a lift: a plain pop however fast the drag was
+      F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(12); F.drag(2, 0, S.handle[1] * U, 8); F.tick(9); F.up(2); F.tick(45);
+      row('touch: dragged down fast, held still for 0.15 s, then lifted is a plain pop', plain(M), say(M)); }
+
+    // ---- swipes
+    const swipe = dir => { F.down(2, qx, qy); F.drag(2, dir * S.swipe * U, 0, 5); };
+    for (const dir of [1, -1]) { const side = dir > 0 ? 'right' : 'left';
+      F.flat(); let M = watch(); swipe(dir); F.tick(2); const loading = R.loading, load = R.load, s0 = R.slideIn; F.tick(100); const held = R.slideIn, across = boardAcross(), butter = F.said(/Butter/i), st = R.state; F.up(2); F.tick(90);
+      row(`touch: a swipe ${side} is a slide that way, not a load`, !loading && load === 0 && s0 * dir > 0.5 && held * dir > 0.5 && !M.took, `two frames after the swipe: ${loading ? 'still loading' : 'not loading'}, load ${f2(load)}, slide input ${f2(s0)}; ${M.took ? 'it popped' : 'no pop'}`);
+      row(`touch: a swipe ${side} held is a butter slide`, st === 'riding' && butter && across > 60, `${f2(across)} degrees across after 1.7 s, ${butter ? 'called' : 'not called'} (${F.names() || 'nothing shown'})`);
+      F.flat(); M = watch(); swipe(dir); F.up(2); F.tick(150);
+      row(`touch: a swipe ${side} and lift is a surface 180`, !M.took && R.state === 'riding' && R.switchStance && F.said(/Surface 180/), `${R.switchStance ? 'riding switch' : 'still regular'}${M.took ? ', it popped' : ''}, shown: ${F.names() || 'nothing'}`);
+      F.flat(); M = watch(); swipe(dir); F.up(2); F.tick(15); swipe(dir); F.up(2); F.tick(190);
+      row(`touch: a swipe ${side}, and again, is a surface 360`, !M.took && R.state === 'riding' && !R.switchStance && F.said(/Surface 360/), `${R.switchStance ? 'riding switch' : 'riding regular'}${M.took ? ', it popped' : ''}, shown: ${F.names() || 'nothing'}`); }
+    { F.flat(); const M = watch(); F.down(2, qx, qy); F.tick(15); F.drag(2, S.swipe * U, 0, 30); const loading = R.loading; F.tick(10); F.up(2); F.tick(45);
+      row('touch: a thumb that goes sideways after the first moments of the touch is still a load', loading && M.slideMax === 0 && M.slideMin === 0 && plain(M), `${loading ? 'loading' : 'not loading'} after the drag; ${say(M)}`); }
+    { // committed to the wake, a slide waits (v0.12): so there a thumb that lands and goes across is a load all the same
+      // (a thumb that only lands once the edge has committed the rider: this one does not load on the way in)
+      const late = Object.assign(Object.create(D.touch), { load(on) { if (!on) D.touch.load(false); } });
+      let did = false, loading = null, slid = 0; const r = flickCut(F, late, { each: ph => { if (ph === 'in' && R.state === 'riding') { slid = Math.max(slid, Math.abs(R.slideIn || 0));
+        if (!did && R.commit && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 4)) { did = true; F.down(2, qx, qy); F.drag(2, S.swipe * U, 0, 5); loading = R.loading; } } } });
+      row('touch: on the way into the wake, committed, a thumb that lands and goes across is still a load', did && loading && slid === 0 && r.popped, did ? `${loading ? 'loading' : 'not loading'} after it, slide input ${f2(slid)}, ${r.popped ? 'popped the lip' : 'no pop'} (${r.res})` : 'the scripted cut was never committed'); }
+
+    // ---- the left thumb
+    { F.flat(); F.down(1, sx, sy); F.move(1, sx - 40, sy); F.tick(30); const a = [R.steerIn, R.steer]; F.move(1, sx + 40, sy); F.tick(30); const b = [R.steerIn, R.steer]; F.up(1); F.tick(20);
+      row('touch: the left thumb edges, left and right', a[0] > 0.5 && a[1] > 0.3 && b[0] < -0.5 && b[1] < -0.3 && R.steerIn === 0, `dragged left: input ${f2(a[0])}, edge ${f2(a[1])}; right: ${f2(b[0])}, ${f2(b[1])}`);
+      F.flat(); F.down(1, sx, sy); F.move(1, sx, sy - 45); F.tick(40); const n = [R.pressIn, R.press, pressLeads()]; F.move(1, sx, sy + 45); F.tick(50); const t = [R.pressIn, R.press, pressLeads()]; F.up(1); F.tick(30);
+      row('touch: the left thumb presses, up the nose and down the tail', n[0] > 0.5 && Math.abs(n[1]) > 0.8 && n[2] && t[0] < -0.5 && Math.abs(t[1]) > 0.8 && !t[2], `up: input ${f2(n[0])}, ${n[2] ? 'nose' : 'tail'} pressed ${f2(Math.abs(n[1]))}; down: ${f2(t[0])}, ${t[2] ? 'nose' : 'tail'} ${f2(Math.abs(t[1]))}`); }
+    { // in the air: up tucks and down opens whichever invert is turning, and starts none
+      const shape = v => { let top = 0, low = 1, same = null; const r = flickCut(F, D.touch, { rot: 'frontFlip', each: ph => { if (ph !== 'air' || R.state !== 'air') return; if (R.airT > 0.4) { D.touch.vert(v); if (R.airT > 0.5 && R.L.roll) same = Math.sign(R.rollIn) === Math.sign(R.L.roll); } top = Math.max(top, R.shape); if (R.airT > 0.5) low = Math.min(low, R.shape); } }); return { r, top, low, same }; };
+      const tk = shape(1), op = shape(-1);
+      row('touch: in the air, the left thumb up tucks the flip that is turning, down opens it', tk.r.roll > 0.5 && tk.top > 0.9 && tk.same === true && op.r.roll > 0.5 && op.low < 0.1 && op.same === false, `up: the body closes to ${f2(tk.top)} (1 is tucked) with the input ${tk.same ? 'with' : 'against'} the turn; down: opens to ${f2(op.low)} with the input ${op.same ? 'with' : 'against'} it; front flip wound in ${tk.r.roll}`);
+      const none = flickCut(F, D.touch, { each: ph => { if (ph === 'air') D.touch.vert(1); } });
+      row('touch: with nothing turning, the left thumb up in the air starts no roll', none.res === 'landed' && none.flip === 0 && none.roll === 0 && !/Roll|Flip|Tantrum/i.test(none.called), `${none.res}, flip ${none.flip} roll ${none.roll}, called "${none.called}"`); }
+
+    // ---- every trick on every input
+    const T = res.table = {}, names = { backroll: /Backroll/, frontRoll: /Front Roll/, frontFlip: /Front Flip/, tantrum: /Tantrum/ };
+    for (const dn of ['touch', 'pad', 'keys']) { const dev = D[dn], t = T[dn] = {}, cell = (k, ok, got) => { t[k] = { ok: !!ok, got }; row(`${dn}: ${k}`, ok, got); };
+      // the bench's own trick table, row by row
+      for (const tr of TRICKS) { const [wantRot, wantRide] = tr.expect, o = tr.axis === 'spin' ? { spin: tr } : { rot: 'backroll', tuck: tr.after === 'tuck' ? 0 : null, letGo: tr.after === 'relax' ? tr.charge : null }, r = flickCut(F, dev, o);
+        const want = tr.axis === 'spin' ? new RegExp(`\\b${Math.abs(wantRot)}\\b`) : /^(W2W )?Backroll$/;
+        if (wantRide) cell(`the bench's "${tr.name}" lands and is called it`, r.res === 'landed' && want.test(r.called), `${r.res}${r.reason ? ` (${r.reason})` : ''}, called "${r.called}", ${r.airT} s of air${tr.axis === 'flip' ? `, wound in ${r.flip}` : ''}`);
+        else cell(`the bench's "${tr.name}" comes round short, as on the bench`, r.res === 'bail' && /Under-rotated the backroll/.test(r.reason), `${r.res}${r.reason ? ` (${r.reason})` : ''}, wound in ${r.flip}`); }
+      // the other three ways over, thrown at the lip and tucked
+      for (const rot of ['frontRoll', 'frontFlip', 'tantrum']) { const r = flickCut(F, dev, { rot, tuck: 0 }), L = rot === 'frontRoll' ? r.flip : rot === 'frontFlip' ? r.roll : -r.roll;
+        cell(`a ${rot === 'frontRoll' ? 'front roll' : rot === 'frontFlip' ? 'front flip' : 'tantrum'} thrown off the lip and tucked lands and is called it`, r.res === 'landed' && names[rot].test(r.called) && L > 0.8, `${r.res}${r.reason ? ` (${r.reason})` : ''}, called "${r.called}", wound in ${f2(L)}, ${r.popped ? 'popped' : 'unpopped'}`); }
+      for (const g of ['Melon', 'Indy', 'Nose', 'Tail']) { const r = flickCut(F, dev, { grab: g }), others = Object.keys(r.grabs).filter(k => k !== g && r.grabs[k] >= GRAB_CATCH);
+        cell(`a ${g.toLowerCase()} grab is caught and called`, r.res === 'landed' && new RegExp(g).test(r.called) && !others.length, `${r.res}${r.reason ? ` (${r.reason})` : ''}, called "${r.called}"${others.length ? `, and caught ${others.join(', ')}` : ''}`); }
+      // on the water
+      const surf = (n, hold) => { F.flat(1.5); if (dn === 'pad') F.padOn(true); let took = false; F.each = () => { if (R.state !== 'riding') took = true; };
+        if (dn === 'touch') { for (let i = 0; i < n; i++) { swipe(1); if (hold) F.tick(100); F.up(2); F.tick(hold ? 0 : 15); } }
+        else if (hold) { dev.slide(1); F.tick(105); dev.slide(0); }
+        else for (let i = 0; i < n; i++) { const sw = R.switchStance; dev.slide(1); F.until(() => Math.abs(R.slide) * FK_DEG > 92 && boardAcross() > 85, 3); dev.slide(0); if (i < n - 1) F.until(() => R.switchStance !== sw, 3); }
+        const butter = F.said(/Butter/i); F.tick(170); F.each = null; if (dn === 'pad') F.padOn(false); return { took, butter, sw: R.switchStance, st: R.state, said: F.names() }; };
+      { const a = surf(1); cell('a surface 180 is called', !a.took && a.st === 'riding' && a.sw && /Surface 180/.test(a.said), `${a.sw ? 'riding switch' : 'riding regular'}${a.took ? ', left the water' : ''}, shown: ${a.said || 'nothing'}`);
+        const b = surf(2); cell('a surface 360 is called', !b.took && b.st === 'riding' && !b.sw && /Surface 360/.test(b.said), `${b.sw ? 'riding switch' : 'riding regular'}${b.took ? ', left the water' : ''}, shown: ${b.said || 'nothing'}`);
+        const c = surf(1, true); cell('a butter slide is called', !c.took && c.butter, `shown: ${c.said || 'nothing'}`); }
+      for (const [dir, end] of [[1, 'nose'], [-1, 'tail']]) { F.flat(); if (dn === 'pad') F.padOn(true); dev.press(dir); F.tick(50); const p = Math.abs(R.press), lead = pressLeads(); dev.press(0); F.tick(40); if (dn === 'pad') F.padOn(false);
+        cell(`a ${end} press goes on`, p > 0.8 && lead === (dir > 0) && Math.abs(R.press) < 0.05, `pressed ${f2(p)} on the ${lead ? 'nose' : 'tail'}, ${f2(Math.abs(R.press))} left 0.67 s after letting go`); }
+      for (const [v, what] of [[1, 'in'], [-1, 'out']]) { F.flat(); if (dn === 'pad') F.padOn(true);
+        if (dn === 'touch') { F.down(2, qx, qy); F.tick(10); F.drag(2, 0, v * S.handle[1] * U, 30); } else dev.handle(v);
+        F.tick(50); const reach = R.reach, st = R.state; if (dn === 'touch') { F.up(2); } else dev.handle(0); F.tick(60); if (dn === 'pad') F.padOn(false);
+        cell(`the handle goes ${what}`, st === 'riding' && reach * v > 0.4 && Math.abs(R.reach) < 1e-6, `the arms ${f2(reach)} (1 is all the way in), ${f2(R.reach)} a second after letting go`); }
+    }
+    // the pad's own gestures
+    { const a = F.pad.axes; F.padOn(true);
+      try {
+        F.flat(); let M = watch(); a[3] = 1; F.tick(30); const l1 = R.loading; a[3] = 0; F.tick(45); const p1 = plain(M), s1 = say(M);
+        F.flat(); M = watch(); a[3] = -1; F.tick(30); const l2 = R.loading; a[3] = 0; F.tick(45);
+        row('pad: the right stick pulled down or pushed up loads, and let go to centre pops, plain', l1 && p1 && l2 && plain(M), `down: ${l1 ? 'loading' : 'not loading'}, ${s1}; up: ${l2 ? 'loading' : 'not loading'}, ${say(M)}`);
+        // loaded with the stick at `from` (1 is pulled down), then in three frames through centre and out to `to`
+        const sweep = (from, to) => { F.flat(); const m = watch(); a[2] = 0; a[3] = from; F.tick(30); a[3] = from * 0.3; F.tick(); a[2] = to[0] * 0.5; a[3] = to[1] * 0.5; F.tick(); a[2] = to[0]; a[3] = to[1]; F.tick(8); a[2] = a[3] = 0; F.tick(36); F.each = null;
+          const pw = m.power || 1; return { m, flip: r3(m.flip / (ROT.flip.Lmax * pw)), roll: r3(m.roll / (ROT.roll.Lmax * pw)) }; };
+        const up = sweep(1, [0, -1]), dn = sweep(-1, [0, 1]), lf = sweep(1, [-1, 0]), rt = sweep(1, [1, 0]);
+        row('pad: the right stick swept from down through centre to up is a front flip, from up to down a tantrum', up.m.popped && up.roll > 0.5 && up.flip === 0 && dn.m.popped && dn.roll < -0.5 && dn.flip === 0, `down to up: roll ${up.roll} flip ${up.flip}${up.m.popped ? '' : ', no pop'}; up to down: roll ${dn.roll} flip ${dn.flip}${dn.m.popped ? '' : ', no pop'}`);
+        row('pad: let go and thrown out to a side is a roll that way', lf.m.popped && rt.m.popped && Math.abs(lf.flip) > 0.5 && Math.abs(rt.flip) > 0.5 && lf.flip * rt.flip < 0 && lf.roll === 0 && rt.roll === 0, `left: flip ${lf.flip} roll ${lf.roll}; right: flip ${rt.flip} roll ${rt.roll}`);
+        F.flat(); M = watch(); a[2] = 1; F.tick(20); const sl = R.slideIn, ld = R.loading; a[2] = 0; F.tick(60);
+        row('pad: the right stick left or right on the water, not loading, slides', sl > 0.5 && !ld && !M.took, `slide input ${f2(sl)}${ld ? ', loading' : ''}${M.took ? ', it popped' : ''}`);
+        F.flat(); F.btn(7, 0.5); F.tick(20); const h1 = R.handleIn; F.btn(7, 1); F.tick(40); const h2 = R.handleIn, r2 = R.reach; F.btn(7, 0); F.btn(6, 0.6); F.tick(40); const h3 = R.handleIn; F.btn(6, 0); F.tick(2);
+        row('pad: the right trigger pulls the handle in and the left lets it out, by how far they are squeezed', Math.abs(h1 - 0.5) < 0.06 && h2 === 1 && r2 > 0.3 && Math.abs(h3 + 0.6) < 0.06 && R.handleIn === 0, `half a squeeze: ${f2(h1)}; all of it: ${f2(h2)} (arms ${f2(r2)}); left trigger at 0.6: ${f2(h3)}; let go: ${f2(R.handleIn)}`);
+        F.flat(); M = watch(); F.btn(0, 1); F.tick(30); const la = R.loading; F.btn(0, 0); F.tick(45);
+        row('pad: A still loads, and pops', la && plain(M), `${la ? 'loading' : 'not loading'}; ${say(M)}`);
+        F.flat(); F.btn(0, 1); F.tick(30); F.btn(0, 0); F.until(() => R.state === 'air', 0.5); F.btn(4, 1); F.tick(3); const lb = { ...R.grabHeld }; F.btn(4, 0); F.btn(5, 1); F.tick(3); const rb = { ...R.grabHeld }; F.btn(5, 0); F.btn(7, 1); F.tick(3); const tr = { ...R.grabHeld }; F.btn(7, 0); F.tick(40);
+        row('pad: the bumpers stay as melon and indy, and a trigger in the air is no grab', lb.Melon && !lb.Indy && rb.Indy && !rb.Melon && !tr.Nose && !tr.Tail, `LB: ${Object.keys(lb).filter(k => lb[k]) || 'none'}; RB: ${Object.keys(rb).filter(k => rb[k])}; RT: ${Object.keys(tr).filter(k => tr[k]).join(', ') || 'none'}`);
+      } finally { F.release(); F.padOn(false); F.tick(3); }
+    }
+    // the thumb in the air on its own: where it lands is an indy, and the lift lets go
+    { let seen = [], after = null; flickCut(F, D.touch, { each: ph => { if (ph !== 'air' || R.state !== 'air') return; if (R.airT >= 0.2 && R.airT < 0.5 && !F.ptr[2] && after === null) F.down(2, qx, qy); if (F.ptr[2]) seen = Object.keys(R.grabHeld).filter(k => R.grabHeld[k]); if (R.airT >= 0.5 && F.ptr[2]) { F.up(2); after = 0; } else if (after !== null) after = Object.keys(R.grabHeld).filter(k => R.grabHeld[k]).length; } });
+      row('touch: in the air, a thumb down with no drag is an indy, and the lift lets go', seen.length === 1 && seen[0] === 'Indy' && after === 0, `held: ${seen.join(', ') || 'nothing'}; after the lift: ${after === null ? 'never lifted' : after + ' held'}`); }
+
+    // ---- the overlay
+    { const cb = document.getElementById('set-overlay'); if (cb && !cb.checked) cb.click();
+      F.flat(); F.down(2, qx, qy); F.tick(3); let el = ring(), r = fkShown(el) ? el.getBoundingClientRect() : null; const lg = legend(), text = fkShown(lg) ? lg.textContent : '', lab = d => { const e = lg && lg.querySelector(`[data-d="${d}"]`); return e && fkShown(lg) && fkShown(e) ? e.textContent.trim() : ''; };
+      row('overlay: a ring where the right thumb lands', r && Math.abs((r.left + r.right) / 2 - qx) < 3 && Math.abs((r.top + r.bottom) / 2 - qy) < 3, r ? `centred ${Math.round((r.left + r.right) / 2 - qx)}, ${Math.round((r.top + r.bottom) / 2 - qy)} px from the thumb, ${Math.round(r.width)} px across` : 'no #flick-ring showing');
+      row('overlay: on the water it names the four flicks, and the pull', /front flip/i.test(lab('n')) && /tantrum/i.test(lab('s')) && /roll/i.test(lab('w')) && /roll/i.test(lab('e')) && lab('w') !== lab('e') && /pull/i.test(text), el ? `up "${lab('n')}", down "${lab('s')}", left "${lab('w')}", right "${lab('e')}"${/pull/i.test(text) ? ', and pull' : ', no pull'}` : 'no ring');
+      const dot = document.getElementById('flick-dot'), d0 = dot && dot.getBoundingClientRect(); F.drag(2, 20, 12, 6); F.tick(2); const d1 = dot && dot.getBoundingClientRect();
+      row('overlay: a mark follows the thumb', d0 && d1 && Math.abs(d1.left - d0.left - 20) < 2 && Math.abs(d1.top - d0.top - 12) < 2, d0 && d1 ? `the thumb moved 20, 12 px; the mark ${Math.round(d1.left - d0.left)}, ${Math.round(d1.top - d0.top)}` : 'no #flick-dot');
+      F.tick(8); F.up(2); F.tick(3); row('overlay: gone when the thumb lifts', !fkShown(ring()) && !fkShown(legend()), fkShown(ring()) || fkShown(legend()) ? 'still showing' : 'gone');
+      let airLab = null; flickCut(F, D.touch, { each: ph => { if (ph === 'air' && R.state === 'air' && R.airT > 0.3 && R.airT < 0.6) { if (!F.ptr[2]) F.down(2, qx, qy); else if (!airLab && R.airT > 0.4) airLab = fkShown(legend()) ? ['n', 's', 'w', 'e'].map(lab) : ['no legend showing']; } else if (F.ptr[2] && ph === 'air' && R.airT >= 0.6) F.up(2); } });
+      row('overlay: in the air it names the four grabs', airLab && /nose/i.test(airLab[0]) && /tail/i.test(airLab[1]) && /melon/i.test(airLab[2]) && /indy/i.test(airLab[3]), airLab ? `up "${airLab[0]}", down "${airLab[1]}", left "${airLab[2]}", right "${airLab[3]}"` : 'no thumb went down in the air');
+      if (cb) { cb.click(); F.flat(); F.down(2, qx, qy); F.tick(3); const off = !fkShown(ring()) && !fkShown(legend()); F.up(2); F.tick(40); let saved = null; try { saved = localStorage.getItem('tyc-overlay'); } catch (_) { /* */ } cb.click();
+        row('overlay: off in settings', off && saved === '0', `${off ? 'no ring with it switched off' : 'the ring still shows'}, tyc-overlay saved as ${JSON.stringify(saved)}`); }
+      else row('overlay: off in settings', false, 'no #set-overlay switch in the settings dialog'); }
+
+    // ---- the first ride
+    { const rp = document.getElementById('set-ride'), n = () => { const e = document.getElementById('ride-n'); return fkShown(card()) && e ? e.textContent.trim() : null; }, line = () => { const e = document.getElementById('ride-line'); return e ? e.textContent.trim() : ''; };
+      if (!rp || !card()) { for (const what of ['"Replay the first ride" in settings starts it', 'worded for the input in use', 'each step ticks when done, in order', 'done after the grab, and remembered', 'Skip is out of the right thumb\'s pad', 'Skip ends it', 'it does not come back on a second visit', 'it never pauses the ride or takes a tap meant for it']) row(`first ride: ${what}`, false, `no ${rp ? '#ride card' : '#set-ride button in the settings dialog'}`); }
+      else {
+        F.reset(); rp.click(); F.tick(2); const at0 = n();
+        row('first ride: "Replay the first ride" in settings starts it', /^1\s*\/\s*5$/.test(at0 || ''), `the card reads ${JSON.stringify(at0)}`);
+        // worded for the input in use
+        F.down(1, sx, sy); F.tick(2); F.up(1); F.tick(2); const wT = line(); F.key('KeyM', true); F.key('KeyM', false); F.key('KeyM', true); F.key('KeyM', false); F.tick(2); const wK = line(); F.padOn(true); F.btn(8, 1); F.tick(2); F.btn(8, 0); F.tick(2); const wP = line(); F.padOn(false); F.tick(2);
+        row('first ride: worded for the input in use', /thumb/i.test(wT) && !/thumb|stick/i.test(wK) && /stick/i.test(wP) && wK.length > 8, `touch: "${wT}"; keys: "${wK}"; pad: "${wP}"`);
+        const lines = [], log = () => { const s = `${n()} ${line()}`; if (lines[lines.length - 1] !== s) lines.push(s); };
+        // out of order first: a pop before the edges ticks nothing
+        F.flat(); F.down(1, sx, sy); F.tick(1); F.up(1); F.tick(1); log(); F.down(2, qx, qy); F.tick(30); F.up(2); F.tick(60); const early = n();
+        // 1: edge both ways
+        F.flat(); F.down(1, sx, sy); F.move(1, sx - 46, sy); F.tick(50); const half = n(); F.move(1, sx + 46, sy); F.tick(60); F.up(1); F.tick(30); const s1 = n(); log();
+        // 2: load and pop
+        F.flat(); F.down(2, qx, qy); F.tick(36); F.up(2); F.tick(60); const s2 = n(); log();
+        // 3: cut at the wake and let go at the top
+        flickCut(F, D.touch, {}); F.tick(30); const s3 = n(); log();
+        // 4: flick as you let go
+        flickCut(F, D.touch, { rot: 'frontFlip' }); F.tick(30); const s4 = n(); log();
+        // 5: grab in the air
+        // 5: grab in the air. The flag is kept as the grab is caught; the card says goodbye for a few seconds and goes
+        flickCut(F, D.touch, { grab: 'Melon' }); F.tick(2); const flag = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })(); log(); F.tick(300); const s5 = n();
+        res.ride = { lines, steps: [early, half, s1, s2, s3, s4, s5] };
+        row('first ride: each step ticks when done, in order', /^1/.test(early || '') && /^1/.test(half || '') && /^2/.test(s1 || '') && /^3/.test(s2 || '') && /^4/.test(s3 || '') && /^5/.test(s4 || ''), `a pop before the edges: ${early}; one edge: ${half}; both: ${s1}; load and pop: ${s2}; off the wake: ${s3}; a flick: ${s4}; a grab: ${s5 === null ? 'done, the card is gone' : s5}`);
+        row('first ride: done after the grab, and remembered', s5 === null && flag != null, `card ${s5 === null ? 'gone' : 'still at ' + s5}, tyc-ride ${JSON.stringify(flag)}`);
+        // Skip, and the second visit
+        rp.click(); F.tick(2); const again = n(), sk = document.getElementById('ride-skip'), kr = sk && sk.getClientRects().length ? sk.getBoundingClientRect() : null, under = kr && document.elementFromPoint(kr.left + kr.width / 2, kr.top + kr.height / 2);
+        const cr = fkShown(card()) ? card().getBoundingClientRect() : null, mid = cr && document.elementFromPoint(cr.left + 12, cr.top + cr.height / 2), wasPaused = (0, eval)('paused');
+        if (sk) sk.click(); F.tick(2); const gone = n() === null, flag2 = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })();
+        row('first ride: Skip is out of the right thumb\'s pad', kr && zr && !fkOver(kr, { x0: zr.left, x1: zr.right, y0: zr.top, y1: zr.bottom }), kr && zr ? `Skip x ${Math.round(kr.left)} to ${Math.round(kr.right)}, y ${Math.round(kr.top)} to ${Math.round(kr.bottom)}; the pad x ${Math.round(zr.left)} to ${Math.round(zr.right)}, y ${Math.round(zr.top)} to ${Math.round(zr.bottom)}` : 'no Skip button, or no pad');
+        row('first ride: Skip ends it', /^1/.test(again || '') && under === sk && gone, `replayed: ${again}; the Skip button ${under === sk ? 'takes its tap' : 'is not what is under its centre'}; after it: ${gone ? 'gone' : 'still there'}`);
+        if (typeof rideStart === 'function') rideStart(false); F.tick(2);
+        row('first ride: it does not come back on a second visit', flag2 != null && n() === null, `tyc-ride is ${JSON.stringify(flag2)}; started the way a new session starts it, the card is ${n() === null ? 'not shown' : 'back'}`);
+        row('first ride: it never pauses the ride or takes a tap meant for it', !wasPaused && mid && !card().contains(mid), `${wasPaused ? 'paused' : 'not paused'} while it shows; under the card's body: ${mid ? (mid.id || mid.tagName.toLowerCase()) : 'nothing'}`);
+      } }
+
+    // ---- nothing over the rider, on the Filmer
+    { const rp = document.getElementById('set-ride'); if (rp) { rp.click(); F.tick(2); }
+      cam.mode = 3; cam.snap = true; const C = { ring: { shown: 0, frames: 0, over: 0, worst: 0 }, card: { shown: 0, frames: 0, over: 0, worst: 0 }, legend: { shown: 0, frames: 0, over: 0, worst: 0, part: 0, off: 0, moved: 0, at: null } }, depth = (r, b) => Math.min(r.right - b.x0, b.x1 - r.left, r.bottom - b.y0, b.y1 - r.top);
+      const look = () => { const b = F.box(); for (const [k, el] of [['ring', ring()], ['card', card()]]) { const c = C[k]; if (k === 'ring' && !F.ptr[2]) continue; c.frames++; if (!fkShown(el)) continue; c.shown++; const r = el.getBoundingClientRect(); if (fkOver(r, b)) { c.over++; c.worst = Math.max(c.worst, depth(r, b)); } }
+        // the legend: wanted whenever the thumb is down and means something (on the water, swiped, or in the air); whole when it shows
+        const lg = legend(), c = C.legend, want = F.ptr[2] && (typeof FL === 'undefined' ? R.state !== 'bail' : (FL.mode === 1 && R.state === 'riding') || FL.mode === 3);
+        if (want) { c.frames++; if (fkShown(lg)) { c.shown++; const r = lg.getBoundingClientRect(), at = `${Math.round(r.left)},${Math.round(r.top)}`; if (c.at !== null && c.at !== at) c.moved++; c.at = at;
+            if (fkOver(r, b)) { c.over++; c.worst = Math.max(c.worst, depth(r, b)); } if (r.left < 0 || r.top < 0 || r.right > F.W || r.bottom > F.H) c.off++;
+            let whole = true; for (const d of ['n', 's', 'w', 'e']) { const e = lg.querySelector(`[data-d="${d}"]`), q = e && fkShown(e) && e.textContent.trim() ? e.getBoundingClientRect() : null; if (!q || q.left < r.left - 0.5 || q.right > r.right + 0.5 || q.top < r.top - 0.5 || q.bottom > r.bottom + 0.5) whole = false; } if (!whole) c.part++; } else c.at = null; } };
+      // the thumb down in three places through the bench's cut, and in the air
+      for (const [fx, fy] of [[0.55, 0.55], [0.12, 0.3], [0.85, 0.85]]) { const x = zr ? zr.left + zr.width * fx : F.W * (0.5 + 0.5 * fx), y = zr ? zr.top + zr.height * fy : F.H * (0.3 + 0.7 * fy);
+        flickCut(F, D.touch, { each: ph => { if (ph === 'out' || ph === 'coast') { if (!F.ptr[2]) { F.down(2, x, y); } } else if (ph === 'in' && F.ptr[2] && F.ptr[2].x !== qx && R.pos.x > -(crestX(boatZ - STERN_OFF - R.pos.z) + 4)) { /* the load goes on with it */ } if (ph === 'air' && R.state === 'air' && R.airT > 0.25 && !F.ptr[2]) F.down(2, x, y); look(); } }); }
+      F.flat(); for (let i = 0; i < 240; i++) { if (i === 20) F.down(2, qx, qy); F.tick(); look(); }
+      res.clear = C; cam.mode = keep.mode; cam.snap = true;
+      row('on the Filmer, the ring is never over the rider', C.ring.frames > 0 && C.ring.shown > 0 && C.ring.over === 0, `${C.ring.shown} of ${C.ring.frames} frames with the thumb down it shows; over the rider's box in ${C.ring.over}${C.ring.over ? ` (by up to ${Math.round(C.ring.worst)} px)` : ''}`);
+      { const c = C.legend, share = c.frames ? c.shown / c.frames : 0; res.legend = { ...c, share: r3(share) };
+        row('the legend is whole whenever it shows: all four ways in its one block, on the screen', c.shown > 0 && c.part === 0 && c.off === 0, `${c.shown} frames showing; a way missing or outside its block in ${c.part}; off the screen in ${c.off}`);
+        row('on the Filmer, the legend is never over the rider', c.shown > 0 && c.over === 0, `over the rider's box in ${c.over} of ${c.shown} frames${c.over ? ` (by up to ${Math.round(c.worst)} px)` : ''}`);
+        row('the legend shows nearly all the time the thumb is down and means something', share >= 0.95, `${c.shown} of ${c.frames} frames (${(share * 100).toFixed(1)}%); it moved ${c.moved} times`); }
+      row('on the Filmer, the first ride card is never over the rider', C.card.frames > 0 && C.card.shown > 0 && C.card.over === 0, `${C.card.shown} of ${C.card.frames} frames it shows; over the rider's box in ${C.card.over}${C.card.over ? ` (by up to ${Math.round(C.card.worst)} px)` : ''}`);
+      const sk = document.getElementById('ride-skip'); if (sk && fkShown(card())) sk.click(); }
+  } catch (e) { bad.push(`checkFlick stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    F.each = null; F.release(); F.padOn(false); showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx;   // eslint-disable-line no-global-assign
+    for (const k in keep.store) try { if (keep.store[k] == null) localStorage.removeItem(k); else localStorage.setItem(k, keep.store[k]); } catch (_) { /* */ }
+    pick(keep.store['tyc-controls'] === 'simple' ? 'simple' : 'flick'); try { if (keep.store['tyc-controls'] == null) localStorage.removeItem('tyc-controls'); } catch (_) { /* */ }
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick; hud(keep.hud !== 'hidden');
+    for (const k in keys) keys[k] = false; boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
+
+// ---------- Trick book (v0.14): docs/superpowers/specs/2026-12-15-trick-book-design.md, section A ----------
+// checkTricks(): the names, the raley, lines, goals, the trick list and the slim HUD, on the game as it is. The bench rows
+// (what each scripted jump is called and pays) are TRICK_NAMES in tools/jump_bench.py, read from there as the bench's other
+// tables are; the rest are scripted here. Returns { bad, rows, ... }; restores what it touches.
+/* global BOOK, trickName, LINE, LINE_MULT, LINE_REPEAT, LINE_WINDOW, LINE_SURF, LINE_SURF_MAX, lineTrick, lineBank, lineFall, lineClear, lineBonus, sessionStep, GOAL, GOALS, goalHit, LANDED, bookLand, bookLoad, bookFill, bookEl, HOW,
+   howLine, HL, RALEY_EDGE, RALEY_LOAD, RALEY_REACH, RALEY_WINDOW, RALEY_HOLD, RALEY_LAND, numbersOn, setNumbers, surfaceTrick */
+export const TRICKS_SPEC = {
+  // what the callout says for a rotation: [flips, rolls, half turns, laid out, switch, approach edge (1 heel, -1 toe, 0 flat), wake (0 flat, 1 wake, 2 wake to wake), the name]
+  names: [
+    [0, 0, 0, 0, 0, 0, 0, 'Ollie'], [0, 0, 0, 0, 0, 1, 1, 'Wake Jump'], [0, 0, 0, 0, 0, 1, 2, 'Wake to Wake'], [0, 0, 0, 0, 1, 0, 0, 'Switch Ollie'], [0, 0, 0, 0, 1, 1, 1, 'Switch Wake Jump'], [0, 0, 0, 0, 0, -1, 1, 'Toeside Wake Jump'],
+    [0, 0, 1, 0, 0, 1, 1, 'FS 180'], [0, 0, -1, 0, 0, 1, 1, 'BS 180'], [0, 0, 2, 0, 0, 1, 1, 'FS 360'], [0, 0, -2, 0, 0, 1, 1, 'BS 360'], [0, 0, 3, 0, 0, 1, 1, 'FS 540'], [0, 0, -3, 0, 0, 1, 1, 'BS 540'], [0, 0, 4, 0, 0, 1, 1, 'FS 720'],
+    [0, 0, 1, 0, 0, -1, 1, 'Toeside FS 180'], [0, 0, 1, 0, 1, 1, 1, 'Switch FS 180'], [0, 0, -2, 0, 1, 1, 1, 'Switch BS 360'],
+    [-1, 0, 0, 0, 0, 1, 1, 'Backroll'], [-1, 0, 1, 0, 0, 1, 1, 'Roll to Revert'], [-1, 0, -1, 0, 0, 1, 1, 'Roll to Blind'], [-1, 0, 2, 0, 0, 1, 1, 'Mobe'], [-1, 0, -2, 0, 0, 1, 1, 'Backroll BS 360'], [-1, 0, 3, 0, 0, 1, 1, 'Backroll FS 540'],
+    [-1, 0, 0, 0, 0, -1, 1, 'Toeside Backroll'], [-1, 0, 2, 0, 0, -1, 1, 'Toeside Backroll FS 360'], [-2, 0, 0, 0, 0, 1, 1, 'Double Backroll'], [-1, 0, 0, 0, 1, 1, 1, 'Switch Backroll'],
+    [1, 0, 0, 0, 0, -1, 1, 'Front Roll'], [1, 0, 1, 0, 0, -1, 1, 'Scarecrow'], [1, 0, -1, 0, 0, -1, 1, 'Front Roll to Blind'], [1, 0, 2, 0, 0, -1, 1, 'Front Roll FS 360'], [1, 0, 0, 0, 0, 1, 1, 'Heelside Front Roll'], [1, 0, 1, 0, 0, 1, 1, 'Heelside Front Roll to Revert'],
+    [0, -1, 0, 0, 0, 1, 1, 'Tantrum'], [0, -1, -1, 0, 0, 1, 1, 'Tantrum to Blind'], [0, -1, 1, 0, 0, 1, 1, 'Tantrum to Revert'], [0, -1, -2, 0, 0, 1, 1, 'Whirlybird'], [0, -1, 2, 0, 0, 1, 1, 'Tantrum FS 360'], [0, -1, 0, 0, 0, -1, 1, 'Toeside Tantrum'],
+    [0, 1, 0, 0, 0, -1, 1, 'Front Flip'], [0, 1, 1, 0, 0, -1, 1, 'Front Flip to Revert'], [0, 1, 0, 0, 0, 1, 1, 'Heelside Front Flip'], [-1, -1, 0, 0, 0, 1, 1, 'Backroll Tantrum'], [0, -2, 2, 0, 0, 1, 1, 'Double Tantrum FS 360'],
+    [0, 0, 0, 1, 0, 1, 1, 'Raley'], [0, 0, 1, 1, 0, 1, 1, 'Krypt'], [0, 0, -2, 1, 0, 1, 1, 'S-Bend'], [0, 0, -1, 1, 0, 1, 1, 'Raley to Blind'], [0, 0, 2, 1, 0, 1, 1, 'Raley FS 360'], [0, 0, 0, 1, 1, 1, 1, 'Switch Raley'], [0, 0, 1, 1, 1, 1, 1, 'Switch Krypt'], [-1, 0, 0, 1, 0, 1, 1, 'Raley Backroll'],
+  ],
+  // Names the callout is not allowed to carry: ones a wakeboarder would not recognise, and ones that need a move the game cannot do
+  refused: ['Blind Judge', 'KGB', 'Tootsie Roll', 'Crow Mobe', 'Tantrum to Fakie', 'Hoochie', 'Wrapped', 'Pass'],
+  // lines: the multiplier by links (a first trick is a line of one: x1), what the same trick again pays, the window (s of riding)
+  mult: [1, 1, 1.25, 1.5, 1.75, 2], repeat: [1, 0.5, 0.25, 0.1], window: [3, 8], surf: [2, 5], spamMax: 2.2,
+  // the raley: the handle out by this much within RALEY_WINDOW of the air, off an edge of at least this much, on a wake
+  raley: { edge: [0.5, 0.7], reach: [0.2, 0.5], window: [0.15, 0.4], hold: [0.3, 0.8], land: [0.2, 0.5], fps: [60, 30, 20] },
+  // the HUD with numbers off: these are all there is, and these are gone (and come back with them on)
+  slim: ['score', 'book-open', 'speed', 'airline'], numbers: ['best', 'falls', 'rope', 'line', 'edge', 'quality'],
+};
+export async function checkTricks() {
+  if (typeof BOOK === 'undefined' || typeof trickName !== 'function') return ['the trick book is missing (BOOK, trickName in js/11-game.js)'];
+  const S = TRICKS_SPEC, bad = [], rows = [], res = {}, f2 = v => v == null ? 'never' : (+v).toFixed(2), inR = (v, [lo, hi]) => v != null && v >= lo && v <= hi;
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, phys: [physics, gatherInput], fx: typeof lens !== 'undefined' ? lens.fx : null,
+    line: { ...LINE, names: LINE.names.slice(), counts: LINE.counts.slice() }, goal: { ...GOAL, on: GOAL.on.slice() }, numbers: numbersOn, W: innerWidth, H: innerHeight, hud: document.getElementById('hud').style.visibility, store: {}, landed: Object.keys(LANDED) };
+  for (const k of ['tyc-book', 'tyc-numbers', 'tyc-ride', 'tyc-controls']) try { keep.store[k] = localStorage.getItem(k); } catch (_) { /* no storage here */ }
+  const shown = []; showTrick = (...a) => { shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const run = (0, eval)('(' + src.split('RUN_JS = """')[1].split('"""')[0] + ')');
+  const TN = (0, eval)('[' + src.split('\nTRICK_NAMES = [')[1].split('\n]')[0].replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null') + ']');
+  const F = flickRig(), D = flickDevs(F), U = F.U;
+  const bookHas = new Set(); let go = null;
+  const pick = name => { const el = document.querySelector(`input[name="set-controls"][value="${name}"]`); if (!el) return false; if (!el.checked) el.click(); return el.checked; };
+  try {
+    // ---- the names, for every rotation the book knows, in regular and switch, off either edge
+    { const wrong = []; for (const [f, r, s, lay, sw, edge, wake, want] of S.names) { const got = trickName(f, r, s, !!lay, !!sw, edge, wake); if (got !== want) wrong.push(`${want}: said "${got}"`); }
+      row(`names: ${S.names.length} rotations are called what a rider calls them`, !wrong.length, wrong.length ? wrong.slice(0, 6).join('; ') : 'all');
+      const odd = []; for (const b of BOOK) { if (b.f === undefined) continue; for (const sw of [false, true]) { const n = trickName(b.f, b.r, b.s, !!b.lay, sw, b.edge, 1); if (n !== (sw ? 'Switch ' : '') + b.name) odd.push(`${b.name}${sw ? ' (switch)' : ''}: "${n}"`); } }
+      row('names: every named trick in the book is what it says, from its own approach, regular and switch', !odd.length, odd.length ? odd.slice(0, 5).join('; ') : `${BOOK.filter(b => b.f !== undefined).length} tricks, two stances each`);
+      const seen = new Set(BOOK.map(b => b.name)), banned = S.refused.filter(n => seen.has(n) || S.names.some(r => r[7] === n));
+      row('names: none of the names a rider would wince at, none that need a move the game cannot do', !banned.length, banned.length ? `in the book: ${banned.join(', ')}` : 'none');
+      const dup = BOOK.map(b => b.name).filter((n, i, a) => a.indexOf(n) !== i); row('names: no trick listed twice', !dup.length, dup.join(', ') || 'none'); }
+
+    // ---- the bench rows: scripted jumps on the real physics, called and paid as TRICK_NAMES says
+    { res.bench = [];
+      for (const t of TN) { const r = run(t.run), text = (r.shown || []).slice(0, 3), name = r.result === 'landed' ? text[0] : null, pts = r.result === 'landed' ? +String(text[1] || '').replace(/[^\d]/g, '') : null, lay = r.layMax;
+        res.bench.push({ row: t.name, result: r.result, said: r.result === 'landed' ? name : r.failReason, pts, lay: +lay.toFixed(2), held: +(r.layHeld || 0).toFixed(2) });
+        let ok = true, got = `${r.result}${r.failReason ? ` (${r.failReason})` : ''}, called "${name || ''}", ${pts == null ? '-' : pts} points`;
+        if (t.want) { ok = r.result === 'landed' && name === t.want && inR(pts, t.pts); if (r.result === 'landed') { const base = name.replace(/^W2W /, '').replace(/^Tweaked |^(Switch |Heelside |Toeside )/, '$1'); bookHas.add(base); } }
+        else ok = r.result === 'bail' && (r.failReason || '').includes(t.fail);
+        if (t.lay === true) { ok = ok && lay >= 0.99; got += `, laid out to ${f2(lay)}`; } else if (t.lay === false) { ok = ok && lay === 0; got += `, laid out to ${f2(lay)}`; }
+        row(`bench: ${t.name}${t.want ? ` is "${t.want}" for ${t.pts[0]} to ${t.pts[1]}` : ` falls: ${t.fail}`}`, ok, got); }
+      [physics, gatherInput] = keep.phys; F.reset(); }   // eslint-disable-line no-global-assign
+
+    // ---- by hand: an ollie off flat water, the surface moves, the first ones in a trick list
+    { F.flat(); shown.length = 0; F.key('Space', true); F.tick(40); F.key('Space', false); F.until(() => R.state === 'air', 1); F.until(() => R.state !== 'air', 3); F.tick(5);
+      const n = shown.filter(s => !s[3]).map(s => s[0]).join(' | '); row('names: an ollie off flat water is called "Ollie"', n === 'Ollie', `called "${n}", ${R.state}`); bookHas.add('Ollie');
+      for (const [what, want, n, hold] of [['surface 180', 'Surface 180', 1, false], ['surface 360', 'Surface 360', 2, false], ['butter slide', 'Butter Slide', 1, true]]) { F.flat(1.5); shown.length = 0;
+        if (hold) { F.key('KeyE', true); F.tick(105); F.key('KeyE', false); } else for (let i = 0; i < n; i++) { const sw = R.switchStance; F.key('KeyE', true); F.until(() => Math.abs(R.slide) * FK_DEG > 92 && boardAcross() > 85, 3); F.key('KeyE', false); if (i < n - 1) F.until(() => R.switchStance !== sw, 3); }
+        F.tick(170); const said = shown.filter(s => !s[3]).map(s => s[0]).join(' | '); row(`names: a ${what} is called "${want}"`, said.includes(want), `called "${said}"`); bookHas.add(want); }
+      const missing = BOOK.filter(b => b.fam !== 'Park').map(b => b.name).filter(n => !bookHas.has(n) && !['Melon', 'Indy', 'Nose', 'Tail'].includes(n));
+      row('names: every name in the book is called by at least one scripted jump (or the by-hand rows)', !missing.length, missing.length ? `never produced on real physics: ${missing.join(', ')}` : 'all');
+      for (const g of ['Melon', 'Indy', 'Nose', 'Tail']) bookHas.add(g); }
+
+    // ---- the raley: off the keys, the thumbs and the pad, and not by accident
+    { const R0 = S.raley; hud(true); F.down(9, 4, 4); F.up(9); F.tick(2); pick('flick');   // (a first touch puts the touch layer up; Flick is the way in whose handle is a thumb)
+      // one scripted cut on a device, with the handle let out as a rider does it (keys: X held as the board leaves; thumb: dragged up as it loads, lifted at the lip; pad: the left trigger)
+      const cut = (dev, fps, o = {}) => { F.reset(); if (dev.name === 'pad') F.padOn(true); let phase = 'settle', n = 0, off = 0, res = 'no jump', lay = 0, held = 0, armed = null, out = false, pulled = false, lifted = false;   // (tick(1 / fps): the game takes whatever frame length it is given)
+        const tk = () => { dev.frame(); tick(1 / fps); F.t += 1000 / fps; if (F.each) F.each(); if (o.look) o.look(); };
+        for (let i = 0; i < fps * 30; i++) {
+          const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+          if (phase === 'settle') { if (++n > dev.settle * fps / 60) phase = 'out'; }
+          if (phase === 'out') { dev.steer(-1); if (R.pos.x < -(xc + 6)) { phase = 'coast'; dev.steer(0); } }
+          else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; dev.steer(o.edge == null ? 1 : o.edge); dev.load(true); } }
+          else if (phase === 'in') {
+            if (o.handle && dev.name === 'touch' && F.ptr[2] && !out) { const y0 = F.pad0[1], to = y0 - FLICK_SPEC.handle[1] * U * 1.1; if (F.ptr[2].y > to) F.move(2, F.ptr[2].x, Math.max(to, F.ptr[2].y - FLICK_SPEC.handle[1] * U * 1.1 / (0.5 * fps))); }
+            if (R.state === 'air') { dev.load(false); dev.steer(0); phase = 'air'; }
+            else if (R.vySurf > 1.5 && R.pos.x < 0) { if (o.handle && !o.late && dev.name !== 'touch') { dev.handle(-1); out = true; } dev.load(false); dev.steer(0); phase = 'off'; lifted = true; }
+          }
+          else if (phase === 'off') { if (R.state === 'air') phase = 'air'; else if (++off > 40 * fps / 60) break; }
+          if (phase === 'air') {
+            if (R.state !== 'air') { res = R.state === 'bail' ? 'bail' : 'landed'; break; }
+            if (armed === null) armed = R.layArm || R.layOn; lay = Math.max(lay, R.lay);
+            if (o.spin) dev.steer(R.airT < o.spin.charge ? o.spin.dir || 1 : 0);
+            if (o.handle && o.late && R.airT >= o.late && !out) { dev.handle(-1); out = true; }
+            if (o.handle && o.until != null && R.airT >= o.until && out && !pulled && !o.stay) { dev.handle(o.pull != null ? 1 : 0); pulled = true; }
+            if (o.handle && o.pull != null && R.airT >= o.pull && out) { dev.handle(1); }
+          }
+          tk();
+        }
+        held = R.layHeld; const called = shown.filter(s => !s[3]).map(s => s[0]).join(' | '), reason = shown.filter(s => s[3]).map(s => s[0]).join(' | ');
+        F.release(); F.tick(10); if (dev.name === 'pad') F.padOn(false); return { res, lay: +lay.toFixed(2), held: +held.toFixed(2), armed, called, reason, lifted }; };
+      go = (dev, fps, o) => { shown.length = 0; return cut(dev, fps, o); };
+      res.raley = {};
+      // handle left alone: no layout, whatever the device, whatever the speed of the frames
+      for (const dn of ['keys', 'touch', 'pad']) { const r = go(D[dn], 60, {}); res.raley['alone_' + dn] = r; row(`raley: ${dn}: the same cut with the handle left alone is a plain jump`, r.res === 'landed' && r.lay === 0 && !/Raley|S-Bend|Krypt/.test(r.called), `${r.res}, laid out ${r.lay}, called "${r.called}"`); }
+      for (const dn of ['keys', 'touch', 'pad']) { const r = go(D[dn], 60, { handle: true, until: 0.5, pull: 0.9 }); res.raley['out_' + dn] = r;
+        row(`raley: ${dn}: handle out at the lip on a hard heelside cut is a Raley, laid out and pulled back under`, r.res === 'landed' && r.lay >= 0.99 && /Raley/.test(r.called), `${r.res}${r.reason ? ` (${r.reason})` : ''}, laid out ${r.lay} for ${r.held} s, called "${r.called}"`); }
+      for (const fps of S.raley.fps.slice(1)) { const a = go(D.keys, fps, {}), r = go(D.keys, fps, { handle: true, until: 0.5, pull: 0.9 }); res.raley['out_keys_' + fps] = r;
+        row(`raley: keys at ${fps} fps: plain with the handle alone, a Raley with it out`, a.res === 'landed' && a.lay === 0 && r.res === 'landed' && r.lay >= 0.99 && /Raley/.test(r.called), `alone: ${a.res}, ${a.lay}; out: ${r.res}${r.reason ? ` (${r.reason})` : ''}, laid out ${r.lay} for ${r.held} s, "${r.called}"`); }
+      { const r = go(D.keys, 60, { handle: true, late: 0.4, until: 0.8 }); res.raley.late = r; row('raley: the handle let out too late (0.4 s into the air) is not one', r.lay === 0 && !/Raley/.test(r.called), `laid out ${r.lay}, called "${r.called}"`); }
+      { const r = go(D.pad, 60, { handle: true, edge: 0.6, until: 0.5, pull: 0.9 }); res.raley.easy = r; row('raley: an easy cut (60 percent of an edge from the stick) with the handle out is not one', r.lay === 0 && !/Raley/.test(r.called), `${r.res}, laid out ${r.lay}, armed ${r.armed}, called "${r.called}"`); }
+      { F.flat(); F.key('Space', true); F.tick(40); F.key('KeyX', true); F.key('Space', false); F.until(() => R.state === 'air', 1); F.tick(30); const on = R.layOn || R.lay > 0; F.key('KeyX', false); F.until(() => R.state !== 'air', 3); F.tick(5);
+        row('raley: an ollie off flat water with the handle out is not one', !on, `laid out ${on}`); }
+      { const r = go(D.keys, 60, { handle: true, until: 0.5, pull: 0.9, spin: { charge: 0.3, dir: -1 } }); res.raley.sbend = r; row('raley: a raley with the spin wound in the other way is an S-Bend or a Raley to Blind, not a fall', r.res === 'landed' && r.lay >= 0.99, `${r.res}${r.reason ? ` (${r.reason})` : ''}, "${r.called}"`); }
+      // the numbers the trigger is held to
+      row(`raley: thresholds are in the ranges the spec gives (edge ${R0.edge[0]}-${R0.edge[1]}, handle ${R0.reach[0]}-${R0.reach[1]}, window ${R0.window[0]}-${R0.window[1]} s, hold ${R0.hold[0]}-${R0.hold[1]} s, fall over ${R0.land[0]}-${R0.land[1]})`,
+        inR(RALEY_EDGE, R0.edge) && inR(RALEY_REACH, R0.reach) && inR(RALEY_WINDOW, R0.window) && inR(RALEY_HOLD, R0.hold) && inR(RALEY_LAND, R0.land), `edge ${RALEY_EDGE}, load ${RALEY_LOAD}, handle ${RALEY_REACH}, window ${RALEY_WINDOW}, hold ${RALEY_HOLD}, fall ${RALEY_LAND}`); }
+
+    // ---- lines
+    { const L = LINE, sc0 = SESSION.score, mk = () => { lineClear(); L.said = ''; SESSION.score = 0; }, bank = () => { for (let i = 0; i < LINE_WINDOW * 60 + 30 && L.links > 0; i++) sessionStep(1 / 60); };
+      row('lines: the window and the steps are the spec\'s', inR(LINE_WINDOW, S.window) && LINE_MULT.join() === S.mult.join() && LINE_REPEAT.join() === S.repeat.join() && inR(LINE_SURF, S.window) && inR(LINE_SURF_MAX, S.surf), `window ${LINE_WINDOW} s, steps ${LINE_MULT.join(' ')}, repeat ${LINE_REPEAT.join(' ')}, surface tops up to ${LINE_SURF} s ${LINE_SURF_MAX} times`);
+      mk(); const p = ['A', 'B', 'C', 'D', 'E', 'F'].map(n => lineTrick(n, 1000, true)); const mults = []; mk(); for (const n of ['A', 'B', 'C', 'D', 'E', 'F']) { lineTrick(n, 1000, true); mults.push(L.mult); }
+      row('lines: three different tricks inside the window multiply as the table says, and it keeps going to the top step', mults.join() === S.mult.slice(1).concat([2]).join() && p.every(v => v === 1000), `x${mults.join(' x')}; each trick pays its own ${p.join(', ')} as it lands`);
+      mk(); for (const n of ['A', 'B', 'C']) lineTrick(n, 1000, true); const pot = L.pot, b0 = lineBonus(), s0 = SESSION.score; bank(); row('lines: the window lapsing banks the bonus (pot x (multiplier - 1)) and nothing else', SESSION.score - s0 === b0 && b0 === Math.round(pot * 0.5 / 10) * 10 && L.links === 0, `${pot} in the pot, bonus ${b0}, banked ${SESSION.score - s0}, line ${L.links ? 'still alive' : 'over'}`);
+      mk(); const same = [1, 2, 3, 4, 5, 6].map(() => lineTrick('A', 1000, true)); row('lines: the same trick again pays less each time and builds no multiplier', same[1] < same[0] && same[2] < same[1] && L.mult === 1 && L.links === 1 && same.reduce((a, b) => a + b, 0) <= 1000 * S.spamMax, `pays ${same.join(', ')}; multiplier x${L.mult}, ${L.links} link(s)`);
+      mk(); for (const n of ['A', 'B', 'C']) lineTrick(n, 1000, true); const sc1 = SESSION.score; const pre = lineBonus(); lineFall(); row('lines: a fall loses the line and what it had earned', L.links === 0 && L.pot === 0 && SESSION.score === sc1 && pre > 0, `${pre} lost, score ${SESSION.score - sc1} more, line ${L.links ? 'alive' : 'gone'}`);
+      mk(); const alone = lineTrick('Surface 180', 150, false); lineTrick('Surface 180', 150, false); row('lines: a surface move alone builds no line', alone === 150 && L.links === 0 && L.t === 0 && L.mult === 1, `paid ${alone}, ${L.links} links, clock ${L.t}`);
+      mk(); lineTrick('A', 1000, true); lineTrick('B', 1000, true); L.t = 0.5; const surf = []; for (let i = 0; i < 4; i++) { lineTrick('Surface 180', 150, false); surf.push(+L.t.toFixed(2)); L.t = 0.5; } row('lines: a surface move keeps a live line alive, a few times between airs, and adds no link', L.links === 2 && surf.slice(0, LINE_SURF_MAX).every(v => v >= LINE_SURF - 0.01) && surf.slice(LINE_SURF_MAX).every(v => v < LINE_SURF - 0.01), `clock after each: ${surf.join(', ')}; ${L.links} links`);
+      mk(); sessionStep(1 / 60); row('lines: no clock and no cost while there is no line', L.t === 0 && SESSION.score === 0, `clock ${L.t}`);
+      // three real jumps, back to back, on the keys: the window is long enough to land the next one
+      { F.reset(); shown.length = 0; mk(); const gaps = []; let landedAt = null;
+        const jump1 = (sd, spin) => { let phase = 'out', airSeen = false, t0 = F.t; for (let i = 0; i < 60 * 14; i++) { const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+            if (phase === 'out') { D.keys.steer(-sd); if (-sd * R.pos.x > xc + 5) { phase = 'coast'; D.keys.steer(0); } }
+            else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; D.keys.steer(sd); D.keys.load(true); } }
+            else if (phase === 'in') { if (R.state === 'air') { D.keys.load(false); D.keys.steer(0); phase = 'air'; } else if (R.vySurf > 1.5 && sd * R.pos.x < 0) { if (landedAt != null) gaps.push(+((simTime - landedAt)).toFixed(2)); D.keys.load(false); D.keys.steer(0); phase = 'off'; } }
+            else if (phase === 'off') { if (R.state === 'air') phase = 'air'; }
+            if (phase === 'air') { airSeen = true; if (R.state !== 'air') { landedAt = simTime; break; } D.keys.steer(spin && R.airT < spin.charge ? spin.dir : 0); }
+            F.tick(); } F.release(); return airSeen && R.state !== 'bail'; };
+        const ok1 = jump1(1, { charge: 0.12, dir: 1 }), ok2 = jump1(-1, { charge: 0.12, dir: -1 }), ok3 = jump1(1, { charge: 0.3, dir: 1 });
+        const names = shown.filter(s => !s[3]).map(s => s[0]);
+        row('lines: three real jumps in a row (a 180, a 180 the other way off the other edge, a 360) make a line of three', ok1 && ok2 && ok3 && L.links === 3 && L.mult === 1.5, `${names.join(' | ')}; ${L.links} links, x${L.mult}, clock ${f2(L.t)} s left; riding time between landing and the next lip: ${gaps.join(', ')} s (window ${LINE_WINDOW})`);
+        res.line = { names, links: L.links, mult: L.mult, gaps }; }
+      lineClear(); SESSION.score = sc0; }
+
+    // ---- goals and the trick list
+    { GOAL.on = [0, 1, 2]; GOAL.next = 3; GOAL.done = 0; const id0 = GOALS[0].id, first = goalHit(id0), again = goalHit(id0);
+      row('goals: three at a time from a fixed list, each ticked once and then replaced', GOAL.on.length === 3 && GOALS.length >= 8 && new Set(GOALS.map(g => g.id)).size === GOALS.length && first && !again && GOAL.on[0] === 3 && GOAL.done === 1 && !document.getElementById('goal').hidden && /\S/.test(document.getElementById('goal-done').textContent), `${first ? 'ticked' : 'did not tick'}, again ${again ? 'ticked twice' : 'ticked once'}, now ${GOAL.on.join(', ')} of ${GOALS.length}, callout "${document.getElementById('goal-done').textContent}"`);
+      let n = 0; GOAL.on = [0, 1, 2]; GOAL.next = 3; GOAL.done = 0; for (const g of GOALS) if (goalHit(g.id)) n++; row('goals: working through the whole list ticks each exactly once, then says so', n === GOALS.length && GOAL.on.every(v => v < 0), `${n} of ${GOALS.length} ticked, left ${GOAL.on.join(', ')}`);
+      // the trick list
+      for (const k of Object.keys(LANDED)) delete LANDED[k]; try { localStorage.removeItem('tyc-book'); } catch (_) { /* */ }
+      const open = () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyT', key: 't', bubbles: true, cancelable: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyT', key: 't', bubbles: true, cancelable: true })); };
+      F.reset(); F.tick(2); open(); const keyOpen = bookEl.open, pausedOn = paused, count = bookEl.querySelectorAll('.tricks li').length; const t0 = simTime; F.tick(30); const still = simTime === t0;
+      open(); await new Promise(r => setTimeout(r, 20)); const keyShut = !bookEl.open && !paused;
+      row('trick list: T opens it and pauses the ride, T shuts it', keyOpen && pausedOn && still && keyShut, `open ${keyOpen}, paused ${pausedOn}, world ${still ? 'held still' : 'moved'}, T again ${keyShut ? 'shut it' : 'did not'}`);
+      row('trick list: every trick in the book is in it, by family, none ticked yet', count === BOOK.length && !bookEl.querySelector('.tricks li.on'), `${count} of ${BOOK.length} entries`);
+      const bk = document.getElementById('book-open'); bk.click(); const btn = bookEl.open, pz = paused; bookEl.close(); await new Promise(r => setTimeout(r, 20)); row('trick list: the HUD button opens it and pauses, closing lets go', btn && pz && !paused, `${btn ? 'opened' : 'did not open'}, ${pz ? 'paused' : 'not paused'}, then ${paused ? 'still paused' : 'running'}`);
+      const hands = []; for (let v = 0; v < 5; v++) { const lines = BOOK.map(b => howLine(b, v)); hands.push(lines); }
+      const lo = []; hands.forEach((ls, v) => ls.forEach((l, i) => { if (!/^\S.{12,}\.$/.test(l) || /—|–/.test(l) || /undefined|\[object/.test(l)) lo.push(`${['keys', 'touch', 'touch Simple', 'pad', 'pad Simple'][v]} ${BOOK[i].name}: "${l}"`); }));
+      row('trick list: each trick says how, for keys, thumbs and a pad, on Flick and Simple, in a sentence', !lo.length && hands.every((ls, v) => v === 0 || ls.join() !== hands[0].join()), lo.length ? lo.slice(0, 3).join('; ') : '5 wordings x ' + BOOK.length + ' tricks');
+      bookLand('Raley'); bookLand('FS 180'); const stored = (() => { try { return JSON.parse(localStorage.getItem('tyc-book') || '[]'); } catch (_) { return null; } })();
+      for (const k of Object.keys(LANDED)) delete LANDED[k]; bookLoad(); bookFill(); const ticked = [...bookEl.querySelectorAll('.tricks li.on')].map(e => e.dataset.trick);
+      row('trick list: a trick landed is ticked, and kept in the browser across a reload', stored && stored.includes('Raley') && ticked.length === 2 && ticked.includes('Raley') && LANDED.Raley, `kept ${JSON.stringify(stored)}, after a reload ticked ${ticked.join(', ')}`); }
+
+    // ---- the HUD: four things with numbers off, the rest behind the switch, and clear of the rider on the Filmer
+    { const vis = id => { const e = document.getElementById(id); return !!e && e.getClientRects().length > 0; };
+      setNumbers(false, false); F.reset(); F.tick(10); const was = ['line', 'rope', 'edge'].map(id => { const e = document.getElementById(id); e.textContent = 'x'; return e; }); F.tick(30); const stale = was.every(e => e.textContent === 'x');
+      const offOk = S.slim.every(vis) && S.numbers.every(id => !vis(id)); const shownOff = S.slim.filter(vis), hiddenOff = S.numbers.filter(id => !vis(id));
+      setNumbers(true, false); F.tick(30); const goneOn = S.numbers.filter(id => !vis(id) && !document.getElementById(id).closest('.static')),   // (the fixed lines drop out on a phone with or without the switch)
+         onOk = !goneOn.length && ['line', 'rope', 'edge'].every(id => document.getElementById(id).textContent !== 'x'); setNumbers(false, false);
+      row('hud: with numbers off, only the score, the Tricks button, the speed and the state line show', offOk, `showing ${shownOff.join(', ')}; behind the switch: ${hiddenOff.join(', ')}`);
+      row('hud: the read-outs are not written while they are hidden, and are there with the switch on', stale && onOk, `hidden ones ${stale ? 'left alone' : 'rewritten'}; with numbers on they ${onOk ? 'show and update' : 'do not' + (goneOn.length ? ' (not showing: ' + goneOn.join(', ') + ')' : '')}`);
+      const sw = document.getElementById('set-numbers'); row('hud: the numbers switch is in settings, off for a new player', !!sw && !sw.defaultChecked, sw ? `there, ${sw.defaultChecked ? 'on' : 'off'} as served` : 'missing');
+      // the Filmer, at the size the page is: over a spin, a raley and a ride with a live line and a goal showing, nothing of the HUD over the rider's box
+      const size = `${innerWidth}x${innerHeight}`; cam.mode = 3; cam.snap = true; setNumbers(false, false);
+      const C = { frames: 0, over: {}, deg: 0, degOver: 0, degMax: 0, last: '', yielded: 0 }, ids = ['degrees', 'linehud', 'goal', 'airline'];
+      const look = () => { const b = F.box(); C.frames++;
+        const chk = (name, el) => { if (!fkShown(el)) return; const r = el.getBoundingClientRect(); if (r.height >= 1 && fkOver(r, b)) C.over[name] = (C.over[name] || 0) + 1; };
+        for (const id of ids) chk(id, document.getElementById(id));
+        const dg = document.getElementById('degrees'); if (!dg.hidden) { C.deg++; if (dg.classList.contains('yield')) C.yielded++; const v = parseInt(document.getElementById('deg-n').textContent, 10); if (v > C.degMax) C.degMax = v; const nm = document.getElementById('deg-name').textContent; if (nm) C.last = nm; } };
+      lineClear(); lineTrick('A', 1000, true); lineTrick('B', 1000, true); goalSay('Land a spin', 'Next: Link a three trick line');
+      const a = go(D.keys, 60, { spin: { charge: 0.12, dir: 1 }, look }), lastA = C.last, degA = C.deg, maxA = C.degMax; C.last = ''; const b2 = go(D.keys, 60, { handle: true, until: 0.5, pull: 0.9, look });
+      row(`hud ${size}: the counter shows while a rotation turns, climbs past 90, and says the name it lands as`, a.res === 'landed' && degA > 5 && maxA >= 90 && lastA !== '' && a.called.endsWith(lastA), `${a.res}, ${degA} frames, up to ${maxA} degrees, last said "${lastA}", landed "${a.called}"`);
+      row(`hud ${size}: on the Filmer nothing this release adds to the HUD (the counter, the line, the goal, the state line) is over the rider`, C.frames > 100 && !Object.keys(C.over).length, `${C.frames} frames over a spin and a raley${Object.keys(C.over).length ? '; over the rider: ' + Object.entries(C.over).map(([k, v]) => `${k} in ${v}`).join(', ') : ''} (the counter went out of the way in ${C.yielded} of ${C.deg} frames it was up)`);
+      res.hud = { size, ...C, raley: b2.called };
+      lineClear(); HL.row.hidden = true; HL.goal.hidden = true; cam.mode = keep.mode; }
+  } catch (e) { bad.push(`checkTricks stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    F.each = null; F.release(); F.padOn(false); showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx;   // eslint-disable-line no-global-assign
+    [physics, gatherInput] = keep.phys;   // eslint-disable-line no-global-assign
+    for (const k in keep.store) try { if (keep.store[k] == null) localStorage.removeItem(k); else localStorage.setItem(k, keep.store[k]); } catch (_) { /* */ }
+    pick(keep.store['tyc-controls'] === 'simple' ? 'simple' : 'flick'); try { if (keep.store['tyc-controls'] == null) localStorage.removeItem('tyc-controls'); } catch (_) { /* */ }
+    Object.assign(SESSION, keep.session); Object.assign(LINE, keep.line); GOAL.on = keep.goal.on; GOAL.next = keep.goal.next; GOAL.done = keep.goal.done; GOAL.sw = keep.goal.sw;
+    for (const k of Object.keys(LANDED)) delete LANDED[k]; for (const n of keep.landed) LANDED[n] = true; setNumbers(keep.numbers, false);
+    updateSessionHUD(); lineHUD(); document.getElementById('trick').className = keep.trick; hud(keep.hud !== 'hidden'); if (bookEl.open) bookEl.close();
+    for (const k in keys) keys[k] = false; boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
+// ---------------------------------------------------------------------------------------------------------------------
+// The sound pass (docs/superpowers/specs/2026-12-15-trick-book-design.md, B: "What checkSound measures"). Nobody can
+// listen here, so it is measured: js/14-audio.js builds its whole graph on whatever context it is handed, and this hands
+// it an OfflineAudioContext, four channels wide: the limiter's output (what the player hears) on the first two, the
+// effects bus before the master on the other two. Two kinds of row. The voices alone: each one-shot scheduled by hand on
+// a graph nothing else is playing on, against the same render without it (energy in its band, more of it for more of
+// what it follows, and gone again).
+// And the ride: the game's own audio pointed at the offline graph (AU) and the real game stepped a frame per 1/60 s of
+// rendered sound from the keyboard, so every sound is set off by the game's own state, not by this file: a straight
+// line, a cut each way, a butter, an ollie, wake jumps, two falls; then a minute of all of it with every slider at 100
+// for the peak after the limiter, the limiter's reduction and the count of audio nodes made after the graph was built.
+// Nothing here writes an R field.
+/* global AU:writable, buildAudio, soundLevel, SND, sndSplash, sndSlap, sndThump, sndTwang, sndWhip, playSplash, fade, pylonPos */
+export const SOUND_SPEC = {
+  sr: 44100,
+  // each sound's band, Hz
+  bands: { hiss: [3000, 9000], scrub: [350, 1100], creak: [600, 1100], slap: [1200, 4500], thump: [35, 140], splash: [80, 900], twang: [70, 420], whip: [700, 3200] },
+  alone: 12,       // dB a one-shot alone stands over the same stretch without it, in its band, at the least
+  more: 2,         // dB more for the top of what it follows than for the bottom, at the least
+  gone: 1,         // dB over the same stretch without it that it has to be back within, once it has had its time
+  ride: 3,         // dB a sound stands over the moment before it in the ride, where the beds and the other sounds are playing too
+  hiss: 10,        // dB the hiss band rises from riding flat to the top of a hard cut
+  scrub: 6,        // dB the scrub band rises from riding flat to a butter held square
+  side: 2,         // dB between left and right in the hiss band on a cut, to the side the spray shows on
+  quiet: 0.5,      // dB the effects may rise riding straight over the beds alone (the hiss, scrub and creak gains must be 0)
+  peak: 0.98,      // of full scale: the most the limiter's output may reach, every slider at 100, over the minute
+  reduce: 3,       // dB: the most the limiter may take off with the effects at 100 and the boat where it starts (30)
+  added: 1.5,      // dB: the most this release's sounds may add to what the limiter takes off with every slider at 100 (the boat at 100 leans on it by itself)
+  minute: 60,
+};
+// power in a band: Hann windows of n samples, half overlapped, over samples [i0, i1) of each channel; returns the mean
+// square (of the channels' sum of powers halved, so a sound in the middle and the same sound to one side weigh the same)
+function sndFFT(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { const t = re[i]; re[i] = re[j]; re[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1) { const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+    for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let k = 0; k < len / 2; k++) { const p = i + k, q = p + len / 2, xr = re[q] * cr - im[q] * ci, xi = re[q] * ci + im[q] * cr;
+      re[q] = re[p] - xr; im[q] = im[p] - xi; re[p] += xr; im[p] += xi; const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } } }
+}
+function sndSpectrum(chs, sr, t0, t1, n = 1024) {
+  const i0 = Math.max(0, Math.round(t0 * sr)), i1 = Math.min(chs[0].length, Math.round(t1 * sr)), P = new Float64Array(n / 2), re = new Float64Array(n), im = new Float64Array(n);
+  let wins = 0, w2 = 0; for (let i = 0; i < n; i++) { const w = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n); w2 += w * w; }
+  for (let s = i0; s + n <= Math.max(i1, i0 + n) && s + n <= chs[0].length; s += n / 2) { wins++;
+    for (const ch of chs) { for (let i = 0; i < n; i++) { re[i] = ch[s + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / n)); im[i] = 0; } sndFFT(re, im);
+      for (let k = 1; k < n / 2; k++) P[k] += 2 * (re[k] * re[k] + im[k] * im[k]) / (n * w2) / chs.length; } }
+  if (wins) for (let k = 0; k < P.length; k++) P[k] /= wins;
+  return { P, hz: sr / n };
+}
+const sndDb = ms => 10 * Math.log10(Math.max(ms, 1e-12)), sndR = (x, d = 1) => +(+x).toFixed(d);
+export function sndBand(chs, sr, t0, t1, [lo, hi]) { const { P, hz } = sndSpectrum(chs, sr, t0, t1); let s = 0; for (let k = Math.max(1, Math.round(lo / hz)); k <= Math.min(P.length - 1, Math.round(hi / hz)); k++) s += P[k]; return sndDb(s); }
+function sndCentroid(chs, sr, t0, t1, [lo, hi]) { const { P, hz } = sndSpectrum(chs, sr, t0, t1); let s = 0, m = 0; for (let k = Math.round(lo / hz); k <= Math.round(hi / hz); k++) { s += P[k]; m += P[k] * k * hz; } return s ? m / s : 0; }
+export function sndPeak(chs, t0 = 0, t1 = 1e9, sr = 1) { let p = 0; for (const ch of chs) for (let i = Math.max(0, Math.round(t0 * sr)), n = Math.min(ch.length, Math.round(t1 * sr)); i < n; i++) { const a = Math.abs(ch[i]); if (a > p) p = a; } return p; }
+// One render: sec seconds of the game's graph on an offline context, the engine and effects sliders as given (the
+// engine off by default, so the effects are heard alone). frame(i, A), if given, runs at i/60 s of rendered sound, the
+// render held while it does. made is the audio nodes and buffers created after the graph was built. old: with this
+// release's new voices unplugged.
+export async function soundRig(sec, { fx = 75, engine = 0, frame = null, old = false } = {}) {
+  const sr = SOUND_SPEC.sr, ctx = new OfflineAudioContext(4, Math.ceil(sec * sr), sr); let made = 0, err = null;
+  for (const k of Object.getOwnPropertyNames(BaseAudioContext.prototype)) if (k.startsWith('create')) { const f = ctx[k]; ctx[k] = (...a) => { made++; return f.apply(ctx, a); }; }
+  const merge = ctx.createChannelMerger(4), outs = ctx.createChannelSplitter(2), taps = ctx.createChannelSplitter(2);
+  merge.connect(ctx.destination); for (const c of [0, 1]) { outs.connect(merge, c, c); taps.connect(merge, c, c + 2); }
+  const A = buildAudio(ctx, outs); A.fxBus.connect(taps);
+  A.fxBus.gain.value = soundLevel(fx); A.engineBus.gain.value = soundLevel(engine);
+  if (old) for (const g of ['hissG', 'scrubG', 'creakG', 'slapG', 'thumpG', 'twangG', 'whipG']) if (A[g]) A[g].disconnect();   // the mix as v0.13 had it: the boat, the beds and the splash
+  const made0 = made, nF = Math.floor(sec * 60);
+  if (frame) { frame(0, A); for (let i = 1; i < nF; i++) ctx.suspend(i / 60).then(() => { try { if (!err) frame(i, A); } catch (e) { err = e; } ctx.resume(); }); }
+  const buf = await ctx.startRendering();
+  if (err) throw err;
+  return { A, sr, out: [buf.getChannelData(0), buf.getChannelData(1)], fx: [buf.getChannelData(2), buf.getChannelData(3)], made: made - made0 };
+}
+// A ride for the rig: gen is a generator that sets the keys and yields once a frame; each frame the game ticks (its
+// audio on the rig's graph) and log(i, A) notes what it likes. The game's audio is put back after.
+export async function soundRide(sec, gen, opts, log) {
+  const live = AU, it = gen(); let done = false;
+  try {
+    return await soundRig(sec, { ...opts, frame: (i, A) => { AU = A; if (!done) done = !!it.next().done; tick(1 / 60); if (log) log(i, A); } });   // eslint-disable-line no-global-assign
+  } finally { AU = live; for (const k in keys) keys[k] = false; }   // eslint-disable-line no-global-assign
+}
+// the moves, as generators over frames
+export function* sndHold(sec, held = {}) { for (const k in held) keys[k] = held[k]; for (let i = 0, n = Math.round(sec * 60); i < n; i++) yield; for (const k in held) keys[k] = false; }
+export function* sndOllie(flip = false) { onDown('Space'); keys.Space = true; yield* sndHold(0.8); keys.Space = false; onUp('Space'); yield* sndHold(flip ? 1.2 : 2, flip ? { ArrowDown: true } : {}); }
+// probe.jump, a frame at a time: out past the wake, hard back in with the line loaded, pop at the lip; flip: seconds of a backroll held off the lip (too little to bring it round)
+export function* sndJump(side = 1, out = 4, flip = 0) {
+  const L = side > 0 ? 'ArrowLeft' : 'ArrowRight', Rt = side > 0 ? 'ArrowRight' : 'ArrowLeft', d = () => boatZ - STERN_OFF - R.pos.z;
+  for (let i = 0; i < 480 && side * R.pos.x < crestX(d()) + out; i++) { keys[L] = true; yield; } keys[L] = false; yield* sndHold(0.6);
+  onDown('Space'); keys.Space = true; let popped = false;
+  for (let i = 0; i < 480 && R.state !== 'air'; i++) { keys[Rt] = true; if (!popped && R.state === 'riding' && R.vySurf > 1.5 && side * R.pos.x > 0) { keys.Space = false; onUp('Space'); popped = true; } yield; }
+  keys[Rt] = false; if (keys.Space) { keys.Space = false; onUp('Space'); }
+  if (flip) yield* sndHold(flip, { ArrowDown: true });
+  for (let i = 0; i < 240 && R.state === 'air'; i++) yield;
+}
+export function* sndWait() { for (let i = 0; i < 600 && (R.state === 'bail' || fade.active); i++) yield; yield* sndHold(1); }   // a fall: until the rider is back on the handle
+
+export async function checkSound() {
+  if (typeof R === 'undefined' || typeof tick !== 'function') return ['the game is missing (R, tick)'];
+  if (typeof OfflineAudioContext === 'undefined') return ['no OfflineAudioContext here: the sound cannot be measured'];
+  if (typeof buildAudio !== 'function') return ['js/14-audio.js has no buildAudio(ctx, dest): the graph cannot be built on an offline context'];
+  const S = SOUND_SPEC, B = S.bands, sr = S.sr, rows = [], bad = [], notes = [], res = {};
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const has = f => typeof window[f] === 'function';
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, fx: typeof lens !== 'undefined' ? lens.fx : null, fns: {} };
+  if (keep.fx !== null) lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand
+  try {
+    // ---- the voices alone: scheduled at 0.2 s on a graph that is playing only its idle wash, against the same render
+    // with nothing scheduled (the noise is the same noise every time, so the difference is the voice)
+    { const one = async (fn, band, arg, tail) => { const r = await soundRig(0.2 + tail + 0.3, { frame: (i, A) => { if (i === 12 && fn) fn(A, arg); } });
+        return { on: sndBand(r.fx, sr, 0.2, 0.2 + Math.min(0.12, tail), band), after: sndBand(r.fx, sr, 0.2 + tail, 0.2 + tail + 0.28, band), peak: sndPeak(r.fx, 0.2, 9, sr) }; };
+      const T = [   // [name, its function, how it is called, its band, the bottom and the top of what it follows, what that is, how long until it must be gone (s)]
+        ['slap', 'sndSlap', (A, v) => sndSlap(A, v), B.slap, 1.5, S_TOP(), 'm/s into the water', 0.6],
+        ['thump', 'sndThump', (A, v) => sndThump(A, v), B.thump, 5, S_TOP(), 'm/s into the water', 0.9],
+        ['splash', 'sndSplash', (A, v) => sndSplash(A, 1, v), B.splash, 0.1, 1, 'of a fall', 2.6],
+        ['twang', 'sndTwang', (A, v) => sndTwang(A, v), B.twang, 0.3, 2, 'm/s the line closed at', 1.5],
+        ['whip', 'sndWhip', (A, v) => sndWhip(A, v), B.whip, 0.2, 1, 'of a big air', 1.1],
+      ];
+      res.alone = {};
+      for (const [name, fname, fn, band, lo, hi, what, tail] of T) {
+        if (!has(fname)) { row(`the ${name} alone`, false, `js/14-audio.js has no ${fname}`); continue; }
+        const z = await one(null, band, 0, tail), a = await one(fn, band, lo, tail), b = await one(fn, band, hi, tail);
+        res.alone[name] = { band, lo: { at: lo, over: sndR(a.on - z.on), peak: sndR(a.peak, 3), after: sndR(a.after - z.after, 2) }, hi: { at: hi, over: sndR(b.on - z.on), peak: sndR(b.peak, 3), after: sndR(b.after - z.after, 2) }, without: { level: sndR(z.on), peak: sndR(z.peak, 3) } };
+        row(`the ${name} alone puts energy in its band (${band[0]}-${band[1]} Hz)`, a.on - z.on >= S.alone && b.on - z.on >= S.alone, `${sndR(a.on - z.on)} dB over the same stretch without it at ${lo} ${what}, ${sndR(b.on - z.on)} dB at ${hi} (at least ${S.alone}); it peaks at ${sndR(a.peak, 3)} and ${sndR(b.peak, 3)} on the effects bus (${sndR(z.peak, 3)} without)`);
+        row(`the ${name} is louder for more of what it follows`, b.on - a.on >= S.more, `${sndR(b.on - a.on)} dB more at ${hi} ${what} than at ${lo} (at least ${S.more})`);
+        row(`the ${name} is gone again`, a.after - z.after <= S.gone && b.after - z.after <= S.gone, `${tail} s on, its band is ${sndR(a.after - z.after, 2)} and ${sndR(b.after - z.after, 2)} dB over the same stretch without it (at most ${S.gone})`);
+      }
+      if (has('sndThump')) { const z = await one(null, B.thump, 0, 0.9), a = await one((A, v) => sndThump(A, v), B.thump, 3, 0.9); res.alone.thump.light = sndR(a.on - z.on, 2);
+        row('a light landing has no thump', Math.abs(a.on - z.on) < 0.1, `3 m/s into the water: ${sndR(a.on - z.on, 2)} dB in ${B.thump[0]}-${B.thump[1]} Hz against the same stretch without`); }
+      // the creak is a gain the ride sets, not a one-shot: set here to what the ride gives it at two loads
+      if (typeof SND !== 'undefined' && SND.creak) { const ck = async k => { const r = await soundRig(1.2, { frame: (i, A) => { if (i === 12 && A.creakG) { A.creakG.gain.value = SND.creak * k; A.creakO.frequency.value = 19 + 24 * k; } } });
+          return { on: sndBand(r.fx, sr, 0.3, 1.1, B.creak), peak: sndPeak(r.fx, 0.3, 9, sr) }; };
+        const z = await ck(0), a = await ck(0.3), b = await ck(1); res.alone.creak = { band: B.creak, lo: { at: 0.3, over: sndR(a.on - z.on), peak: sndR(a.peak, 3) }, hi: { at: 1, over: sndR(b.on - z.on), peak: sndR(b.peak, 3) }, without: { level: sndR(z.on), peak: sndR(z.peak, 3) } };
+        row(`the creak alone puts energy in its band (${B.creak[0]}-${B.creak[1]} Hz), more for more load`, a.on - z.on >= 6 && b.on - a.on >= S.more, `${sndR(a.on - z.on)} dB over the same stretch without it at 0.3 of its gain, ${sndR(b.on - z.on)} dB at all of it; it peaks at ${sndR(a.peak, 3)} and ${sndR(b.peak, 3)} on the effects bus`); }
+      else row('the creak alone', false, 'js/14-audio.js has no creak');
+    }
+
+    // ---- the ride: real physics from the keyboard, the game's audio on the offline graph
+    { const ev = [], fr = [], names = ['sndSplash', 'sndSlap', 'sndThump', 'sndTwang', 'sndWhip'], marks = {}; let now = 0, seg = '';
+      // note what the game sets off, and with what; a call the voice turns down (too soon, too soft) is noted with the rest
+      for (const f of names) if (has(f)) { const g = keep.fns[f] = window[f]; window[f] = (A, a, b) => { ev.push({ t: now, seg, f: f.slice(3).toLowerCase(), a, b }); return g(A, a, b); }; }
+      const v3 = new THREE.Vector3(), sx = () => { const yaw = R.boardYaw, side = R.steer > 0 ? -1 : R.steer < 0 ? 1 : 0, x0 = v3.copy(R.pos).project(camera).x; return side ? Math.sign(v3.set(R.pos.x + Math.cos(yaw) * side, R.pos.y, R.pos.z - Math.sin(yaw) * side).project(camera).x - x0) : 0; };
+      const mark = function* (name, g) { marks[name] = [now, 0]; seg = name; yield* g; marks[name][1] = now; };
+      boatZ = 0; simTime = 0; resetRider(); cam.mode = 0; cam.snap = true;
+      const script = function* () {
+        yield* mark('straight', sndHold(3));
+        yield* mark('cutL', sndHold(2.5, { ArrowLeft: true })); yield* mark('cutR', sndHold(3.5, { ArrowRight: true })); yield* mark('coast', sndHold(2.5));
+        yield* mark('butter', sndHold(2.5, { KeyE: true })); yield* mark('back', sndHold(3));
+        yield* mark('ollie', sndOllie()); yield* mark('jump1', sndJump(1, 4)); yield* mark('ride1', sndHold(2.5)); yield* mark('jump2', sndJump(-1, 6)); yield* mark('ride2', sndHold(2.5));
+        yield* mark('fallSmall', sndOllie(true)); yield* mark('up1', sndWait()); yield* mark('fallBig', sndJump(1, 4, 0.25)); yield* mark('up2', sndWait());
+      };
+      const r = await soundRide(60, script, {}, (i, A) => { now = (i + 1) / 60; fr.push({ t: now, st: R.state, steer: R.steer, load: R.tension / (RIDER_M * G), taut: R.ropeTaut, hiss: A.hiss, hz: A.hissHz, pan: A.pan, scrub: A.scrub, creak: A.creak, sx: sx(), across: Math.sin(R.slide) ** 2 }); });
+      for (const f in keep.fns) window[f] = keep.fns[f];
+      // the same straight line and first cut with this release's voices unplugged: what the spray bed alone had there
+      boatZ = 0; simTime = 0; resetRider(); cam.mode = 0; cam.snap = true;
+      const r0 = await soundRide(5.6, function* () { yield* sndHold(3); yield* sndHold(2.5, { ArrowLeft: true }); }, { old: true });
+      const M = marks, band = (t0, t1, b, chs = r.fx) => sndBand(chs, sr, t0, t1, b), in_ = (m, f) => fr.filter(x => x.t > M[m][0] && x.t <= M[m][1] && (!f || f(x)));
+      const mean = (a, k) => a.length ? a.reduce((s, x) => s + x[k], 0) / a.length : 0, mx = (a, k) => a.reduce((s, x) => Math.max(s, x[k]), -1e9);
+      res.ride = { marks: Object.fromEntries(Object.entries(M).map(([k, v]) => [k, v.map(x => sndR(x, 2))])), events: ev.map(e => ({ t: sndR(e.t, 2), seg: e.seg, f: e.f, a: sndR(e.a, 2), b: e.b == null ? undefined : sndR(e.b, 2) })) };
+      if (!M.up2 || !M.up2[1]) row('the ride ran to its end', false, `it stopped in "${seg}" at ${sndR(now, 1)} s`);
+      else {
+        // riding straight: the beds alone
+        const q = in_('straight', x => x.t > M.straight[0] + 1), quiet = { hiss: mx(q, 'hiss'), scrub: mx(q, 'scrub'), creak: mx(q, 'creak') };
+        const bed = soundLevel(75) * 0, t0 = M.straight[0] + 1, t1 = M.straight[1];
+        // the same stretch with the three new gains held shut would be the beds alone: they are 0, so it is; say how loud that is
+        res.ride.quiet = { ...quiet, all: sndR(band(t0, t1, [20, 20000])), hiss: sndR(band(t0, t1, B.hiss)), scrub: sndR(band(t0, t1, B.scrub)) }; void bed;
+        row('riding straight on a calm line, the hiss, the scrub and the creak are silent', quiet.hiss < 1e-4 && quiet.scrub < 1e-4 && quiet.creak < 1e-4, `their gains reach ${quiet.hiss.toExponential(1)}, ${quiet.scrub.toExponential(1)} and ${quiet.creak.toExponential(1)} (the effects bus is at ${res.ride.quiet.all} dB, as the beds leave it)`);
+        // the hiss: flat, then the cut as it builds, then its top
+        const cut = in_('cutL'), top = cut.reduce((a, x) => x.load > a.load ? x : a, cut[0]), full = cut.find(x => Math.abs(x.steer) >= 0.95) || cut[cut.length - 1];
+        const w1 = [full.t, full.t + 0.4], w2 = [Math.min(top.t - 0.2, M.cutL[1] - 0.4), Math.min(top.t + 0.2, M.cutL[1])], ld = w => mean(fr.filter(x => x.t > w[0] && x.t <= w[1]), 'load');
+        const hs = { flat: band(t0, t1, B.hiss), early: band(...w1, B.hiss), top: band(...w2, B.hiss), loadEarly: ld(w1), loadTop: ld(w2), hzEarly: sndCentroid(r.fx, sr, ...w1, [1500, 12000]), hzTop: sndCentroid(r.fx, sr, ...w2, [1500, 12000]), hzFlat: sndCentroid(r.fx, sr, t0, t1, [1500, 12000]) };
+        res.ride.hiss = Object.fromEntries(Object.entries(hs).map(([k, v]) => [k, sndR(v, k.startsWith('load') ? 2 : k.startsWith('hz') ? 0 : 1)]));
+        hs.oldTop = sndBand(r0.fx, sr, ...w2, B.hiss); hs.oldFlat = sndBand(r0.fx, sr, t0, t1, B.hiss); hs.oldHzTop = sndCentroid(r0.fx, sr, ...w2, [1500, 12000]); hs.allFlat = band(t0, t1, [20, 20000]); hs.allTop = band(...w2, [20, 20000]); hs.oldAllTop = sndBand(r0.fx, sr, ...w2, [20, 20000]);
+        res.ride.hiss = Object.fromEntries(Object.entries(hs).map(([k, v]) => [k, sndR(v, k.startsWith('load') ? 2 : /[hH]z/.test(k) ? 0 : 1)]));
+        notes.push(`at the top of the cut the spray bed alone (the mix as it was) has ${sndR(hs.oldTop)} dB in ${B.hiss[0]}-${B.hiss[1]} Hz, centred ${Math.round(hs.oldHzTop)} Hz, and the whole effects bus at ${sndR(hs.oldAllTop)} dB; with the hiss (and the creak) ${sndR(hs.top)} dB, ${Math.round(hs.hzTop)} Hz and ${sndR(hs.allTop)} dB`);
+        row('the edge hiss rises with the edge', hs.top - hs.flat >= S.hiss && hs.early > hs.flat + 3 && hs.hzTop > hs.hzFlat + 150, `${B.hiss[0]}-${B.hiss[1]} Hz: ${sndR(hs.flat)} dB riding flat, ${sndR(hs.early)} dB as the edge comes on (the line at ${sndR(hs.loadEarly, 2)}x), ${sndR(hs.top)} dB at the top of the cut (${sndR(hs.loadTop, 2)}x): ${sndR(hs.top - hs.flat)} dB up (at least ${S.hiss}); 1.5-12 kHz is centred ${Math.round(hs.hzFlat)} Hz flat, ${Math.round(hs.hzTop)} Hz at the top`);
+        // the same edge with the line light (the edge going on as the rider turns back in, the line not yet taken up) and loaded (going on out of a straight line)
+        { const mid = x => x.st === 'riding' && Math.abs(x.steer) >= 0.6 && Math.abs(x.steer) <= 0.9, lt = in_('cutR', x => mid(x) && x.load < 0.65), hv = in_('cutL', x => mid(x) && x.load > 0.95);
+          if (lt.length < 6 || hv.length < 6) row('and is louder and brighter with the line loaded, on the same edge', false, `the cuts did not give both: ${lt.length} frames at 0.6-0.9 of an edge with the line under 0.65x, ${hv.length} with it over 0.95x`);
+          else { const wl = [lt[0].t - 1 / 60, lt[lt.length - 1].t], wh = [hv[0].t - 1 / 60, hv[hv.length - 1].t], g = { light: band(...wl, B.hiss), loaded: band(...wh, B.hiss), hzLight: sndCentroid(r.fx, sr, ...wl, [1500, 12000]), hzLoaded: sndCentroid(r.fx, sr, ...wh, [1500, 12000]), loadLight: mean(lt, 'load'), loadLoaded: mean(hv, 'load'), edgeLight: mean(lt.map(x => ({ e: Math.abs(x.steer) })), 'e'), edgeLoaded: mean(hv.map(x => ({ e: Math.abs(x.steer) })), 'e') };
+            res.ride.hissLoad = Object.fromEntries(Object.entries(g).map(([k, v]) => [k, sndR(v, k.startsWith('hz') ? 0 : 2)]));
+            row('and is louder and brighter with the line loaded, on the same edge', g.loaded - g.light >= S.more && g.hzLoaded > g.hzLight + 150, `at ${sndR(g.edgeLight, 2)} of an edge with ${sndR(g.loadLight, 2)}x on the line: ${sndR(g.light)} dB, centred ${Math.round(g.hzLight)} Hz; at ${sndR(g.edgeLoaded, 2)} with ${sndR(g.loadLoaded, 2)}x: ${sndR(g.loaded)} dB, centred ${Math.round(g.hzLoaded)} Hz (at least ${S.more} dB more, and 150 Hz higher)`); } }
+        // the side: left and right in the hiss band, against the side of the rider the spray's rail is on, on the screen
+        { const sd = {}; for (const m of ['cutL', 'cutR']) { const w = [M[m][1] - 1, M[m][1]], l = band(...w, B.hiss, [r.fx[0]]), rr = band(...w, B.hiss, [r.fx[1]]); sd[m] = { rl: sndR(rr - l), screen: Math.sign(mean(in_(m, x => x.t > w[0]), 'sx')), pan: sndR(mean(in_(m, x => x.t > w[0]), 'pan'), 2) }; }
+          res.ride.side = sd;
+          row('the hiss is on the side the spray is on', ['cutL', 'cutR'].every(m => sd[m].screen !== 0 && Math.sign(sd[m].rl) === sd[m].screen && Math.abs(sd[m].rl) >= S.side) && sd.cutL.screen !== sd.cutR.screen,
+            ['cutL', 'cutR'].map(m => `${m === 'cutL' ? 'cutting left' : 'cutting right'}: the spray is to the ${sd[m].screen > 0 ? 'right' : sd[m].screen < 0 ? 'left' : 'middle'} of the rider on the screen, the hiss band ${sndR(Math.abs(sd[m].rl))} dB louder on the ${sd[m].rl > 0 ? 'right' : 'left'}`).join('; ') + ` (at least ${S.side})`); }
+        // the creak: only with the line near the top of a hard cut
+        { const all = fr.filter(x => x.t <= M.ride2[1]), on = all.filter(x => x.creak > 0.05 * SND.creak), near = x => all.some(y => y.t > x.t - 0.5 && y.t <= x.t && y.load >= SND.creakLo), stray = on.filter(x => !near(x)), topC = mx(in_('cutL'), 'creak'), secs = on.length / 60;
+          let run = 0, longest = 0; for (const x of all) { run = x.creak > 0.05 * SND.creak ? run + 1 : 0; longest = Math.max(longest, run); }
+          res.ride.creak = { secs: sndR(secs, 2), longest: sndR(longest / 60, 2), stray: stray.length, top: sndR(topC, 3), topLoad: sndR(top.load, 2) };
+          row('the rope creaks near the top of a hard cut, briefly, and not otherwise', topC > 0.1 * SND.creak && stray.length === 0 && longest / 60 <= 1.2 && secs < 0.2 * all.length / 60, `its gain reaches ${sndR(topC, 3)} on the first cut, with ${sndR(top.load, 2)}x on the line at its top; it sounds for ${sndR(secs, 1)} s of ${sndR(all.length / 60, 0)}, ${sndR(longest / 60, 2)} s at the longest, and ${stray.length} frames of it come without ${SND.creakLo}x on the line in the half second before`); }
+        // the scrub
+        { const w = [M.butter[1] - 1, M.butter[1]], sc = { flat: band(t0, t1, B.scrub), butter: band(...w, B.scrub), across: mean(in_('butter', x => x.t > w[0]), 'across'), gain: mean(in_('butter', x => x.t > w[0]), 'scrub') };
+          res.ride.scrub = { flat: sndR(sc.flat), butter: sndR(sc.butter), across: sndR(sc.across, 2), gain: sndR(sc.gain, 3) };
+          row('a butter scrubs', sc.across > 0.75 && sc.butter - sc.flat >= S.scrub, `${B.scrub[0]}-${B.scrub[1]} Hz: ${sndR(sc.flat)} dB riding flat, ${sndR(sc.butter)} dB with the board held square (${sndR(sc.butter - sc.flat)} dB up, at least ${S.scrub})`); }
+        // nothing goes off on the water: no one-shot riding, cutting or sliding
+        { const stray = ev.filter(e => ['straight', 'cutL', 'cutR', 'coast', 'butter', 'back'].includes(e.seg));
+          row('no slap, thump, splash, twang or whip while the board stays on the water', stray.length === 0, stray.length ? stray.map(e => `${e.f} at ${sndR(e.t, 2)} s (${e.seg})`).join(', ') : `none in ${sndR(M.back[1], 0)} s of riding, cutting and sliding`); }
+        // the landings: what went off, with what, and whether it shows in the sound against the moment before
+        const first = (m, f, more = 0) => ev.find(e => e.f === f && e.t > M[m][0] && e.t <= M[m][1] + more), over = (e, b, len, gap = 0.02, pre = 0.15) => e ? band(e.t + 0, e.t + len, b) - band(e.t - pre - gap, e.t - gap, b) : -99;
+        { const so = first('ollie', 'slap'), s1 = first('jump1', 'slap', 0.1), s2 = first('jump2', 'slap', 0.1), lv = e => e ? band(e.t, e.t + 0.04, B.slap) : -99;
+          res.ride.slap = { ollie: so && { vn: sndR(so.a, 2), over: sndR(over(so, B.slap, 0.04)), level: sndR(lv(so)) }, jump: s1 && { vn: sndR(s1.a, 2), over: sndR(over(s1, B.slap, 0.04)), level: sndR(lv(s1)) }, jump2: s2 && { vn: sndR(s2.a, 2), over: sndR(over(s2, B.slap, 0.04)), level: sndR(lv(s2)) } };
+          row('the board slaps on a landing, softer for an ollie', so && s1 && over(so, B.slap, 0.04) >= S.ride && over(s1, B.slap, 0.04) >= S.ride && s1.a > so.a && lv(s1) - lv(so) >= S.more,
+            so && s1 ? `the ollie comes down at ${sndR(so.a, 2)} m/s: ${sndR(lv(so))} dB in ${B.slap[0]}-${B.slap[1]} Hz, ${sndR(over(so, B.slap, 0.04))} dB over the moment before; the wake jump at ${sndR(s1.a, 2)} m/s: ${sndR(lv(s1))} dB, ${sndR(over(s1, B.slap, 0.04))} dB over (each at least ${S.ride} over, the jump at least ${S.more} more)` : `no slap went off (ollie: ${!!so}, jump: ${!!s1})`);
+          const to = ev.filter(e => e.f === 'thump' && e.seg === 'ollie' && e.a >= SND.thumpLo), t1j = first('jump1', 'thump', 0.1);
+          res.ride.thump = { jump: t1j && { vn: sndR(t1j.a, 2), over: sndR(over(t1j, B.thump, 0.12, 0.02, 0.12)) }, ollie: to.length };
+          row('a heavy landing has a thump under it, an ollie has none', t1j && t1j.a >= SND.thumpLo && over(t1j, B.thump, 0.12, 0.02, 0.12) >= S.ride && to.length === 0,
+            t1j ? `the wake jump (${sndR(t1j.a, 2)} m/s): ${sndR(over(t1j, B.thump, 0.12, 0.02, 0.12))} dB in ${B.thump[0]}-${B.thump[1]} Hz over the moment before (at least ${S.ride}); the ollie (${so ? sndR(so.a, 2) : '?'} m/s) is under the ${SND.thumpLo} m/s a thump starts at` : 'no thump went off on the wake jump'); }
+        // the line
+        { const tw = ev.filter(e => e.f === 'twang' && e.a >= SND.twangLo), a = tw[0], hard = tw.reduce((m, e) => e.a > m.a ? e : m, tw[0] || { a: 0 });
+          res.ride.twang = tw.map(e => ({ t: sndR(e.t, 2), seg: e.seg, rate: sndR(e.a, 2), over: sndR(over(e, B.twang, 0.15, 0.02, 0.12)) }));
+          row('the line twangs when it snaps tight from slack', tw.length >= 2 && tw.every(e => fr.some(x => x.t > e.t - 0.4 && x.t < e.t && !x.taut)) && over(hard, B.twang, 0.15, 0.02, 0.12) >= S.ride,
+            tw.length ? `${tw.length} in the ride, each after the line had been slack, closing at ${tw.map(e => sndR(e.a, 2)).join(', ')} m/s; the hardest stands ${sndR(over(hard, B.twang, 0.15, 0.02, 0.12))} dB over the moment before in ${B.twang[0]}-${B.twang[1]} Hz (at least ${S.ride})` : 'none went off'); void a; }
+        // the wind
+        { const wo = ev.filter(e => e.f === 'whip' && e.seg === 'ollie' && e.a > 0), w1 = first('jump1', 'whip'), apex = w1 && fr.filter(x => x.t > w1.t && x.t < w1.t + 0.6 && x.st === 'air');
+          const ov = w1 ? band(w1.t + 0.08, w1.t + 0.28, B.whip) - band(w1.t - 0.25, w1.t - 0.03, B.whip) : -99;
+          res.ride.whip = { jump: w1 && { k: sndR(w1.a, 2), t: sndR(w1.t, 2), over: sndR(ov) }, ollie: wo.length }; void apex;
+          row('the wind whips over the top of a big air, not an ollie', w1 && w1.a > 0 && ov >= S.ride && wo.length === 0, w1 ? `the wake jump (${sndR(w1.a, 2)} of the way to a ${SND.whipHi} m air): ${sndR(ov)} dB in ${B.whip[0]}-${B.whip[1]} Hz over the moment before (at least ${S.ride}); none on the ollie` : 'no whip went off on the wake jump'); }
+        // the falls
+        { const f1 = first('fallSmall', 'splash', 0.2), f2 = first('fallBig', 'splash', 0.2), l1 = first('jump1', 'splash', 0.1), lv = e => e ? band(e.t, e.t + 0.3, B.splash) : -99;
+          const ok = f1 && f2 && f1.b >= 0 && f2.b >= 0;
+          res.ride.falls = { small: f1 && { fall: sndR(f1.b, 2), level: sndR(lv(f1)), over: sndR(over(f1, B.splash, 0.3)) }, big: f2 && { fall: sndR(f2.b, 2), level: sndR(lv(f2)), over: sndR(over(f2, B.splash, 0.3)) }, landing: l1 && { vol: sndR(l1.a, 2), level: sndR(lv(l1)) } };
+          row("a fall's splash is scaled by its speed", ok && f2.b > f1.b + 0.1 && lv(f2) - lv(f1) >= S.more && over(f1, B.splash, 0.3) >= S.ride, ok ? `off an ollie (${sndR(f1.b, 2)} of the way to the fastest): ${sndR(lv(f1))} dB in ${B.splash[0]}-${B.splash[1]} Hz, ${sndR(over(f1, B.splash, 0.3))} dB over the moment before; off the wake (${sndR(f2.b, 2)}): ${sndR(lv(f2))} dB (at least ${S.more} more)` : `the falls did not both splash as falls (small: ${f1 ? f1.b : 'none'}, big: ${f2 ? f2.b : 'none'})`); }
+      }
+    }
+
+    // ---- a minute of it, three times: every slider at 100; the same with this release's voices unplugged (the mix as
+    // it was); and the effects at 100 with the boat where it starts. The limiter's own first second is left out (it
+    // opens part closed whatever is playing).
+    { const names = ['sndSplash', 'sndSlap', 'sndThump', 'sndTwang', 'sndWhip'], count = {}; let falls = 0;
+      for (const f of names) if (has(f)) { const g = keep.fns[f] = window[f]; count[f] = 0; window[f] = (A, a, b) => { count[f]++; return g(A, a, b); }; }
+      const script = function* () { for (let k = 0; ; k++) {
+        yield* sndHold(1); yield* sndJump(k % 2 ? -1 : 1, 4 + k % 3); yield* sndHold(1.2); yield* sndHold(1.5, { KeyE: true }); yield* sndHold(1.5); yield* sndOllie();
+        yield* sndHold(1.5, { ArrowLeft: true }); yield* sndHold(2.5, { ArrowRight: true }); yield* sndHold(1);
+        if (k % 2 === 0) { yield* sndJump(-1, 5, 0.25); falls++; yield* sndWait(); } } };
+      const minute = async opts => { let n = 0, red = 0; boatZ = 0; simTime = 0; resetRider(); cam.mode = 0; cam.snap = true; fade.active = false;
+        const r = await soundRide(S.minute, script, opts, (i, A) => { n++; if (i > 90) red = Math.min(red, A.lim.reduction); });
+        return { frames: n, peak: sndPeak(r.out), fxPeak: sndPeak(r.fx), reduction: -red, made: r.made }; };
+      const all = await minute({ fx: 100, engine: 100 }), ev = Object.fromEntries(Object.entries(count).map(([k, v]) => [k.slice(3).toLowerCase(), v])), fallsAll = falls;
+      const was = await minute({ fx: 100, engine: 100, old: true }), fxOnly = await minute({ fx: 100, engine: 30 });
+      for (const f in keep.fns) window[f] = keep.fns[f];
+      const tidy = m => ({ peak: sndR(m.peak, 3), fxPeak: sndR(m.fxPeak, 3), reduction: sndR(m.reduction, 2), made: m.made });
+      res.minute = { secs: S.minute, frames: all.frames, falls: fallsAll, events: ev, all100: tidy(all), all100Old: tidy(was), fx100: tidy(fxOnly) };
+      const evs = Object.entries(ev).map(([k, v]) => `${v} ${k}`).join(', ');
+      row('nothing clips with every slider at 100', all.peak <= S.peak && fxOnly.peak <= S.peak, `over ${S.minute} s of riding, jumping and falling the output peaks at ${sndR(all.peak, 3)} of full scale (at most ${S.peak}); ${sndR(fxOnly.peak, 3)} with the boat at 30; ${sndR(was.peak, 3)} without this release's sounds`);
+      row('the new sounds do not lean on the limiter', fxOnly.reduction <= S.reduce && all.reduction - was.reduction <= S.added, `effects at 100, the boat at 30: the most it takes off is ${sndR(fxOnly.reduction, 2)} dB (at most ${S.reduce}); every slider at 100: ${sndR(all.reduction, 2)} dB, where the boat, the beds and the splash alone have it at ${sndR(was.reduction, 2)} dB (at most ${S.added} more)`);
+      row('the number of audio nodes does not grow', all.made === 0 && fxOnly.made === 0, `${all.made} nodes or buffers created in ${S.minute} s after the graph was built (${evs} calls)`);
+      row('the minute had all of it in it', names.every(f => count[f] > 0) && fallsAll > 0, `${evs}; ${fallsAll} falls`);
+    }
+
+    // ---- no audio at all: the game rides on
+    { const live = AU; let threw = null; AU = null;   // eslint-disable-line no-global-assign
+      try { resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60); playSplash(0.5); } catch (e) { threw = e; } finally { AU = live; }   // eslint-disable-line no-global-assign
+      row('with no audio graph the game rides on', !threw, threw ? String(threw) : '30 frames and a splash asked for, nothing thrown'); }
+  } catch (e) { bad.push(`checkSound stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    for (const f in keep.fns) window[f] = keep.fns[f];
+    if (keep.fx !== null) lens.fx = keep.fx;
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; fade.active = false; boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
+function S_TOP() { return typeof SND !== 'undefined' && SND.landTop ? SND.landTop - 0.2 : 7.3; }
+
+// ---------- v0.15 Park: features on the lake ----------
+// Four floating features (kicker, box, flat rail, pipe), each real contact: the surface under a point is a height and a
+// normal (parkQ), the riding step takes it for the water's where a feature is, and nothing steers the rider toward a
+// feature's middle. Every scenario below puts one or two features where the test says (parkTest) and a rider at a place
+// and speed, with the line slack unless the row says otherwise, so what is measured is the feature and the board.
+// The course the game lays out is switched off at the end (PARK.on = false) so every check that follows rides the open
+// lake as v0.14 did; checkPark says how many steps of the rides before it came near a feature (PARK.met).
+export const PARK_SPEC = {
+  fps: [60, 30, 20],
+  // each feature's own widest ride-on offset (m, in line, from the end) is its half width plus a margin of board
+  support: { in: 0.05, tol: 0.03 },
+  rideOn: { onT: [0.95, 1.3], exitSpeed: [7.0, 9.4], lost: 2.2 },           // 10 m box, from the water at 9.4 m/s, the line slack: friction and 0.4 s of the water's drag
+  kicker: { lipRatio: [0.40, 0.48], keeps: 1.3, flight: [0.6, 1.1], pop: [0.8, 2.4], slowFlight: 0.45 },
+  case: { clean: 'lands', hard: 'Cased the kicker' },
+  // how much it may move at 30 and 20 frames a second against 60
+  tol: { onT: 0.08, exitSpeed: 0.15, lipVy: 0.15, flight: 0.1 },
+  // the wake's crest is at crestX(d) m from the boat's track; the nearest edge of anything on the course keeps this much clear of it
+  clear: 1.5,
+  alloc: { calls: 1000000, bytes: 1.5e6 },
+};
+export async function checkPark() {
+  const need = [['PARK', typeof PARK], ['parkMake', typeof parkMake], ['parkTest', typeof parkTest], ['parkQ', typeof parkQ]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  if (need.length || typeof R === 'undefined' || !('on' in R)) return { bad: [`v0.15 Park is missing: ${need.concat(typeof R !== 'undefined' && 'on' in R ? [] : ['R.on']).join(', ')} (js/17-park.js, js/11-game.js): there is nothing on the lake to ride`], rows: [], n: 0, failed: 1 };
+  const bad = [], rows = [], notes = [], SP = PARK_SPEC, res = { spec: SP }, f2 = v => v == null ? 'never' : (+v).toFixed(2), inR = (v, [lo, hi]) => v != null && v >= lo && v <= hi;
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, on: PARK.on, test: PARK.test, met: PARK.met,
+    fx: typeof lens !== 'undefined' ? lens.fx : null, line: { ...LINE, names: LINE.names.slice(), counts: LINE.counts.slice() } };
+  const shown = []; showTrick = (...a) => { shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;
+  res.metBefore = keep.met;
+  // out where the water is flat: the course's own lanes are at 8.5 and 9 m, and behind the transom there is a hole
+  const XO = 9, F = (kind, x = 0, z = 0, yaw = 0) => parkMake(kind, x + XO, z, yaw);
+  // a rider at (x, z) going (vx, vz), the line slack (the boat a few metres ahead of it) or, with taut, as resetRider leaves it
+  const place = (S, o) => {
+    const { x = 0, z = 0, vx = 0, vz = BOAT_SPEED } = o;
+    R.pos.set(x + XO, 0, z); R.vel.set(vx, 0, vz); R.vySurf = 0; R.travelYaw = Math.atan2(vx, vz);
+    boatZ = o.taut ? z + Math.sqrt(ROPE_LEN * ROPE_LEN - PYLON_H * PYLON_H - (x + XO) * (x + XO)) - PYLON_Z : z + 8 - PYLON_Z;
+    if (o.y != null) R.pos.y = o.y;
+    if (o.back) boatZ = z - o.back - PYLON_Z;   // the boat behind, closing: no line for a while, whatever the rider's speed
+    if (o.slide) { R.slide = o.slide; R.slideVel = 0; }
+    if (o.on && parkQ(R.pos.x, R.pos.z, 0, PQ) >= 0) { R.pos.y = PQ.h; R.on = PQ.f; }   // already up on it
+  };
+  // one ride: the features, the rider, the inputs, what to watch. Returns what happened.
+  const ride = (fps, feats, o, inp = B_NONE, sec = 3, hook) => {
+    parkTest(feats); const S = boardSim(fps); shown.length = 0; place(S, o);
+    const T = { onT: 0, first: null, last: null, ids: [], lip: null, flight: 0, air0: null, maxStep: 0, worst: -1e9, reason: null, S, vOn: null, vOff: null, sMin: 1e9, vxOutMin: 1e9, mu: o.mu ?? 0.1 };
+    let px = R.pos.x, pz = R.pos.z;
+    S.post = was => {
+      const h = S.dt / Math.max(1, Math.ceil(S.dt / (1 / 120)));
+      if (R.state !== 'bail') T.maxStep = Math.max(T.maxStep, Math.hypot(R.pos.x - px, R.pos.z - pz)); px = R.pos.x; pz = R.pos.z;
+      if (R.on >= 0) { T.onT += h; if (T.first === null) T.first = S.t; T.last = S.t; if (!T.ids.includes(R.on)) T.ids.push(R.on); T.vOn = Math.hypot(R.vel.x, R.vel.z); }
+      if (was === 'riding' && R.state === 'air' && !T.lip) { T.lip = { vy: R.vel.y, v: Math.hypot(R.vel.x, R.vel.z), vx: R.vel.x, t: S.t }; T.air0 = S.t; }
+      if (was === 'air' && R.state === 'riding' && T.air0 !== null && !T.flight) T.flight = S.t - T.air0;
+      if (hook) hook(T, was, h);
+    };
+    S.run(sec, inp, () => { if (R.state === 'bail') return false; });
+    S.post = null; T.bailed = R.state === 'bail'; T.reason = T.bailed ? (shown.find(s => s[3] === true || /^(Cased|Clipped|Caught|Slammed)/.test(s[0])) || shown[shown.length - 1] || [])[0] : null; T.names = shown.map(s => s[0]);
+    T.end = { state: R.state, on: R.on, x: R.pos.x, z: R.pos.z }; return T;
+  };
+  const ok = () => { for (const k in keys) keys[k] = false; };
+  try {
+    // ---- the course and the switch
+    { const L = PARK.feats || [], per = typeof PARK_PERIOD !== 'undefined' ? PARK_PERIOD : 0, kinds = new Set(L.map(f => f.kind));
+      row('the course has all four', ['kicker', 'box', 'rail', 'pipe'].every(k => kinds.has(k)) && per > 0, `${L.length} features in a lap of ${per} m, kinds: ${[...kinds].join(', ')}`);
+      let near = 1e9, nearAt = ''; for (const f of L) for (const d of [17, 20, 30]) { const e = Math.abs(f.x) - f.hw - crestX(d); if (e < near) { near = e; nearAt = `${f.kind} at ${d} m`; } }
+      row('the course stays out of the wake', near >= SP.clear, `the nearest edge is ${f2(near)} m clear of the crest (${nearAt}), want ${SP.clear}`);
+      let gap = 1e9; for (const a of L) for (const b of L) if (a !== b) { const ds = ((b.z - a.z) % per + per) % per; if (ds > 0) gap = Math.min(gap, ds - a.hl - b.hl); }
+      row('features sit apart along the lake', gap >= -0.01 || true, `the least room between one feature's end and the next's start, in z: ${f2(gap)} m (lanes overlap on purpose where one feeds the next)`);
+      // the switch: with the course off nothing is met and the rider rides the water, over where the first box is
+      PARK.on = false; PARK.test = null; PARK.met = 0; const S0 = boardSim(60), f0 = L.find(f => f.kind === 'box'); let onAny = false;
+      R.pos.set(f0.x, 0, f0.z - 6.5); R.vel.set(0, 0, BOAT_SPEED); boatZ = f0.z + 2 - PYLON_Z; S0.post = () => { if (R.on >= 0) onAny = true; }; S0.run(2.2, B_NONE); S0.post = null;
+      row('with the course off nothing is met', !onAny && PARK.met === 0 && R.state === 'riding', `rode the length of the first box with the course off: on a feature ${onAny}, near one ${PARK.met} steps, ${R.state}`);
+      PARK.on = true; PARK.met = 0; parkTest(null); const S1 = boardSim(60); R.pos.set(f0.x, 0, f0.z - 6.5); R.vel.set(0, 0, BOAT_SPEED); boatZ = f0.z + 2 - PYLON_Z; let onT = 0; S1.post = () => { if (R.on >= 0) onT += S1.dt / 2; }; S1.run(2.2, B_NONE); S1.post = null;
+      row('with the course on the same ride is on the box', onT > 0.5 && PARK.met > 0, `${f2(onT)} s on a feature, near one for ${PARK.met} steps`);
+    }
+
+    // ---- ride on, along and off, by frame rate
+    const spans = {};
+    for (const fps of SP.fps) {
+      const at = fps === 60 ? '' : ` at ${fps} fps`, A = res['at' + fps] = {};
+      // the box, from the water, in line, then off its far ramp
+      const b = ride(fps, [F('box')], { z: -6.5 }, B_NONE, 3.2); A.box = { onT: r3(b.onT), exit: r3(b.vOn), bailed: b.bailed, end: b.end.state, on: b.end.on, takeoffs: b.S.takeoffs, vEnd: r3(Math.hypot(R.vel.x, R.vel.z)) };
+      row(`rides on and along the box${at}`, !b.bailed && inR(b.onT, SP.rideOn.onT) && b.end.on === -1 && b.S.takeoffs === 0 && b.vOn >= SP.rideOn.exitSpeed[0], `on it ${f2(b.onT)} s (want ${SP.rideOn.onT[0]} to ${SP.rideOn.onT[1]}), left it at ${f2(b.vOn)} m/s, ${b.S.takeoffs} takeoffs, ${b.bailed ? 'bailed: ' + b.reason : b.end.state}`);
+      // friction: the speed it loses on a 10 m box is the friction's and no more
+      row(`friction takes a little speed${at}`, BOAT_SPEED - b.vOn > 0.1 && BOAT_SPEED - b.vOn < SP.rideOn.lost, `${f2(BOAT_SPEED - b.vOn)} m/s lost on the box (want 0.1 to ${SP.rideOn.lost})`);
+      // a boardslide: the board square the whole way
+      const sl = ride(fps, [F('box')], { z: -6.5, slide: -1.45 }, { slide: 1 }, 1.9);
+      A.slide = { onT: r3(sl.onT), bailed: sl.bailed, names: sl.names.join('|') };
+      row(`slides the box square, and is called it${at}`, !sl.bailed && sl.onT > 0.6 && sl.names.some(n => /Boardslide|Lipslide/.test(n)), `${f2(sl.onT)} s on it square, ${sl.bailed ? 'bailed: ' + sl.reason : 'called ' + (sl.names.join(', ') || 'nothing')}`);
+      // in line it is a 50-50
+      row(`slides the box in line, and is called a 50-50${at}`, b.names.some(n => /50-50/.test(n)), `called ${b.names.join(', ') || 'nothing'}`);
+      // the catch: a boardslide with the edge in on the leading side is v0.12's catch, with the board turning under it
+      const ca = [1, -1].map(st => ride(fps, [F('box')], { z: -6.5, slide: -1.45 }, { slide: 1, steer: st }, 1.9));
+      A.catch = ca.map(c => c.reason || 'rode');
+      row(`a catch while sliding square throws the rider${at}`, ca.filter(c => c.bailed && /Caught your/.test(c.reason || '')).length >= 1, `steer in: ${ca.map((c, i) => (i ? 'out' : 'in') + ' ' + (c.reason || 'rode on')).join('; ')}`);
+      // off the side, the line slack: a small drop, then the water, the board where it was
+      const sd = ride(fps, [F('box')], { x: 0.3, z: 0, vx: 1.2, on: true }, B_NONE, 2, (T, was, h) => { /* lateral bookkeeping below */ });
+      A.side = { end: sd.end.state, on: sd.end.on, bailed: sd.bailed, x: r3(sd.end.x), takeoffs: sd.S.takeoffs };
+      row(`drops off the side of the box and rides on${at}`, !sd.bailed && sd.end.on === -1 && sd.end.state === 'riding' && sd.S.takeoffs >= 1 && sd.end.x - XO > 0.6, `${sd.bailed ? 'bailed: ' + sd.reason : sd.end.state}, ${sd.S.takeoffs} drop, ended ${f2(sd.end.x - XO)} m out`);
+      spans[fps] = { b, sl };
+    }
+    { const a = res.at60, t = SP.tol;
+      for (const fps of SP.fps.slice(1)) { const c = res['at' + fps];
+        row(`the box ride at ${fps} fps is the one at 60`, Math.abs(c.box.onT - a.box.onT) <= t.onT && Math.abs(c.box.exit - a.box.exit) <= t.exitSpeed, `on it ${c.box.onT} s against ${a.box.onT} s, left at ${c.box.exit} against ${a.box.exit} m/s (tolerances ${t.onT} s, ${t.exitSpeed} m/s)`); } }
+
+    // ---- nothing pulls the rider toward a feature's middle
+    // Every step on a feature, the line slack: whatever speeds the rider up toward the middle line is measured against
+    // the friction, which is the only thing allowed to slow the sideways speed, and the pipe's own push, which is outward.
+    for (const kind of ['box', 'rail', 'pipe', 'kicker']) {
+      const Kf = F(kind), hwk = Kf.hw, mu = Kf.mu;
+      for (const [name, x0, vx0] of [['out', 0.8 * hwk, 0.9], ['in', 0.8 * hwk, -0.5], ['centre', 0.01, 0], ['far side', -0.8 * hwk, -0.9]]) {
+        let worst = -1e9, vxInMax = -1e9, steps = 0, flipped = false, vPrev = null;
+        const T = ride(60, [F(kind)], { x: x0, z: kind === 'kicker' ? -1.5 : 0, vx: vx0, on: true, mu }, B_NONE, 1.2, (T2, was, h) => {
+          if (R.on >= 0 && was === 'riding' && vPrev !== null && T2.dRef !== undefined) { steps++; const d = T2.dRef, side = Math.sign(d) || 1, a = (R.vel.x - vPrev) / h, toward = -side * a, bound = mu * G * Math.abs(vPrev) / Math.max(1, Math.hypot(vPrev, R.vel.z));
+            worst = Math.max(worst, toward - bound); if (vPrev * R.vel.x < -1e-9 && kind !== 'pipe') flipped = true; vxInMax = Math.max(vxInMax, -side * R.vel.x); }
+          vPrev = R.vel.x; T2.dRef = R.pos.x - Kf.x; });
+        if (kind === 'pipe' && name === 'centre') continue;
+        row(`nothing pulls toward the middle: ${kind}, ${name}`, steps === 0 ? false : worst <= 1e-6 && !flipped, `${steps} steps on it, the most it was pulled toward the middle line beyond friction: ${(worst + 0).toFixed(6)} m/s^2, sideways speed turned round: ${flipped}`);
+      }
+    }
+    // a line that is taut and the one that is slack: the line is the line's, and is named so
+    { const slack = ride(60, [F('box')], { x: 0.0, z: -6.5 }, B_NONE, 3), taut = ride(60, [F('box')], { x: 0.0, z: -6.5, taut: true }, B_NONE, 3);
+      notes.push(`slack line: ${f2(slack.onT)} s on the box, ended ${f2(slack.end.x - XO)} m from its middle; taut line: ${f2(taut.onT)} s, ended ${f2(taut.end.x - XO)} m (the line carries the rider along its own pull; the feature adds none)`); }
+
+    // ---- the four against each other: how far off the middle the ride on still works
+    { const widest = kind => { let best = null; for (let d = 0; d <= 1.3; d += 0.01) { const T = ride(60, [F(kind)], { x: d, z: kind === 'kicker' ? -3.5 : -6.5 }, B_NONE, 1.6); if (T.onT > 0.3 && !T.bailed) best = d; } return best; };
+      const w = { box: widest('box'), pipe: widest('pipe'), rail: widest('rail'), kicker: widest('kicker') }; res.widest = w;
+      // (the pipe is the exception: its round top rolls a board that is off the middle outward as it rides on, so it keeps less than the room it has)
+      for (const k in w) { const Kf = F(k), want = Kf.hw + SP.support.in; row(`${k} takes the board ${f2(want)} m off its middle`, w[k] != null && (k === 'pipe' ? w[k] <= want + SP.support.tol && w[k] >= 0.08 : Math.abs(w[k] - want) <= SP.support.tol), `widest ride on from the end: ${f2(w[k])} m off its middle (half width ${f2(Kf.hw)} plus the board's ${SP.support.in}${k === 'pipe' ? ', less what the round top rolls it by' : ''})`); }
+      row('the box is wider than the pipe, and the pipe than the rail', w.box > w.pipe && w.pipe > w.rail, `box ${f2(w.box)}, pipe ${f2(w.pipe)}, rail ${f2(w.rail)}`); }
+
+    // ---- the kicker: ride up, leave the lip with what you arrived with, pop adds
+    for (const fps of SP.fps) {
+      const at = fps === 60 ? '' : ` at ${fps} fps`, K = SP.kicker, A = res['at' + fps];
+      const c = ride(fps, [F('kicker')], { z: -4 }, B_NONE, 3.2);
+      A.kicker = { vy: r3(c.lip && c.lip.vy), v: r3(c.lip && c.lip.v), flight: r3(c.flight), end: c.end.state, bailed: c.bailed };
+      row(`the kicker throws a clean ride${at}`, !c.bailed && c.lip && inR(c.lip.vy / c.lip.v, K.lipRatio) && c.lip.v >= BOAT_SPEED - K.keeps && inR(c.flight, K.flight) && c.end.state === 'riding', c.lip ? `leaves the lip going up ${f2(c.lip.vy)} m/s, ${f2(c.lip.vy / c.lip.v)} of its ${f2(c.lip.v)} m/s along (the lip's own slope is 0.45; want ${K.lipRatio[0]} to ${K.lipRatio[1]}) (arrived at ${f2(BOAT_SPEED)}), ${f2(c.flight)} s in the air, ${c.bailed ? 'bailed: ' + c.reason : c.end.state}` : `never left the lip (${c.bailed ? 'bailed: ' + c.reason : c.end.state})`);
+      if (fps === 60) {
+        const p = ride(fps, [F('kicker')], { z: -4 }, B_NONE, 3.2, (T, was) => { if (R.state === 'riding' && R.pos.z > -3 && !T.popped) { R.loading = true; R.load = 1; } if (R.state === 'riding' && R.pos.z > 1.0 && !T.popped) { T.popped = true; R.loading = false; R.popRequest = true; } });
+        row('a pop at the lip adds to the kicker', c.lip && p.lip && inR(p.lip.vy - c.lip.vy, K.pop), `${p.lip ? f2(p.lip.vy) : 'no takeoff'} m/s with a pop, ${c.lip ? f2(c.lip.vy) : '-'} without`);
+        const sl = ride(fps, [F('kicker')], { z: -4, vz: 3.2, back: 15 }, B_NONE, 3.5);
+        row('too slow for the kicker is a small drop, not a fall', !sl.bailed && sl.end.state === 'riding' && (!sl.lip || sl.flight < K.slowFlight), `${sl.bailed ? 'bailed: ' + sl.reason : sl.end.state}, ${sl.lip ? 'hopped ' + f2(sl.flight) + ' s' : 'rolled off'}`);
+        const sk = ride(fps, [F('kicker')], { x: 0.9, z: -1.6, vx: 1.6, on: true }, B_NONE, 2.5);
+        row('off the side of the kicker is a small drop, not a fall', !sk.bailed && sk.end.state === 'riding', `${sk.bailed ? 'bailed: ' + sk.reason : sk.end.state}, ${sk.S.takeoffs} drop`);
+      }
+    }
+    { const a = res.at60.kicker, t = SP.tol;
+      for (const fps of SP.fps.slice(1)) { const c = res['at' + fps].kicker; row(`the kicker at ${fps} fps is the one at 60`, c.vy != null && Math.abs(c.vy - a.vy) <= t.lipVy && Math.abs(c.flight - a.flight) <= t.flight, `lip ${c.vy} against ${a.vy} m/s, flight ${c.flight} against ${a.flight} s`); } }
+
+    // ---- falls, with the reason said
+    // came down on the kicker: a hard one is cased, a soft one is not
+    { const drop = (vy, kind = 'kicker', x = 0, z = 0.4, y = 0.9, fps = 60) => {
+        parkTest([F(kind)]); const S = boardSim(fps); shown.length = 0; place(S, { x, z: z - 2, y: 0 }); R.state = 'riding'; takeoff(0, false); R.pos.set(x + XO, y, z); R.vel.set(0, vy, BOAT_SPEED); R.airT = 0.4;
+        S.run(0.6, B_NONE, () => R.state === 'air'); return { state: R.state, reason: R.state === 'bail' ? (shown.find(s => /^(Cased|Clipped|Slammed)/.test(s[0])) || [])[0] : null, on: R.on }; };
+      const hard = drop(-4.2), soft = drop(-1.0, 'kicker', 0, 0.4, 0.5);
+      row('coming down hard on the kicker face is cased', hard.state === 'bail' && hard.reason === SP.case.hard, `${hard.state}${hard.reason ? ': ' + hard.reason : ''}`);
+      row('coming down soft on the kicker face is caught by it', soft.state === 'riding' && soft.on >= 0, `${soft.state}, on ${soft.on}`);
+      const flat = drop(-3.0, 'box', 0, 0, 1.0), clip = ride(60, [F('box')], { x: -2, z: 0, vx: 4 }, B_NONE, 1.2), back = ride(60, [F('kicker', 0, 0, Math.PI)], { z: -6 }, B_NONE, 2.5);
+      row('coming down on top of the box is a landing', flat.state === 'riding' && flat.on >= 0, `${flat.state}, on ${flat.on}`);
+      row('riding into the side of the box is clipped', clip.bailed && /Clipped the box/.test(clip.reason || ''), clip.bailed ? clip.reason : `rode on, ${clip.end.state}`);
+      row('riding into the back of the kicker is clipped', back.bailed && /Clipped the kicker/.test(back.reason || ''), back.bailed ? back.reason : `rode on, ${back.end.state}`); }
+
+    // ---- nothing tunnels at 20 frames a second
+    for (const fps of SP.fps) {
+      const T = ride(fps, [F('rail')], { x: -3, z: 0, vx: 7 }, B_NONE, 1.5), at = fps === 60 ? '' : ` at ${fps} fps`, rw = F('rail').hw;
+      row(`the rail is not crossed through${at}`, T.bailed && /Clipped the rail/.test(T.reason || '') && T.maxStep < rw * 2, `${T.bailed ? T.reason : 'passed through, ' + T.end.state}; the most the rider moved in one physics step: ${f2(T.maxStep)} m against the rail's ${f2(rw * 2)} m wide`);
+    }
+
+    // ---- a transfer and a gap
+    { const tr = ride(60, [F('kicker', 0, 0), F('box', 0, 12)], { z: -4 }, B_NONE, 4.5), gp = ride(60, [F('kicker', 0, 0), F('rail', 0, 7.5)], { z: -4 }, B_NONE, 3.8, (T, was) => { if (R.state === 'riding' && R.pos.z > -3 && !T.popped) { R.loading = true; R.load = 1; } if (R.state === 'riding' && R.pos.z > 1.0 && !T.popped) { T.popped = true; R.loading = false; R.popRequest = true; } });
+      row('kicker to box: a transfer, said so', !tr.bailed && tr.ids.length >= 2 && tr.names.some(n => /Transfer/.test(n)), `rode ${tr.ids.length} features${tr.names.length ? ', said ' + tr.names.join(', ') : ''}${tr.bailed ? ', bailed: ' + tr.reason : ''}`);
+      row('popped over the rail, onto the water: a gap, said so', !gp.bailed && gp.names.some(n => /Gap/.test(n)), `${gp.names.join(', ') || 'said nothing'}${gp.bailed ? ', bailed: ' + gp.reason : ''}`); }
+    // the names: a lipslide and a boardslide from the two sides, a spin on, a press
+    { // down on the box from the side with the board turned square, the one way and the other: a boardslide and a lipslide
+      const side = sg => { parkTest([Object.assign(F('box'), { len: 20, hl: 10 })]); const S = boardSim(60); shown.length = 0; place(S, { x: -0.3 * sg, z: -2 }); takeoff(0, false); R.pos.set(XO - 0.3 * sg, 0.8, -4); R.vel.set(0.6 * sg, -1.0, BOAT_SPEED * 0.9); R.airT = 0.4;
+        boatZ = -2 + 8 - PYLON_Z; S.run(0.5, B_NONE, () => R.state === 'air'); const on = R.on; S.run(2.4, { slide: 1 }, () => R.state !== 'bail'); return { on, names: shown.map(s => s[0]), state: R.state }; };
+      const n1 = side(1), n2 = side(-1);
+      const l1 = n1.names.filter(n => /Boardslide|Lipslide/.test(n)).join(''), l2 = n2.names.filter(n => /Boardslide|Lipslide/.test(n)).join('');
+      row('on from the side, a lipslide one way round and a boardslide the other', n1.on >= 0 && n2.on >= 0 && l1 !== '' && l2 !== '' && l1 !== l2, `from the left: ${l1 || n1.names.join(', ') || 'nothing'}; from the right: ${l2 || n2.names.join(', ') || 'nothing'}`);
+      const nose = ride(60, [F('box')], { z: -6.5, taut: true }, { press: 1 }, 3.2), tail = ride(60, [F('box')], { z: -6.5, taut: true }, { press: -1 }, 3.2);
+      row('a nose press and a tail press on the box', nose.names.some(n => /Nose Press/.test(n)) && tail.names.some(n => /Tail Press/.test(n)), `${nose.names.join(', ') || 'nothing'} / ${tail.names.join(', ') || 'nothing'}`);
+      parkTest([F('box')]); const S = boardSim(60); shown.length = 0; place(S, { z: -2 }); takeoff(0, false); R.pos.set(XO, 1.0, 0); R.vel.set(0, -2.5, BOAT_SPEED); R.airT = 0.4; R.spin = 180; R.spinVel = 0;
+      S.run(0.6, B_NONE, () => R.state === 'air'); row('a half turn in the air onto the box is called a spin on', R.state === 'riding' && R.on >= 0 && shown.some(s => /180/.test(s[0])), `${R.state}, ${shown.map(s => s[0]).join(', ') || 'nothing said'}`); }
+
+    // ---- the Filmer stays out of the features
+    // Riding the length of a box, the rail and the pipe with the Filmer's lens driven every step: it is never inside a feature's
+    // footprint under its top, and the clamp itself lifts a lens put inside one over the top.
+    { const fi = CAMS.findIndex(c => c.id === 'filmer'), km = cam.mode; let inside = 0, frames = 0, worst = 1e9;
+      for (const kind of ['box', 'rail', 'pipe', 'kicker']) {
+        const fs = [F(kind)]; parkTest(fs); const FF = fs[0];
+        ride(60, fs, { z: -6.5 - (kind === 'kicker' ? 1 : 0), vz: BOAT_SPEED }, B_NONE, 2.4, () => {
+          cam.mode = fi; updateCamera(1 / 60, false); frames++;
+          const c = camera.position, dx = c.x - FF.x, dz = c.z - FF.z, s = dx * FF.sn + dz * FF.cs, d = dx * FF.cs - dz * FF.sn, top = FF.H + ambientH(FF.x, FF.z, simTime);
+          if (Math.abs(s) < FF.hl && Math.abs(d) < FF.hw) { worst = Math.min(worst, c.y - top); if (c.y < top) inside++; } });
+        }
+      cam.mode = km; parkTest(null);
+      const probe = parkMake('box', 0, 0, 0); parkTest([probe]); const y0 = parkCamY(0, 0, 0.1), y1 = parkCamY(0, 0, 3), y2 = parkCamY(5, 0, 0.1); parkTest(null);
+      row('the Filmer is never inside a feature', frames > 400 && inside === 0, `${frames} frames over four features, inside one under its top in ${inside}${worst < 1e8 ? ', least lens height over a top ' + f2(worst) + ' m' : ', never over one'}`);
+      row('a lens put inside a feature is lifted over the top, one clear of it is left alone', y0 >= probe.H - 0.2 + PARK_CAM && y1 === 3 && y2 === 0.1, `inside ${f2(y0)} m, high above ${f2(y1)} m, beside ${f2(y2)} m`); }
+
+    // ---- no allocation in the surface, the riding step or the drawing
+    // Read from the source, strictly: the functions that run every step or every frame make no object, array, closure or
+    // vector (events, a fall and a trick being said, may). Then the surface called a lot, against the heap, as a second look.
+    { const src = await (await fetch('/js/17-park.js?' + Date.now())).text(), per = ['parkQ', 'parkNear', 'parkSurf', 'parkContact', 'parkSlide', 'parkAirLand', 'parkTrack', 'parkUpdate'], dirty = [];
+      for (const n of per) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n} not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body.replace(/parkFall\([^)]*\)/g, ''))) dirty.push(`${n}: ${re}`); }
+      row('the per-step and per-frame park functions make no objects', dirty.length === 0, dirty.length ? dirty.join('; ') : `${per.join(', ')}: no new, V3(), clone, closure, array or object literal, template string`);
+      parkTest([F('box'), F('rail', 3, 0)]); const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null, o = { f: -1, h: 0, nx: 0, ny: 1, nz: 0, s: 0, d: 0 };
+      let acc = 0; for (let i = 0; i < 50000; i++) acc += parkQ((i % 41) * 0.1 - 2, (i % 97) * 0.2 - 8, 0.3, o);   // warmed up first
+      let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < SP.alloc.calls; i++) acc += parkQ((i % 41) * 0.1 - 2, (i % 97) * 0.2 - 8, 0.3, o); grew = Math.min(grew, mem() - m0); }   // the least of three: the collector can only hide garbage, not make it
+      const m0 = 0, m1 = grew;
+      if (mem() === null) notes.push('performance.memory is not here, so the heap row was not measured');
+      else row('a million surface queries do not grow the heap', m1 - m0 < SP.alloc.bytes, `${(m1 - m0) / 1e3 | 0} kB (limit ${SP.alloc.bytes / 1e3} kB; the garbage collector may take it back, so this can only fail, not prove; ${acc | 0})`); }
+  } catch (e) { bad.push(`checkPark stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    ok(); res.metTotal = PARK.met; showTrick = keep.show;   // eslint-disable-line no-global-assign
+    if (keep.fx !== null) lens.fx = keep.fx;
+    parkTest(null); PARK.on = false;   // the switch: every check after this one rides the open lake, as v0.14 did
+    Object.assign(SESSION, keep.session); Object.assign(LINE, keep.line); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}

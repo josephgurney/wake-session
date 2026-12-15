@@ -85,6 +85,24 @@ const REACH_IN=0.4, REACH_PULL=0.7, ARM_HOLD=1.3, ARM_MAX=1.5, ARM_YIELD=12, REA
 // rider sits down into it (added to the crouch, square to the flow).
 const ARMS_IN=0.3, ARMS_OUT=0.05, SLIDE_SIT=0.12;
 const SURF_PTS=[0,50,150,250,400], BUTTER_PTS=80, BUTTER_TIME=0.8, SURF_SETTLE=0.25;
+// The raley (v0.14). Off the lip with the heel edge still in it (R.lipEdge: the edge as it was held into the wake, a peak
+// that fades at EDGE_FADE a second, so letting go on the face to pop does not lose it) and a loaded line (R.lipLoad: the
+// same for the line's pull, in body weights, fading at LOAD_FADE a second), a handle let out RALEY_REACH or more of the
+// way, at the lip or in the first RALEY_WINDOW s of the air, lets the board swing up behind. It takes RALEY_OUT s to lay
+// out; it stays out while the handle is held out, and for RALEY_HOLD s of air whatever the hands do; then the board
+// comes back under in RALEY_IN s. Touching down more than RALEY_LAND of the way out is a fall. As shown: the body
+// RALEY_TILT off upright, head toward the boat. It pays RALEY_PTS and RALEY_STYLE more for each second fully laid out.
+const EDGE_FADE=1, LOAD_FADE=1, EDGE_SAID=0.25;   // EDGE_SAID: this much of an edge at the lip is an approach worth naming
+const RALEY_EDGE=0.6, RALEY_LOAD=0.9, RALEY_REACH=0.3, RALEY_WINDOW=0.25, RALEY_OUT=0.25, RALEY_HOLD=0.5, RALEY_IN=0.3, RALEY_LAND=0.35;
+const RALEY_TILT=104*DEG, RALEY_PTS=500, RALEY_STYLE=400;
+// Lines. A trick landed starts a line or joins the one alive: the next has LINE_WINDOW s of riding (the air does not
+// count) to land in. Each trick not yet in the line is a link, and the links set the multiplier (LINE_MULT, by links);
+// the same trick again pays LINE_REPEAT of itself (second, third, fourth time on) and is no link. Every trick's own
+// points are scored as it lands; what the multiplier adds on top is held until the line lapses, when it is banked, and
+// a fall loses it. A surface move pays its flat points and tops the clock back up to LINE_SURF s, LINE_SURF_MAX times
+// between airs: it keeps a line alive and never starts one or adds a link.
+const LINE_WINDOW=5, LINE_SURF=3.5, LINE_SURF_MAX=2, LINE_MULT=[1,1,1.25,1.5,1.75,2], LINE_REPEAT=[1,0.5,0.25,0.1];
+const GOAL_GRAB=1, GOAL_SWITCH=10, GOAL_BIG=2000;   // session goals: a grab held this long (s), this long riding switch (s), a trick worth this much
 // Rotation in the air. Angular momentum is set at the lip and then conserved: rotation inputs in the takeoff window turn
 // the body (charge L, harder off a bigger pop); after that the same inputs only change body shape. Holding the rotation
 // tucks (spins about 1.7x faster, inverts nearly 3x), letting go relaxes, pushing the other way opens up to slow it for
@@ -285,3 +303,18 @@ function surfaceNormal(x,z,boatZ,t,out){
   const hz=(waterAt(x,z-e,boatZ,t)-waterAt(x,z+e,boatZ,t))/(2*e);
   return out.set(hx,1,hz).normalize();
 }
+
+// ---------- the park (js/17-park.js): floating features on the boat lake ----------
+// Sizes are metres. A feature is a height over the water along its length (s) and across it (d): a ramp up at each end of
+// a box, rail or pipe, a plateau, and a kicker that is all ramp with a drop behind the lip.
+const PARK_PERIOD=100, PARK_Z0=90;   // the course repeats every 100 m of lake, and starts 90 m up it so the first runs never see it
+const PARK_STEP=0.06;     // the most the water-level rider can ride up onto: higher is a wall (a fall), lower is a ramp
+const PARK_DROP=0.10;     // a surface that falls away more than this in one physics step (a lip, a side) throws the rider
+const PARK_RAMP=2.4;      // the ramp at each end of a box, rail or pipe, 0.4 m high over 2.4 m: about 1.6 m/s at 9.4
+const PARK_SUPPORT=[0.05,0.30];   // how much of the board hangs past a feature's own half width, in line and square to it
+const PARK_CASE={kicker:5.5,box:6.5,rail:6.5,pipe:6.5};   // closing speed onto a feature (m/s) past which it is a fall
+const PARK_TOE=0.15;      // the lowest part of a ramp follows the water under it, so the toe is no step
+const PARK_LOW=0.004;     // a feature's top no higher than this over the water is not there
+const PARK_CAM=0.35;   // the lens stays this far over a feature's top
+const PARK_SIT=0.12, PARK_ARMS=0.05, PARK_ARMOUT=0.04;   // on a feature the knees are softer, the arms longer and a little out
+const PARK_GAP=250, PARK_TRANSFER=300;   // points for a gap (over a feature, down beyond it) and a transfer (off one onto another)

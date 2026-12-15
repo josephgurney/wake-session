@@ -270,6 +270,7 @@ function updateCamera(dt,snap){
   camera.position.copy(cam.pos);
   // stays dry: never less than this over the water under the lens, the wake included
   if(T.clear>0){ const w=waterAt(cam.pos.x,cam.pos.z,boatZ,simTime)+T.clear; if(camera.position.y<w)camera.position.y=w; }
+  camera.position.y=parkCamY(camera.position.x,camera.position.z,camera.position.y);   // and out of a feature
   cam.fov=damp(cam.fov,T.fov,3,dt);
   if(T.quat)camera.quaternion.copy(T.quat); else camera.lookAt(cam.look);
   if(T.keep)camKeepIn(T.keep,C.fish,T.mid);

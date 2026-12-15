@@ -106,6 +106,9 @@ if (boot === 'ok') {
   await page.evaluate(() => { PRB.freeze(true); const T = window.__tick; window.tick = dt => window.__quiet(() => T(dt)); });
   out.info.buildMs = await page.evaluate(() => PRB.build());
   out.info.render = await page.evaluate(() => { const r = PRB.render(1); return { calls: r.calls, triangles: r.triangles, quality: r.quality }; });
+  // v0.15's park first, with the course on; it switches the course off when it is done (PARK.on = false), so everything below
+  // rides the open lake exactly as v0.14 did
+  await run('checkPark', () => PRB.checkPark());
   await run('checkWake', () => PRB.checkWake());
   await run('checkScoring', () => PRB.checkScoring());
   await run('checkWakeGPU', () => PRB.checkWakeGPU());
@@ -126,6 +129,8 @@ if (boot === 'ok') {
   await run('checkLens', () => PRB.checkLens());
   await run('checkLook', () => PRB.checkLook());
   await run('checkBoard', () => PRB.checkBoard());
+  for (const [w, h] of [[1024, 768], [844, 390], [W, H]]) { await page.setViewportSize({ width: w, height: h }); if (w !== W) { await run(`checkFlick ${w}x${h}`, () => PRB.checkFlick()); await run(`checkTricks ${w}x${h}`, () => PRB.checkTricks()); } }   // the controls: an iPad, then a phone on its side
+  await run('checkSound', () => PRB.checkSound());   // the sound, rendered on an offline audio context and measured: nobody hears it here
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });
