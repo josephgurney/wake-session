@@ -3146,3 +3146,13 @@ export async function checkPark() {
   }
   return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
 }
+
+// ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
+// The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
+// parts. This first version only asks that the creator is there; the rows are added task by task.
+export async function checkRider() {
+  const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const need = [['LOOK', typeof LOOK], ['lookApply', typeof lookApply], ['lookSave', typeof lookSave], ['lookLoad', typeof lookLoad]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  row('the rider creator is in the game', need.length === 0, need.length ? `missing: ${need.join(', ')} (js/18-rider-look.js)` : 'LOOK, lookApply, lookSave and lookLoad are here');
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows };
+}

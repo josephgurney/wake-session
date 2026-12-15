@@ -129,6 +129,7 @@ if (boot === 'ok') {
   await run('checkLens', () => PRB.checkLens());
   await run('checkLook', () => PRB.checkLook());
   await run('checkBoard', () => PRB.checkBoard());
+  await run('checkRider', () => PRB.checkRider());
   for (const [w, h] of [[1024, 768], [844, 390], [W, H]]) { await page.setViewportSize({ width: w, height: h }); if (w !== W) { await run(`checkFlick ${w}x${h}`, () => PRB.checkFlick()); await run(`checkTricks ${w}x${h}`, () => PRB.checkTricks()); } }   // the controls: an iPad, then a phone on its side
   await run('checkSound', () => PRB.checkSound());   // the sound, rendered on an offline audio context and measured: nobody hears it here
 
