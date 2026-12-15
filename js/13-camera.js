@@ -272,9 +272,16 @@ function camRiderScreen(dt,snap){
   CT.look.copy(_rcC).addScaledVector(_rcR,shift);
   CT.rigid=true; CT.clear=0.25; CT.fov0=CT.fov=RIDER_CAM.fov;
 }
+// The replay's free camera (js/19-replay.js): round the rider at any angle, dragged or pinched, where the game's own five can't go.
+const REPLAY_CAM={on:false,id:'free',name:'Free',sub:'drag to look round',fish:0,blur:0,focus:0,yaw:0.7,pitch:0.18,dist:5.5,fov:50,aim:camReplayFree};
+function camReplayFree(dt,snap){
+  const B=camBody(false); _rcC.copy(B.hips).lerp(B.head,0.3); const p=REPLAY_CAM.pitch;
+  CT.pos.set(_rcC.x+Math.sin(REPLAY_CAM.yaw)*Math.cos(p)*REPLAY_CAM.dist,_rcC.y+Math.sin(p)*REPLAY_CAM.dist,_rcC.z-Math.cos(REPLAY_CAM.yaw)*Math.cos(p)*REPLAY_CAM.dist);
+  CT.look.copy(_rcC); CT.rigid=true; CT.clear=0.25; CT.fov0=CT.fov=REPLAY_CAM.fov;
+}
 function updateCamera(dt,snap){
   snap=snap||cam.snap; cam.snap=false;
-  const C=RIDER_CAM.on?RIDER_CAM:(CAMS[cam.mode]||CAMS[0]), T=CT;
+  const C=RIDER_CAM.on?RIDER_CAM:REPLAY_CAM.on?REPLAY_CAM:(CAMS[cam.mode]||CAMS[0]), T=CT;
   T.own=false; T.rigid=false; T.keep=null; T.mid=0.55; T.quat=null; T.clear=0.3; T.sway=0; T.roll=0; T.near=0.1; cam.hideHead=false;
   C.aim(dt,snap);
   if(snap){ if(!T.own){ cam.pos.copy(T.pos); cam.look.copy(T.look); } cam.fov=T.fov0; }

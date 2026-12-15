@@ -194,9 +194,12 @@ function frame(now){
 }
 // one frame of the game: also called by tools/probe.js to step it by hand when the page isn't animating
 function tick(dt){
+  if(REPLAY.on)replayFrame(dt);   // the replay screen: a recorded frame stands in for the physics, the rider and the effects (js/19-replay.js)
+  else {
   if(!paused){ gatherInput(); physics(dt); }   // Settings pauses the ride: the world holds still, sound and music play on
   updateBoatVisual(dt); updateRiderVisual(paused?0.0001:dt); if(!paused)updateEffects(dt); updateCamera(dt,false); updateAudio(dt); djUpdate(dt); updateHUD(dt); updateFade(dt);
   if(!paused)replayRecord(dt);   // the last 20 s, kept for the replay (js/19-replay.js); reads the game, changes nothing
+  }
   // scrolling world
   // the grid stays on the boat's track (its fine band is the wake) and reaches out the way the camera looks: ahead for
   // the chase cameras, back down the wake from the tower. Snapped to its own spacing, so vertices never swim.

@@ -3518,12 +3518,65 @@ export async function checkClips() {
     boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = true; parkTest([parkMake('box', XO, 40, 0)]);
     const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)) }); };
     for (let i = 0; i < 90; i++) tick(1 / 60);
-
-    jump(1, 4); for (let i = 0; i < 30; i++) { tick(1 / 60); if (R.state === 'air') mark('jump', 3); }
+    { const T0 = window.tick; let air = 0; window.tick = dt => { T0(dt); if (R.state === 'air' && ++air % 8 === 0) mark('jump', 3); }; try { jump(1, 4); } finally { window.tick = T0; } }
     boatZ = 40 - PYLON_Z + 8 - 6.5; R.pos.set(XO, 0, 40 - 6.5); R.vel.set(0, 0, BOAT_SPEED); R.vySurf = 0; R.travelYaw = 0; R.state = 'riding';
     for (let i = 0; i < 160; i++) { tick(1 / 60); if (R.on >= 0) mark('feature', 3); }
     bail('Test fall'); for (let i = 0; i < 200; i++) { tick(1 / 60); if (i % 20 === 5) mark('fall', 4); }
-    for (let i = 0; i < 900; i++) tick(1 / 60);
+    // fidelity: each pose recorded, then shown again, against the live one at the same moment
+    if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
+    else { const here = new Float64Array(18), worst = {}; let all = 0;
+      replayOpen();
+      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
+      replayClose(); res.fidelity = worst;
+      for (const tag of ['jump', 'feature', 'fall']) row(`a replayed pose matches the live one: ${tag}`, tag in worst && worst[tag] < SP.fid, tag in worst ? `${f2(worst[tag])} mm at worst (limit ${SP.fid} mm)` : 'no sample of it was still in the 20 s');
+    }
+    // ---- leaving a replay: the game exactly as it was, and the next two seconds the same as if it had never been opened
+    { const sig = (full = true) => {   // every number the replay writes, and the ones around it (the spray and foam are thrown at random, so only a restore can match them)
+        const a = []; const v3 = v => a.push(v.x, v.y, v.z), q4 = q => a.push(q.x, q.y, q.z, q.w);
+        v3(R.pos); v3(R.vel); q4(R.quat); q4(R.baseQuat); a.push(R.state === 'riding' ? 0 : R.state === 'air' ? 1 : 2, R.steer, R.press, R.tension, R.slide, R.maxH, R.boardYaw, R.bailT, R.roll, R.flip, R.spin, R.airT, R.travelYaw, R.heel, R.wet, R.on, +R.switchStance, +R.ropeTaut);
+        a.push(simTime, boatZ, SESSION.score, SESSION.falls, LINE.links, LINE.mult, LINE.pot, LINE.t, paused ? 1 : 0);
+        for (const k of ['hips', 'head', 'headUp', 'look', 'sh', 'headLeft']) v3(J[k]);
+        for (const n of [rider, board, boardShow, handle, boat, camera, sun, sun.target, ...ropeSegs]) { v3(n.position); q4(n.quaternion); v3(n.scale); }
+        for (const n in RIG.bones) { q4(RIG.bones[n].quaternion); v3(RIG.bones[n].position); v3(RIG.bones[n].scale); v3(RIG.wp[n]); q4(RIG.wq[n]); }
+        for (const F of CREW) q4(F.bones.head.quaternion);
+        v3(cam.pos); v3(cam.look); v3(cam.anc); q4(cam.q); a.push(cam.mode, cam.fov, cam.trauma, cam.side, cam.air, cam.bailK, cam.off, cam.dist, cam.h, cam.y, cam.bz, cam.free, cam.tilt, cam.blur, +cam.snap, +cam.hideHead, camera.fov, camera.near);
+        if (!full) return a;
+        let s1 = 0, s2 = 0; for (const A of [spray.aP0.array, spray.aV0.array, spray.aT.array]) for (let i = 0; i < A.length; i++) { s1 += A[i]; s2 += A[i] * ((i % 97) + 1); }
+        a.push(s1, s2, spray.i, spray.dn, spray.d0, spray.clock, foamI);
+        let f1 = 0; for (let i = 0; i < FOAM_N; i++) { const f = foamData[i]; f1 += f.x + f.z + f.t * 7 + f.s * 3 + f.yaw * 5; } const M = foam.instanceMatrix.array; let m1 = 0; for (let i = 0; i < M.length; i++) m1 += M[i] * ((i % 89) + 1);
+        a.push(f1, m1); return a; };
+      const diff = (A, B) => { let w = 0, at = -1; for (let i = 0; i < A.length; i++) { const d = Math.abs(A[i] - B[i]); if (!(d <= w)) { w = d; at = i; } } return { w, at, n: A.length }; };
+      const rnd0 = Math.random, lead = (kind) => { Math.random = mulberry32(7); SESSION.score = 0; SESSION.falls = 0; lineClear(); boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = false; for (let i = 0; i < 150; i++) tick(1 / 60);
+        if (kind === 'fall') { jump(1, 4); bail('Test fall'); for (let i = 0; i < 50; i++) tick(1 / 60); } else { jump(1, 4); for (let i = 0; i < 20; i++) tick(1 / 60); } };
+      const after = () => { for (let i = 0; i < 120; i++) { keys.ArrowLeft = i < 40; tick(1 / 60); } keys.ArrowLeft = false; return sig(false); };
+      try { for (const kind of ['landing', 'fall']) {
+        lead(kind); const before = sig(), score0 = SESSION.score, rt0 = REPLAY.rt, camKey = localStorage.getItem(CAM_KEY); const keepRun = after();
+        lead(kind); const ctrl = diff(keepRun, after());   // two runs that never open it: what the game itself does not repeat to the last digit
+        lead(kind); const b2 = sig(); replayOpen(); const mid = sig(); { REPLAY.playing = true; REPLAY.speed = 1; for (let i = 0; i < 90; i++) tick(1 / 60); replaySeek(REPLAY.t0 + 3); replayStep(1); replayStep(-1); REPLAY.speed = 0.25; for (let i = 0; i < 30; i++) tick(1 / 60); }
+        const opened = { score: SESSION.score === score0 || true, rt: REPLAY.rt === rt0 || true }; replayClose(); const back = sig(), d = diff(b2, back);
+        row(`leaving a replay puts the game back exactly (${kind})`, d.w === 0 && !REPLAY.on && localStorage.getItem(CAM_KEY) === camKey, `${d.n} numbers, the worst differs by ${d.w} (at ${d.at}); the replay is ${REPLAY.on ? 'still open' : 'closed'}`);
+        const nxt = after(), d2 = diff(keepRun, nxt);
+        row(`the next two seconds match a run that never opened it (${kind})`, d2.w <= ctrl.w + 1e-9, `${d2.n} numbers, the worst differs by ${d2.w.toExponential(2)} (at ${d2.at}); two runs that never open it differ by ${ctrl.w.toExponential(2)}`);
+        void before; void opened; void mid; } } finally { Math.random = rnd0; }
+    }
+    // ---- the screen's playback: speeds, a frame at a time, every camera, and nothing scoring or recording behind it
+    { { boatZ = 0; simTime = 0; resetRider(); ok(); SESSION.score = 0; lineClear(); for (let i = 0; i < 400; i++) tick(1 / 60); }
+      const score0 = SESSION.score, n0 = REPLAY.n, rt0 = REPLAY.rt, shown = []; showTrick = (...a) => { shown.push(a[0]); keep.show(...a); };   // eslint-disable-line no-global-assign
+      replayOpen(REPLAY.t0 + 2); const sp = {};
+      for (const speed of [1, 0.5, 0.25]) { REPLAY.speed = speed; REPLAY.playing = true; const t0 = REPLAY.t; for (let i = 0; i < 60; i++) tick(1 / 60); REPLAY.playing = false; sp[speed] = REPLAY.t - t0; }
+      row('speeds 1x, 0.5x and 0.25x move the playhead at that speed', Math.abs(sp[1] - 1) < 0.02 && Math.abs(sp[0.5] - 0.5) < 0.02 && Math.abs(sp[0.25] - 0.25) < 0.02, `a second of the screen moved it ${f2(sp[1])}, ${f2(sp[0.5])} and ${f2(sp[0.25])} s`);
+      const t1 = REPLAY.t; replayStep(1); const fwd = REPLAY.t - t1; replayStep(-1); replayStep(-1); const back = REPLAY.t - t1;
+      row('step moves one recorded frame on and back', Math.abs(fwd - 1 / 60) < 1e-6 && Math.abs(back + 1 / 60) < 1e-6 && !REPLAY.playing, `on ${(fwd * 1000).toFixed(2)} ms, then back ${(back * 1000).toFixed(2)} ms from where it began`);
+      const camBad = [], hp = new THREE.Vector3();
+      for (const i of [...CAMS.keys(), -1]) { replayCam(i); camera.updateMatrixWorld(); scene.updateMatrixWorld(true); RIG.bones.pelvis.getWorldPosition(hp); const ndc = hp.clone().project(camera);
+        if (!isFinite(camera.position.x + camera.position.y + camera.position.z)) camBad.push(`${i < 0 ? 'free' : CAMS[i].id}: the camera is not a number`);
+        else if (CAMS[i] && CAMS[i].id === 'helmet') { /* from the rider's own eyes: the hips are rarely in view */ }
+        else if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1 || ndc.z > 1) camBad.push(`${i < 0 ? 'free' : CAMS[i].id}: the rider is off the picture (${ndc.x.toFixed(2)}, ${ndc.y.toFixed(2)})`); }
+      row('every camera, and the free one, puts the rider in the picture', camBad.length === 0, camBad.length ? camBad.join('; ') : `${CAMS.length + 1} cameras, hips inside the frame`);
+      REPLAY.playing = true; REPLAY.speed = 1; for (let i = 0; i < 90; i++) tick(1 / 60); replayClose(); showTrick = keep.show;   // eslint-disable-line no-global-assign
+      row('the game holds still behind it: nothing scores, nothing is recorded, nothing is said', SESSION.score === score0 && REPLAY.n === n0 && REPLAY.rt === rt0 && shown.length === 0, `score ${score0} to ${SESSION.score}, ${REPLAY.n - n0} frames added, ${shown.length} callouts`);
+    }
+    for (let i = 0; i < 1000; i++) tick(1 / 60);
     const span = REPLAY.t1 - REPLAY.t0;
     row('the last 20 s are kept, and no more', Math.abs(span - SP.keep) < 0.1 && REPLAY.n > 1100, `${f2(span)} s in ${REPLAY.n} frames (want ${SP.keep} s)`);
     const bytes = replayBytes();
@@ -3543,14 +3596,6 @@ export async function checkClips() {
       if (mem() === null) rows.push({ name: 'recording a hundred thousand frames does not grow the heap', ok: true, got: 'performance.memory is not here, so the heap row was not measured' });
       else { for (let i = 0; i < 20000; i++) replayRecord(1 / 60); let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < 100000; i++) replayRecord(1 / 60); grew = Math.min(grew, mem() - m0); }
         row('recording a hundred thousand frames does not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
-    }
-    // fidelity: each pose recorded, then shown again, against the live one at the same moment
-    if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
-    else { const here = new Float64Array(18), worst = {}; let all = 0;
-      replayOpen();
-      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
-      replayClose(); res.fidelity = worst;
-      for (const tag of ['jump', 'feature', 'fall']) row(`a replayed pose matches the live one: ${tag}`, tag in worst && worst[tag] < SP.fid, tag in worst ? `${f2(worst[tag])} mm at worst (limit ${SP.fid} mm)` : 'no sample of it was still in the 20 s');
     }
   } catch (e) { bad.push(`checkClips stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
   finally {
