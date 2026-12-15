@@ -3150,7 +3150,7 @@ export async function checkPark() {
 // ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
 // The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
 // parts, on one of two bodies. Rows are added task by task; checkRider leaves the game wearing the default look, body A.
-/* global LOOK, lookApply, lookSave, lookLoad, lookWear, loadRiderModel, RIG, BOARD_C, LEG, hold */
+/* global LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
 const RIDER_A = { arm1: 0.25170592896452143, arm2: 0.26582287101148566, leg1: 0.42342899136425555, leg2: 0.4425889066810633, reach: 0.5718276479769667, LEG: 0.4330089490226594, boardY: 0.14756074239710132,
   ankleHeight: 0.07162455562500014, toeReach: 0.19661325937500002, heelReach: 0.06270462562500001, soleDepth: 0.035545936830229954, height: 1.7340644900000002 };   // body A as v0.15 built it
 // one run of jump_bench.py's bench (cut out 3 m and pop) with whoever is on the board, and the targets it misses
@@ -3162,12 +3162,44 @@ async function riderBench(cfg = { cut: 3, mode: 'pop' }) {
   for (const t of targets) if ((t.which === 'all' || r.cfg.mode === t.which) && !(r[t.key] >= t.lo && r[t.key] <= t.hi)) misses.push(`${t.label} ${(+r[t.key]).toFixed(3)} (want ${t.lo}-${t.hi})`);
   return { r, misses };
 }
+// what is on the rider: the visible parts by name, and their triangles
+function riderShown() {
+  const names = [], P = LOOKP; let tris = 0;
+  for (const k in P) if (P[k].visible) { names.push(k); tris += P[k].geometry.index.count / 3; }
+  return { names, tris };
+}
+const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+// every rule a look must meet on the rider: the skin parts, exactly one top, at most one thing on the head (and the strap, the long hair's
+// tail, the lenses only when they should be there), and each worn garment's colours as the tables say; returns what is wrong, if anything
+function riderRules(L) {
+  const { names } = riderShown(), has = n => names.includes(n), out = [], tops = ['vest', 'tee', 'wetsuit', 'hoodie'].filter(has), heads = ['helmet', 'cap', 'hat', 'hair', 'hairlong'].filter(has);
+  for (const n of ['skin', 'eyes', 'shorts', 'boots', 'frame']) if (!has(n)) out.push(`no ${n}`);
+  if (tops.length !== 1 || tops[0] !== L.top) out.push(`tops shown: ${tops.join('+') || 'none'}, want ${L.top}`);
+  const wantHead = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
+  if (heads.length !== 1 || heads[0] !== wantHead) out.push(`headwear shown: ${heads.join('+') || 'none'}, want ${wantHead}`);
+  if (has('strap') !== (L.head === 'helmet')) out.push('the chin strap is wrong');
+  if (has('hairtail') !== (L.head === 'long' && L.top !== 'hoodie')) out.push('the long hair tail is wrong');
+  if (has('lens') !== (L.lens !== 'none')) out.push('the lenses are wrong');
+  const col = (n, hex) => { const u = LOOKP[n].material.userData; return u.tA && u.tA.value.equals(new THREE.Color(hex)); };
+  const hx = (k, id, o = L) => lookOpts(k, o).find(e => e.id === id);
+  const tc = hx('topc', L.topc), sh = hx('shorts', L.shorts), hc = hx('headc', L.headc), fr = hx('frame', L.frame), ln = hx('lens', L.lens);
+  if (!col(L.top, tc.c)) out.push(`${L.top} is not ${tc.n}`);
+  if (!col('shorts', sh.c) || !LOOKP.shorts.material.userData.tB.value.equals(new THREE.Color(sh.c2))) out.push(`shorts are not ${sh.n} with ${sh.c2}`);
+  const hn = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
+  if (!col(hn, hc.c)) out.push(`${hn} is not ${hc.n}`);
+  if (!col('frame', fr.c)) out.push(`the frames are not ${fr.n}`);
+  if (ln.c && !col('lens', ln.c)) out.push(`the lenses are not ${ln.n}`);
+  const sk = hx('skin', L.skin), base = LOOKP.skin.material.userData.base, want = new THREE.Color(sk.c), def = new THREE.Color(RL_OPTS.skin[2].c);
+  if (!base || Math.abs(base.r * def.r - want.r) > 1e-6 || Math.abs(base.b * def.b - want.b) > 1e-6) out.push(`the skin is not ${sk.n}`);
+  return out;
+}
 export async function checkRider() {
   const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
   const f2 = x => (+x).toFixed(2), kb = n => (n / 1024).toFixed(0) + ' kB';
   const need = [['LOOK', typeof LOOK], ['lookApply', typeof lookApply], ['lookSave', typeof lookSave], ['lookLoad', typeof lookLoad]].filter(([, t]) => t === 'undefined').map(([n]) => n);
   if (!row('the rider creator is in the game', need.length === 0, need.length ? `missing: ${need.join(', ')} (js/18-rider-look.js)` : 'LOOK, lookApply, lookSave and lookLoad are here')) return { bad, n: rows.length, failed: rows.length, rows };
-  const keep = { look: Object.assign({}, LOOK), saved: localStorage.getItem('tyc-rider') };
+  const keep = { look: Object.assign({}, LOOK), saved: localStorage.getItem('tyc-rider'), mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, fx: typeof lens !== 'undefined' ? lens.fx : null, phys: [physics, gatherInput], bail };
+  if (keep.fx !== null) lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand
   const scripts = () => Array.from(document.scripts).map(x => x.src.split('/').pop().split('?')[0]).filter(x => /^rider/.test(x));
   try {
     // ---- body A is the rider the game has always had ----
@@ -3194,10 +3226,93 @@ export async function checkRider() {
       row('body B jumps and lands: one bench jump (3 m, popped) is within the existing ranges', r.result === 'landed' && misses.length === 0, `${r.result}, ${f2(r.airT)} s of air, ${f2(r.aboveLip)} m over the lip, ${f2(r.speedRatio)} x the boat${misses.length ? '; ' + misses.join('; ') : ''}`);
       await lookWear({ body: 'a' });
     }
+    // ---- the default look is the rider the game has always had ----
+    const DEF = { body: 'a', skin: 'medium', top: 'vest', topc: 'red', shorts: 'navy', head: 'helmet', headc: 'white', frame: 'pink', lens: 'orange', board: 'crew' };
+    {
+      await lookWear(DEF);
+      const sh = riderShown(), same = JSON.stringify(Object.assign({}, LOOK)) === JSON.stringify(DEF);
+      const u = n => LOOKP[n].material.userData, c = (n, hex, w = 'tA') => u(n)[w].value.equals(new THREE.Color(hex));
+      const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
+      const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
+      row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
+      row('the default rider is 37,996 triangles, as today', sh.tris === 37996, `${sh.tris} triangles`);
+    }
+    // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
+    const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
+    const cases = []; for (const b of ['a', 'b']) {
+      const per = {};
+      for (const k of ['skin', 'top', 'topc', 'shorts', 'head', 'headc', 'frame', 'lens', 'board']) {
+        const opts = k === 'headc' ? [...RL_HEADC.hard.map(o => [{ head: 'helmet' }, o]), ...RL_HEADC.hair.map(o => [{ head: 'short' }, o]), ...RL_HEADC.hair.slice(0, 1).map(o => [{ head: 'long' }, o])] : RL_OPTS[k].map(o => [{}, o]);
+        per[k] = opts.map(([extra, o]) => Object.assign({}, DEF, { body: b }, extra, { [k]: o.id }));
+      }
+      cases.push([b, per]);
+    }
+    let seen = 0;
+    for (const [b, per] of cases) {
+      await lookWear({ body: b });
+      for (const k in per) {
+        const errs = [];
+        for (const L of per[k]) {
+          await lookWear(L); seen++;
+          const r = riderRules(Object.assign({}, LOOK)), sh = riderShown();
+          if (RIG.body !== b) r.push('wrong body');
+          if (sh.tris > worst.tris) worst = { tris: sh.tris, L: Object.assign({}, L) };
+          if (sh.tris > TRI_MAX) r.push(`${sh.tris} triangles`);
+          if (r.length) errs.push(`${k}=${L[k]} (${L.head}): ${r.join(', ')}`);
+        }
+        row(`${{ skin: 'Skin', top: 'Top', topc: 'Top colour', shorts: 'Shorts', head: 'Head', headc: 'Head colour', frame: 'Lobster frames', lens: 'Lobster lenses', board: 'Board' }[k]}: every entry applies on body ${b.toUpperCase()}`, errs.length === 0, errs.length ? errs.slice(0, 3).join(' | ') : `${per[k].length} of ${per[k].length}`);
+      }
+    }
+    // the board: each graphic is its own, and not the crew's
+    {
+      const hash = c => { const x = c.getContext('2d'); let h = 0; for (let j = 0; j < 40; j++) for (let i = 0; i < 12; i++) { const d = x.getImageData(Math.floor((i + 0.5) * c.width / 12), Math.floor((j + 0.5) * c.height / 40), 1, 1).data; h = (h * 31 + d[0] * 65536 + d[1] * 256 + d[2]) % 1e9; } return h; };
+      const hs = {}; await lookWear({ body: 'a' });
+      for (const o of RL_OPTS.board) { await lookWear({ board: o.id }); hs[o.id] = [hash(RM.boardTop.map.image), hash(RM.boardBase.map.image)].join('/'); }
+      await lookWear({ board: 'crew' });
+      row('the five board graphics differ on the deck and on the base', new Set(Object.values(hs).map(v => v.split('/')[0])).size === 5 && new Set(Object.values(hs).map(v => v.split('/')[1])).size === 5, Object.keys(hs).join(', '));
+    }
+    // ---- 40 random riders, either body ----
+    {
+      const rnd = mulberry(1612), errs = []; let swaps = 0;
+      for (let i = 0; i < 40; i++) {
+        const L = lookRandom(rnd); if (L.body !== (RIG.body || 'a')) swaps++;
+        await lookWear(L); const r = riderRules(Object.assign({}, LOOK)), sh = riderShown();
+        if (RIG.body !== L.body) r.push('wrong body'); if (sh.tris > TRI_MAX) r.push(`${sh.tris} triangles`);
+        if (sh.tris > worst.tris) worst = { tris: sh.tris, L: Object.assign({}, L) };
+        if (r.length) errs.push(`${JSON.stringify(L)}: ${r.join(', ')}`);
+      }
+      row('40 random riders: the right parts and colours, either body', errs.length === 0, errs.length ? errs.slice(0, 2).join(' | ') : `40 of 40 (${swaps} body changes)`);
+    }
+    row(`no look puts more than 1.25 x today's triangles on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
+    await lookWear(DEF);
+    // ---- saving: ids only; a stored value that is junk falls back to the default, field by field ----
+    {
+      const rnd = mulberry(99), errs = []; let got = 0;
+      for (let i = 0; i < 12; i++) { const L = lookRandom(rnd); lookSave(L); const raw = localStorage.getItem('tyc-rider'), back = lookLoad(); if (JSON.stringify(back) !== JSON.stringify(lookClean(L)) || /#/.test(raw)) errs.push(raw); else got++; }
+      row('a saved look comes back as it was, stored as ids and not colours', errs.length === 0, errs.length ? errs[0] : `${got} of 12 round trips, e.g. ${localStorage.getItem('tyc-rider')}`);
+      const junk = ['not json', '', '[]', '"x"', '7', 'null', '{"top":"cape"}', '{"body":7,"skin":null,"head":{}}', '{"headc":"white","head":"long"}', '{"__proto__":{"top":"tee"}}', '{"top":"hoodie","topc":"#ff0000"}'];
+      const want = [DEF, DEF, DEF, DEF, DEF, DEF, DEF, DEF, Object.assign({}, DEF, { head: 'long', headc: 'black' }), DEF, Object.assign({}, DEF, { top: 'hoodie' })];
+      const bad2 = []; for (let i = 0; i < junk.length; i++) { localStorage.setItem('tyc-rider', junk[i]); try { const b = lookLoad(); if (JSON.stringify(b) !== JSON.stringify(want[i])) bad2.push(`${junk[i]} -> ${JSON.stringify(b)}`); } catch (e) { bad2.push(`${junk[i]} threw ${e.message}`); } }
+      row('a saved value that is junk or has an id we do not know falls back to the default without an error', bad2.length === 0, bad2.length ? bad2[0] : `${junk.length} junk values`);
+      localStorage.setItem('tyc-rider', JSON.stringify({ top: 'tee', body: 'b', head: 'cap' })); const l = lookLoad();
+      row('a save and a reload: the saved look is what the game starts with', l.top === 'tee' && l.body === 'b' && l.head === 'cap' && l.skin === 'medium', JSON.stringify(l));
+      localStorage.removeItem('tyc-rider');
+    }
+    // ---- size: the first load grows at most 10% ----
+    {
+      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+      let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
+      row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
+    }
   } finally {
     Object.assign(LOOK, keep.look); if (RIG.body !== LOOK.body) await lookWear({ body: LOOK.body }); else lookApply();
     if (keep.saved === null) localStorage.removeItem('tyc-rider'); else localStorage.setItem('tyc-rider', keep.saved);
-    resetRider(); step(0.2);
+    showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx; [physics, gatherInput] = keep.phys; bail = keep.bail;   // eslint-disable-line no-global-assign
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; for (const k in R.grabHeld) R.grabHeld[k] = false; R.steerIn = R.flipIn = R.rollIn = 0; R.loading = false; R.popRequest = false;
+    if ('slideIn' in R) R.slideIn = R.pressIn = R.handleIn = 0;
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;   // eslint-disable-line no-global-assign
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
   }
   return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows };
 }
