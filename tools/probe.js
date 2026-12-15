@@ -3576,6 +3576,22 @@ export async function checkClips() {
       REPLAY.playing = true; REPLAY.speed = 1; for (let i = 0; i < 90; i++) tick(1 / 60); replayClose(); showTrick = keep.show;   // eslint-disable-line no-global-assign
       row('the game holds still behind it: nothing scores, nothing is recorded, nothing is said', SESSION.score === score0 && REPLAY.n === n0 && REPLAY.rt === rt0 && shown.length === 0, `score ${score0} to ${SESSION.score}, ${REPLAY.n - n0} frames added, ${shown.length} callouts`);
     }
+    // ---- the clip's default cut: the last trick or line with a second either side; the last 5 s when there is none; a fall's few seconds
+    { const cut = () => { replayTrimDefault(); return [REPLAY.a, REPLAY.b]; }, T0 = window.tick, within = (a, b) => b - a >= SP.trim[0] - 1e-6 && b - a <= SP.trim[1] + 1e-6 && a >= REPLAY.t0 - 1e-6 && b <= REPLAY.t1 + 1e-6;
+      SESSION.score = 0; lineClear(); boatZ = 0; simTime = 0; resetRider(); ok(); replayClear(); for (let i = 0; i < 600; i++) tick(1 / 60);
+      const [a0, b0] = cut(); row('with no trick in the recording, the cut is the last five seconds', Math.abs(b0 - REPLAY.t1) < 0.02 && Math.abs(b0 - a0 - 5) < 0.05, `${f2(b0 - a0)} s ending ${f2(REPLAY.t1 - b0)} s before the end`);
+      let airT = null, landT = null;
+      window.tick = dt => { const was = R.state; T0(dt); if (was !== 'air' && R.state === 'air' && airT === null) airT = REPLAY.rt; if (was === 'air' && R.state !== 'air' && landT === null) { landT = REPLAY.rt; replayEvent(RPV_TRICK, 0, 0, 'Test Roll', '+400', '', false); } };
+      try { jump(1, 4); for (let i = 0; i < 300; i++) tick(1 / 60); } finally { window.tick = T0; }
+      const [a1, b1] = cut(), ea = Math.max(REPLAY.t0, airT - 1), eb = landT + 1;
+      row('the default cut is the last trick, from where it left the water, with a second either side (and on to the end of the line if it carries on)', airT !== null && landT !== null && Math.abs(a1 - ea) < 0.05 && b1 >= eb - 0.05 && b1 <= REPLAY.t1 + 1e-6 && within(a1, b1), `${f2(a1)} to ${f2(b1)} s, wanted ${f2(ea)} to ${f2(eb)} (it left the water at ${f2(airT)}, the callout at ${f2(landT)}); ${f2(b1 - a1)} s long`);
+      lineClear(); SESSION.falls = 0; boatZ = 0; simTime = 0; resetRider(); ok(); for (let i = 0; i < 200; i++) tick(1 / 60);
+      bail('Test fall'); const fe = REPLAY.rt; for (let i = 0; i < 40; i++) tick(1 / 60);
+      const [a2, b2] = cut();
+      row('after a fall the cut is the few seconds before it and just after', Math.abs(a2 - (fe - 4 - 1)) < 0.1 && Math.abs(b2 - Math.min(REPLAY.t1, fe + 2 + 1)) < 0.1 && within(a2, b2), `${f2(a2)} to ${f2(b2)} s, the fall at ${f2(fe)} s`);
+      const [a3, b3] = [REPLAY.t0 + 1, REPLAY.t0 + 6]; replayTrim(b3 - 0.5, b3, 'a'); const w1 = REPLAY.b - REPLAY.a; replayTrim(REPLAY.t0, REPLAY.t1, 'b'); const w2 = REPLAY.b - REPLAY.a;
+      row(`the cut never gets shorter than ${SP.trim[0]} s or longer than ${SP.trim[1]} s`, Math.abs(w1 - SP.trim[0]) < 1e-6 && w2 <= SP.trim[1] + 1e-6, `pinched to ${f2(w1)} s, pulled to ${f2(w2)} s`);
+    }
     for (let i = 0; i < 1000; i++) tick(1 / 60);
     const span = REPLAY.t1 - REPLAY.t0;
     row('the last 20 s are kept, and no more', Math.abs(span - SP.keep) < 0.1 && REPLAY.n > 1100, `${f2(span)} s in ${REPLAY.n} frames (want ${SP.keep} s)`);
