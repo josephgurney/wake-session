@@ -3479,3 +3479,85 @@ export async function checkRider() {
   }
   return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows };
 }
+
+// Clips (docs/superpowers/specs/2026-12-15-clips-design.md): the last 20 s always kept, the replay screen, a clip and a photo
+// made from it, and today's challenge. Rows are added task by task; checkClips leaves the game as it found it.
+export const CLIPS_SPEC = {
+  keep: 20,                       // seconds always held
+  mem: 4e6,                       // bytes the whole recording may take
+  perStep: 0.2,                   // ms of recording per physics frame at most
+  fid: 1,                         // mm: a replayed pose against the live one it was recorded from
+  hot: ['replayRecord'],          // what runs every frame while riding: no objects made in the source
+  target: 44,                     // px: every button on the replay bar
+  trim: [2, 15],                  // s: the shortest and longest clip
+  clip: { w: 720, h: 1280, fps: 30, card: 1.5, minBytes: 1e5 },
+  photo: { w: 1080, h: 1350 },
+  daily: { table: 30, distinct: 20 },
+};
+export async function checkClips() {
+  const need = [['REPLAY', typeof REPLAY], ['replayRecord', typeof replayRecord], ['replayOpen', typeof replayOpen], ['replayClose', typeof replayClose]].filter(([, t]) => t === 'undefined').map(([n]) => n);
+  if (need.length) return { bad: [`v0.17 Clips is missing: ${need.join(', ')} (js/19-replay.js): there is nothing to check`], n: 0, failed: 1, rows: [] };
+  const SP = CLIPS_SPEC, bad = [], rows = [], notes = [], res = { spec: SP }, f2 = v => v == null ? 'never' : (+v).toFixed(2);
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, on: PARK.on, test: PARK.test, show: showTrick, fx: typeof lens !== 'undefined' ? lens.fx : null,
+    trick: document.getElementById('trick').className };
+  if (keep.fx !== null) lens.fx = false;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  // the world position of what a viewer sees of the rider: hips, head, both hands, the board and its nose
+  const PTS = ['pelvis', 'head', 'hand_l', 'hand_r'], pts = out => {
+    scene.updateMatrixWorld(true); const v = new THREE.Vector3(); let k = 0;
+    if (RIG.ready) for (const n of PTS) { RIG.bones[n].getWorldPosition(v); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; }
+    else for (const n of ['hips', 'head', 'handF', 'handB']) { rider.localToWorld(v.copy(J[n])); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; }
+    board.getWorldPosition(v); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z;
+    v.set(0, 0, 1.0); board.localToWorld(v); out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; return out;
+  };
+  const ok = () => { for (const k in keys) keys[k] = false; };
+  try {
+    // ---- 30 s of riding through the real loop: the wake, a jump, the box, a fall, the boat coming round
+    const XO = 9, samples = [], live = { state: [], on: [] };
+    boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = true; parkTest([parkMake('box', XO, 40, 0)]);
+    const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)) }); };
+    for (let i = 0; i < 90; i++) tick(1 / 60);
+
+    jump(1, 4); for (let i = 0; i < 30; i++) { tick(1 / 60); if (R.state === 'air') mark('jump', 3); }
+    boatZ = 40 - PYLON_Z + 8 - 6.5; R.pos.set(XO, 0, 40 - 6.5); R.vel.set(0, 0, BOAT_SPEED); R.vySurf = 0; R.travelYaw = 0; R.state = 'riding';
+    for (let i = 0; i < 160; i++) { tick(1 / 60); if (R.on >= 0) mark('feature', 3); }
+    bail('Test fall'); for (let i = 0; i < 200; i++) { tick(1 / 60); if (i % 20 === 5) mark('fall', 4); }
+    for (let i = 0; i < 900; i++) tick(1 / 60);
+    const span = REPLAY.t1 - REPLAY.t0;
+    row('the last 20 s are kept, and no more', Math.abs(span - SP.keep) < 0.1 && REPLAY.n > 1100, `${f2(span)} s in ${REPLAY.n} frames (want ${SP.keep} s)`);
+    const bytes = replayBytes();
+    row('the whole recording is under 4 MB', bytes > 0 && bytes < SP.mem, `${(bytes / 1e6).toFixed(2)} MB (limit ${SP.mem / 1e6} MB)`); res.bytes = bytes;
+    { // the cost of one frame of recording
+      const n = 3000; replayRecord(1 / 60); const t0 = performance.now(); for (let i = 0; i < n; i++) replayRecord(1 / 60); const ms = (performance.now() - t0) / n; res.msPerStep = ms;
+      row(`recording costs under ${SP.perStep} ms a frame`, ms < SP.perStep, `${ms.toFixed(3)} ms`);
+    }
+    { // nothing made in what runs every frame, and a lot of frames do not grow the heap
+      const src = await (await fetch('/js/19-replay.js?' + Date.now())).text(), dirty = [];
+      for (const n of SP.hot) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n}: not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body)) dirty.push(`${n}: ${re}`); }
+      row('what records every frame makes no objects', dirty.length === 0, dirty.length ? dirty.join('; ') : `${SP.hot.join(', ')}: no new, V3(), clone, closure, array or object literal`);
+      const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null;
+      if (mem() === null) rows.push({ name: 'recording a hundred thousand frames does not grow the heap', ok: true, got: 'performance.memory is not here, so the heap row was not measured' });
+      else { for (let i = 0; i < 20000; i++) replayRecord(1 / 60); let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < 100000; i++) replayRecord(1 / 60); grew = Math.min(grew, mem() - m0); }
+        row('recording a hundred thousand frames does not grow the heap', grew < 1.5e6, `${(grew / 1e3) | 0} kB (limit 1500 kB; the collector can hide garbage, so this can only fail, not prove)`); }
+    }
+    // fidelity: each pose recorded, then shown again, against the live one at the same moment
+    { const here = new Float64Array(18), worst = {}; let all = 0;
+      replayOpen();
+      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
+      replayClose(); res.fidelity = worst;
+      for (const tag of ['jump', 'feature', 'fall']) row(`a replayed pose matches the live one: ${tag}`, tag in worst && worst[tag] < SP.fid, tag in worst ? `${f2(worst[tag])} mm at worst (limit ${SP.fid} mm)` : 'no sample of it was still in the 20 s');
+    }
+  } catch (e) { bad.push(`checkClips stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    try { if (REPLAY.on) replayClose(); } catch (_) { /* nothing to close */ }
+    showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx; PARK.on = keep.on; PARK.test = keep.test;   // eslint-disable-line no-global-assign
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick; ok();
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;   // eslint-disable-line no-global-assign
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, notes, res };
+}
