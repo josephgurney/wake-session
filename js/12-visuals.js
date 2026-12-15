@@ -143,7 +143,7 @@ function slideSheet(){ const k=slideFx.k, r=Math.random; slideThrow(1.3, 0.6+1.2
 function slideMist(){ const r=Math.random; slideThrow(1.3, 0.5, 0.8+1.0*r(), 0.8, 1.2+1.2*r(), 0.7+0.7*r(), SPRAY_MIST); }
 function updateEffects(dt){
   // the board while riding: foam on the water, and spray off the edge that's biting, thrown out of the turn
-  if(R.state==='riding'){
+  if(R.state==='riding'&&R.on<0){   // (on a feature there is no water under the board: no foam, no roost, no slide spray)
     const sp=Math.hypot(R.vel.x,R.vel.z), ssl=Math.sin(R.slide), across=ssl*ssl, edge=Math.abs(R.steer)*(1-across), spd=sp/BOAT_SPEED;   // a rail only throws a roost while the board runs along it
     if(across>0.02&&sp>1){ const F=slideFx; F.k=across*Math.pow(clamp(spd,0,1.5),1.5); F.dt=dt;
       F.x=R.pos.x; F.y=R.pos.y+0.04; F.z=R.pos.z; F.hx=Math.sin(R.boardYaw); F.hz=Math.cos(R.boardYaw); F.dx=R.vel.x/sp; F.dz=R.vel.z/sp; F.sp=sp;

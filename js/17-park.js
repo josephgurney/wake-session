@@ -67,6 +67,19 @@ function parkSurf(x,z,by,bz,t){
   const w=waterAt(x,z,bz,t);
   return parkQ(x,z,by,PQ2)>=0&&PQ2.h>w?PQ2.h:w;
 }
+// The camera stays out of a feature: inside its footprint (and 0.45 m round it) the lens is lifted over the top.
+// Returns the height the lens needs at (x, z) at least; allocation-free.
+function parkCamY(x,z,y){
+  if(!PARK.on)return y;
+  const L=PARK.test||PARK.feats, per=PARK.test?0:PARK_PERIOD;
+  for(let i=0;i<L.length;i++){
+    const F=L[i]; let dz=z-F.z; if(per){ let k=Math.round(dz/per); if(k<0)k=0; dz-=k*per; }
+    const dx=x-F.x, s=dx*F.sn+dz*F.cs, d=dx*F.cs-dz*F.sn;
+    if(s<-F.hl-0.45||s>F.hl+0.45||d<-F.hw-0.45||d>F.hw+0.45)continue;
+    const top=F.H+ambientH(F.x,F.z,simTime)+PARK_CAM; if(y<top)y=top;
+  }
+  return y;
+}
 const _pf=V3();
 function parkFall(F,verb){
   _pf.set(R.vel.x,0,R.vel.z); if(_pf.lengthSq()>1e-6)_pf.normalize();
@@ -86,7 +99,7 @@ function parkContact(yaw){
   if(!on){   // ran off its edge or end: a small step down is just riding, more than that is a drop
     const drop=R.pos.y-w;
     if(drop>PARK_DROP){ takeoff(0,false,true); return -9; }
-    parkExit(false); R.on=-1;
+    parkExit(false); R.on=-1; if(AC&&Math.hypot(R.vel.x,R.vel.z)>4)sprayBurst(R.pos,8,0.35);   // off the end of one onto the water: a little splash
     return -1;
   }
   if(f!==R.on){ parkExit(false); R.on=f; parkEnter(f,false,0); }

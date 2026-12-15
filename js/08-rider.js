@@ -471,7 +471,7 @@ function looseUpdate(dt,tl,fresh){
     if(LS.state==='riding'&&air)LS.takeLoad=SPX[S_LD];
     // the water under each foot: a shove up bends that knee, more where the two differ
     if(riding){ const q=R.renderQuat, nx=2*(q.x*q.z+q.w*q.y), nz=1-2*(q.x*q.x+q.y*q.y);   // the board's nose over the water
-      const hF=waterAt(R.pos.x+nx*0.26,R.pos.z+nz*0.26,boatZ,simTime), hB=waterAt(R.pos.x-nx*0.26,R.pos.z-nz*0.26,boatZ,simTime);
+      const onF=R.on>=0, hF=onF?R.pos.y:waterAt(R.pos.x+nx*0.26,R.pos.z+nz*0.26,boatZ,simTime), hB=onF?R.pos.y:waterAt(R.pos.x-nx*0.26,R.pos.z-nz*0.26,boatZ,simTime);   // on a feature there is no chop under the feet
       if(LS.feet){ const vF=(hF-LS.hF)/dt, vB=(hB-LS.hB)/dt, dF=clamp(vF-LS.vF,-2.5,2.5), dB=clamp(vB-LS.vB,-2.5,2.5), m=(dF+dB)/2;
         SPV[S_KF]+=1.6*(dF-m)+0.5*m; SPV[S_KB]+=1.6*(dB-m)+0.5*m; LS.vF=vF; LS.vB=vB; } else LS.vF=LS.vB=0;
       LS.hF=hF; LS.hB=hB; LS.feet=true; } else LS.feet=false;
@@ -510,6 +510,7 @@ function looseUpdate(dt,tl,fresh){
   if(snap)LS.press=prT; else if(prT!==0||LS.press!==0){ LS.press=damp(LS.press,prT,18,dt); if(prT===0&&Math.abs(LS.press)<1e-4)LS.press=0; }
   const pr=p.press=LS.press;
   if(riding&&(pr!==0||p.back>0))crouchT+=PRESS_SIT*Math.abs(pr)+SLIDE_SIT*p.back;
+  if(riding&&R.on>=0)crouchT+=PARK_SIT;   // on a feature: knees soft
   if(lay>0)crouchT=lerp(crouchT,RALEY_LEGS,lay);
   crouchT=lerp(lerp(crouchT,0.14,pop),0.3,reach);
   if(snap)p.crouch=clamp(crouchT,0,1.6); else p.crouch=damp(p.crouch,clamp(crouchT,0,1.6),pop>0?16:riding?9:8,dt);
@@ -530,6 +531,7 @@ function looseUpdate(dt,tl,fresh){
   p.aimN=PV[8]*lead+0.08*fl+A*0.012*Math.sin(2.05*t+0.9);
   p.aimU=PV[9]-0.03*pullIn+0.05*soft-0.05*pop+0.03*fl+A*(0.008*Math.sin(1.76*t+0.5)+0.008*Math.sin(2.7*t+1.3));
   p.ext=PV[10]-0.05*soft-0.1*fl; p.armOut=clamp(SPX[S_ARM],-0.03,0.07); p.armUp=clamp(SPX[S_AU],-0.2,0.08);
+  if(riding&&R.on>=0){ p.ext+=PARK_ARMS; p.armOut+=PARK_ARMOUT; }   // and the arms out for balance
   // the handle as the rider has it (R.reach): pulled in, the elbows fold and the bar comes low to the lead hip; let out,
   // the arms go long and the chest goes a little way after them
   if(R.reach!==0){ const rin=Math.max(0,R.reach), rout=Math.max(0,-R.reach);

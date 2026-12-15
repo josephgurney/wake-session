@@ -3104,6 +3104,22 @@ export async function checkPark() {
       parkTest([F('box')]); const S = boardSim(60); shown.length = 0; place(S, { z: -2 }); takeoff(0, false); R.pos.set(XO, 1.0, 0); R.vel.set(0, -2.5, BOAT_SPEED); R.airT = 0.4; R.spin = 180; R.spinVel = 0;
       S.run(0.6, B_NONE, () => R.state === 'air'); row('a half turn in the air onto the box is called a spin on', R.state === 'riding' && R.on >= 0 && shown.some(s => /180/.test(s[0])), `${R.state}, ${shown.map(s => s[0]).join(', ') || 'nothing said'}`); }
 
+    // ---- the Filmer stays out of the features
+    // Riding the length of a box, the rail and the pipe with the Filmer's lens driven every step: it is never inside a feature's
+    // footprint under its top, and the clamp itself lifts a lens put inside one over the top.
+    { const fi = CAMS.findIndex(c => c.id === 'filmer'), km = cam.mode; let inside = 0, frames = 0, worst = 1e9;
+      for (const kind of ['box', 'rail', 'pipe', 'kicker']) {
+        const fs = [F(kind)]; parkTest(fs); const FF = fs[0];
+        ride(60, fs, { z: -6.5 - (kind === 'kicker' ? 1 : 0), vz: BOAT_SPEED }, B_NONE, 2.4, () => {
+          cam.mode = fi; updateCamera(1 / 60, false); frames++;
+          const c = camera.position, dx = c.x - FF.x, dz = c.z - FF.z, s = dx * FF.sn + dz * FF.cs, d = dx * FF.cs - dz * FF.sn, top = FF.H + ambientH(FF.x, FF.z, simTime);
+          if (Math.abs(s) < FF.hl && Math.abs(d) < FF.hw) { worst = Math.min(worst, c.y - top); if (c.y < top) inside++; } });
+        }
+      cam.mode = km; parkTest(null);
+      const probe = parkMake('box', 0, 0, 0); parkTest([probe]); const y0 = parkCamY(0, 0, 0.1), y1 = parkCamY(0, 0, 3), y2 = parkCamY(5, 0, 0.1); parkTest(null);
+      row('the Filmer is never inside a feature', frames > 400 && inside === 0, `${frames} frames over four features, inside one under its top in ${inside}${worst < 1e8 ? ', least lens height over a top ' + f2(worst) + ' m' : ', never over one'}`);
+      row('a lens put inside a feature is lifted over the top, one clear of it is left alone', y0 >= probe.H - 0.2 + PARK_CAM && y1 === 3 && y2 === 0.1, `inside ${f2(y0)} m, high above ${f2(y1)} m, beside ${f2(y2)} m`); }
+
     // ---- no allocation in the surface, the riding step or the drawing
     // Read from the source, strictly: the functions that run every step or every frame make no object, array, closure or
     // vector (events, a fall and a trick being said, may). Then the surface called a lot, against the heap, as a second look.
