@@ -137,6 +137,18 @@ TARGETS = [
     ("Hard-cut line load (x body weight)", "maxT", 1.0, 1.5, "pop"),
 ]
 
+# (v0.15) The park: checkPark() in tools/probe.js holds the floating features to these numbers (every row it checks is in
+# PARK_SPEC there), at 60, 30 and 20 frames a second. (label, metric key, low, high). A ride on a 10 m box from the water at
+# the boat's speed with the line slack; a hit on the 4 m kicker at the same speed.
+PARK_TARGETS = [
+    ("Box: time on it (s)", "onT", 0.95, 1.3),
+    ("Box: speed off the end (m/s)", "exitSpeed", 7.0, 9.4),
+    ("Kicker: lip vertical / along speed", "lipRatio", 0.40, 0.48),
+    ("Kicker: flight (s)", "flight", 0.6, 1.1),
+    ("Kicker: a pop adds (m/s)", "pop", 0.8, 2.4),
+    ("Worst pull toward a feature's middle (m/s2)", "pull", 0.0, 1e-6),
+]
+
 # Scripted rider, run inside the page. Freezes the live loop and steps the sim by hand at 120 Hz.
 RUN_JS = """
 (cfg) => {
