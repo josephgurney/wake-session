@@ -426,9 +426,9 @@ function springSnap(i){ SPX[i]=SPP[i]=SPT[i]; SPV[i]=0; }
 // what the shown pose is solved from: the body line and the grab's clock are the physics pose's; the rest is its own
 const poseD={crouch:0.3,pull:0,back:0,press:0,bail:0,dt:1/60,handleFree:false,armReach:0.57*0.96,axis:null,pylon:null,up:null,handle:null,handleAxis:null,look:V3(),
   grab:{name:null,reach:0,tweak:0,lean:Object.assign(V3(),{xV:0,yV:0,zV:0})},
-  hipX:0,hipZ:0,hipY:0,tilt:0,poke:0,kneeF:0.3,kneeB:-0.15,pitch:0,psi:0,level:0.6,drop:0,lead:1,aimF:0.33,aimN:0,aimU:0.03,ext:0.94,armOut:0,armUp:0,holdF:1,holdB:1,
+  lay:0,hipX:0,hipZ:0,hipY:0,tilt:0,poke:0,kneeF:0.3,kneeB:-0.15,pitch:0,psi:0,level:0.6,drop:0,lead:1,aimF:0.33,aimN:0,aimU:0.03,ext:0.94,armOut:0,armUp:0,holdF:1,holdB:1,
   freeF:V3(),freeB:V3(),offKind:0,off:0,tl:9,leadYaw:0,leadPitch:0,leadW:0,idleYaw:0,idlePitch:0,idleSide:0,snap:true};
-const LS={init:false,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,toeHeld:0,toeW:0,offT:0,offKind:0,fl:0,press:0,headSide:1,ragT:-1,ragW:0};
+const LS={init:false,lead0:1,state:'riding',hF:0,hB:0,vF:0,vB:0,feet:false,tn:0,takeLoad:0,toeT:0,toeOff:false,toeHeld:0,toeW:0,offT:0,offKind:0,fl:0,press:0,headSide:1,ragT:-1,ragW:0};
 const RAG_JOINTS=['hips','hipF','hipB','kneeF','kneeB','sh','shF','shB','elF','elB','handF','handB','head'], RAG_DIRS=['C','torsoDir','axis','look','headUp','headLeft'];
 const ragOff=RAG_JOINTS.map(()=>V3()), ragDir=RAG_DIRS.map(()=>V3());
 const _l1=V3(),_l2=V3(),_l3=V3(),_l4=V3(),_l5=V3(),_l6=V3(),_ik1=V3(),_ik2=V3();
@@ -451,7 +451,12 @@ function looseUpdate(dt,tl,fresh){
   // the edge the weight is on (R.heel: riding in line, the one that was built; sliding, the trailing one too), as a share
   // of what this stance can build: all a switch rider has looks like all of it
   const eTop=R.switchStance?SWITCH_EDGE:1, e=riding?clamp(R.heel/eTop,-1,1):0;
-  const hl=Math.hypot(P.pylon.x,P.pylon.z)||1, phi=Math.atan2(P.pylon.z,FACING*P.pylon.x), lead=clamp(1.6*P.pylon.z/hl,-1,1);
+  const hl=Math.hypot(P.pylon.x,P.pylon.z)||1, phi=Math.atan2(P.pylon.z,FACING*P.pylon.x); let lead=clamp(1.6*P.pylon.z/hl,-1,1);
+  // A raley (R.lay, eased): the frame is laid out along the line (js/12-visuals.js), so the rope is over the head and says
+  // nothing about which foot leads or where the chest should turn: those stay as they were at the lip. In it the legs
+  // go long, the back arches, the arms reach up the line and nothing tucks.
+  const lay=p.lay=air&&R.lay>0?smootherstep(0,1,R.lay):0;
+  if(riding)LS.lead0=lead; else if(lay>0){ lead=lerp(lead,LS.lead0,lay); p.pull*=1-lay; }
   const tn=R.tension/(RIDER_M*G), rate=LOOSE.react;
   springPrep(dt);
   // ---- kicks ----
@@ -489,7 +494,7 @@ function looseUpdate(dt,tl,fresh){
   // lead hip. All of it by the size of the air (what is flown and what is left of it), so a hop off chop hardly tucks,
   // and less for a rider opening out of a rotation. Then the legs reach.
   const flT=air?smoothstep(FLOAT_AIR[0],FLOAT_AIR[1],R.airT+tl)*smoothstep(0.1,0.42,R.airT)*smoothstep(0.16,0.5,tl)*smoothstep(0.03,0.28,R.shape):0;
-  const fl=LS.fl=snap?flT:damp(LS.fl,flT,9,dt), poke=p.poke=air?Math.min(fl,smoothstep(0.04,0.3,tl))*(1-0.6*P.pull):0;
+  const flL=lay>0?flT*(1-lay):flT, fl=LS.fl=snap?flL:damp(LS.fl,flL,9,dt), poke=p.poke=air?Math.min(fl,smoothstep(0.04,0.3,tl))*(1-0.6*P.pull):0;
   // idle: weight shifting, breath, the hands and shoulders working. Small, and smaller on an edge or under load
   const A=LOOSE.idle*(riding?1-0.5*Math.min(1,Math.abs(eK))-0.3*l:air?0.3:0), t=simTime;
   let crouchT;
@@ -505,6 +510,7 @@ function looseUpdate(dt,tl,fresh){
   if(snap)LS.press=prT; else if(prT!==0||LS.press!==0){ LS.press=damp(LS.press,prT,18,dt); if(prT===0&&Math.abs(LS.press)<1e-4)LS.press=0; }
   const pr=p.press=LS.press;
   if(riding&&(pr!==0||p.back>0))crouchT+=PRESS_SIT*Math.abs(pr)+SLIDE_SIT*p.back;
+  if(lay>0)crouchT=lerp(crouchT,RALEY_LEGS,lay);
   crouchT=lerp(lerp(crouchT,0.14,pop),0.3,reach);
   if(snap)p.crouch=clamp(crouchT,0,1.6); else p.crouch=damp(p.crouch,clamp(crouchT,0,1.6),pop>0?16:riding?9:8,dt);
   // knees: each one's give tips the pelvis and shifts the weight over it; together they are the hips' bounce
@@ -518,6 +524,7 @@ function looseUpdate(dt,tl,fresh){
   // chest and arms: under load the handle comes in to the hip; when the line goes soft it drifts out and up
   const pullIn=riding?smoothstep(0.7,2.2,tnS):0, soft=1-smoothstep(0.08,0.3,tnS);
   p.pitch=PV[5]+clamp(SPX[S_CP],-0.2,0.6)-0.06*pop+FLOAT_FOLD*fl+A*0.012*Math.sin(1.76*t);
+  if(lay>0)p.pitch-=RALEY_ARCH*lay;
   p.level=PV[11]; p.drop=PV[12]*lead; p.idleSide=A*0.012*Math.sin(1.31*t+0.3);
   p.aimF=PV[7]-0.05*pullIn+0.04*soft-0.07*fl+A*0.008*Math.sin(3.83*t);
   p.aimN=PV[8]*lead+0.08*fl+A*0.012*Math.sin(2.05*t+0.9);
@@ -530,6 +537,7 @@ function looseUpdate(dt,tl,fresh){
   p.idleYaw=A*(0.05*Math.sin(0.83*t+1)+0.03*Math.sin(2.1*t)); p.idlePitch=A*0.025*Math.sin(0.7*t+2.2);
   // the chest turns to the rope as far as the posture opens it; loading winds the shoulders against the line
   SPT[S_PSI]=chestTo(phi,P.back)*PV[6]*(1-0.55*P.pull)-0.16*l*lead*(1-airW);
+  if(lay>0)SPT[S_PSI]*=1-lay;
   if(snap)springSnap(S_PSI); else springStep(S_PSI);
   p.psi=SPX[S_PSI];
   // hands: the pass round the back as before, eased. The trailing hand comes off after a heavy landing or one off axis,
@@ -546,6 +554,7 @@ function looseUpdate(dt,tl,fresh){
   const offLand=LS.offT>0?smoothstep(0,0.35,LS.offT):0, offToe=smoothstep(0,1,LS.toeW), off=Math.max(offLand,offToe);
   p.off=off; p.offKind=offLand>offToe?LS.offKind:0;
   SPT[S_HOLDF]=(1-P.pull*(1-holdWeight(phi,P.back)))*(lead<0?1-off:1); SPT[S_HOLDB]=(1-P.pull*(1-holdWeight(-phi,P.back)))*(lead<0?1:1-off);
+  if(lay>0){ SPT[S_HOLDF]=lerp(SPT[S_HOLDF],1,lay); SPT[S_HOLDB]=lerp(SPT[S_HOLDB],1,lay); }   // both hands on the bar
   if(snap){ springSnap(S_HOLDF); springSnap(S_HOLDB); } else { springStep(S_HOLDF); springStep(S_HOLDB); }
   p.holdF=clamp(SPX[S_HOLDF],0,1); p.holdB=clamp(SPX[S_HOLDB],0,1);
   // the head leads a rotation: over the shoulder it is turning toward, until the landing comes round
@@ -581,6 +590,9 @@ function placeGripD(p,sh,shF,shB,shHalf,reach,armMax){
     Jx.handle.lerp(_g2,pull);
     _g3.crossVectors(torso,Jx.ropeH).normalize(); const sq=_g3.dot(axis); if(sq<0)_g3.negate();   // the bar lies square to the rope
     Jx.handleAxis.copy(axis).lerp(_g3,pull).normalize();
+    if(p.lay>0){ // laid out: the arms long over the head, up the line to the boat, the bar across it and in line with the shoulders
+      _g1.copy(p.pylon).sub(sh).normalize(); _g2.copy(sh).addScaledVector(_g1,Math.sqrt(Math.max(0.01,armMax*armMax*0.94-d*d)));
+      Jx.handle.lerp(_g2,p.lay); _g3.copy(axis).addScaledVector(_g1,-axis.dot(_g1)); Jx.handleAxis.lerp(_g3,p.lay).normalize(); }
     // which end is whose flips as the rope passes a shoulder: there the one hand holding has the bar by its middle
     Jx.gripS=lerp(1,clamp(Math.abs(sq)*3,0,1),smoothstep(0.7,1,pull)*(1-gr));
     if(gr>0){ _g2.copy(Jx.hips).addScaledVector(torso,0.1).addScaledVector(Jx.C,0.2).addScaledVector(axis,0.1);
@@ -622,6 +634,7 @@ const TOE_DWELL=1.5, TOE_MIN=1.1, OFF_LAND=1.0;
 // the trailing hand on a relaxed toeside; after a heavy landing; after a landing off axis. FREE_WOB: how far it rides
 // against the chest's swing, m for each unit of lean. FREE_CURL: how much of a grip an open hand keeps.
 const FREE_ARM=new Float32Array([0.46,0.10,-0.20,  0.30,-0.20,-0.42,  0.34,-0.16,-0.40,  0.48,-0.12,-0.19]), FREE_WOB=0.6, FREE_CURL=0.1;
+const RALEY_LEGS=0.24, RALEY_ARCH=0.26;   // laid out: the crouch the legs are left with, and how far the chest lifts off the body line (an arch)
 const FLOAT_AIR=[0.5,1.0], FLOAT_TUCK=1.18, FLOAT_BACK=0.05, FLOAT_TILT=0.02, FLOAT_FOLD=0.2, POKE=[13*DEG,-10*DEG,0,0];
 function ropeOverThigh(Jx,p,hip,knee){
   const d1=_l5.subVectors(p.pylon,Jx.handle).normalize(), d2=_l6.subVectors(knee,hip), r=_g2.subVectors(Jx.handle,hip);

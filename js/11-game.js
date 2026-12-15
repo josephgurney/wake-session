@@ -8,6 +8,7 @@ const R={
   travelYaw:0, boardYaw:0, switchStance:false,
   slide:0, slideVel:0, slideIn:0, heel:0, catchT:0, surf:0, surfT:0, butterT:0, butterSaid:false,
   press:0, pressIn:0, pressEnd:0, pressWas:0, reach:0, handleIn:0, commit:false,
+  lipEdge:0, lipLoad:0, takeoffEdge:0, takeoffSwitch:false, lay:0, layOn:false, layArm:false, layHeld:0,
   spin:0, spinVel:0, flip:0, flipVel:0, roll:0, rollVel:0,
   load:0, loading:false, popRequest:false, ropeTaut:true, tension:0, overload:0, popArm:0, popT:0,
   vySurf:0, airT:0, bailT:0, maxH:0, takeoffU:0, takeoffWake:false, takeoffYaw:0,
@@ -121,14 +122,17 @@ function boardStep(dt){
     else R.surfT=0; }
 }
 function surfaceTrick(name,pts,sub){
-  SESSION.score+=pts; if(pts>SESSION.best){ SESSION.best=pts; SESSION.bestName=name; }
-  showTrick(name,`+${pts}`,sub,false); updateSessionHUD();
+  const paid=lineTrick(name,pts,false);
+  SESSION.score+=paid; if(paid>SESSION.best){ SESSION.best=paid; SESSION.bestName=name; }
+  bookLand(name); goalHit(name==='Butter Slide'?'butter':'surf');
+  showTrick(name,`+${paid}`,paid<pts?`${sub} · again ×${LINE.last}`:sub,false); updateSessionHUD();
 }
 function boardClear(){ R.commit=false; R.slide=R.slideVel=0; R.heel=0; R.catchT=0; R.surf=0; R.surfT=0; R.butterT=0; R.butterSaid=false; R.press=0; R.pressEnd=0; R.pressWas=0; }
 function resetRider(){
   const p=pylonPos();
   R.state='riding'; R.pos.set(0,0,p.z-Math.sqrt(ROPE_LEN*ROPE_LEN-PYLON_H*PYLON_H)); R.vel.set(0,0,BOAT_SPEED);
   R.steer=0; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.switchStance=false; R.travelYaw=0; R.boardYaw=0; boardClear(); R.reach=0;
+  R.lipEdge=R.lipLoad=0; R.takeoffEdge=0; R.takeoffSwitch=false; R.lay=0; R.layOn=R.layArm=false; R.layHeld=0; lineBank();   // back behind the boat: what a line had earned is kept
   R.load=0; R.loading=false; R.popRequest=false; R.airT=0; R.vySurf=0; R.bailT=0; R.landComp=0; R.tension=0; R.overload=0; R.popArm=0; R.popT=0;
   clearGrabs();
   R.renderQuat.identity(); R.baseQuat.identity(); RAG.on=false;
@@ -138,6 +142,10 @@ function takeoff(vy,popped){
   R.state='air'; R.airT=0; R.vel.y=vy; R.spin=R.flip=R.roll=0; R.spinVel=R.flipVel=R.rollVel=0; R.maxH=0;
   R.takeoffU=R.pos.x; R.takeoffWake=nearCrest(R.pos.x,boatZ-STERN_OFF-R.pos.z);
   R.takeoffYaw=R.travelYaw+(R.switchStance?Math.PI:0);
+  // how it was done, for the name: the stance, and the edge held into the lip. And whether this is a takeoff a raley can
+  // come off: a wake, a hard heelside edge, a loaded line (the handle decides, here or in the next moment: layStep)
+  R.takeoffSwitch=R.switchStance; R.takeoffEdge=R.lipEdge>=EDGE_SAID?1:R.lipEdge<=-EDGE_SAID?-1:0;
+  R.lay=0; R.layHeld=0; R.layOn=false; R.layArm=R.takeoffWake&&R.lipEdge>=RALEY_EDGE&&R.lipLoad>=RALEY_LOAD&&R.slide===0&&R.slideVel===0;
   R.baseQuat.copy(R.renderQuat); R.loading=false; R.load=0; R.popped=!!popped; R.spinArmed=R.steerIn===0;
   for(const k in R.L){ R.L[k]=0; R.charge[k]=0; R.chargeT[k]=0; } R.shape=0.3;
   R.rotPower=clamp(0.55+0.1*vy,0.6,1.15); // a bigger pop leaves more to turn with
@@ -179,9 +187,13 @@ function stepRider(dt){
     // for too long, and it digs in: the board stops and the rider goes on over it.
     const lean=R.steer*slideLean(R.slide)-clamp(vlat/2,-1,1)*SLIDE_TRAIL*across;
     R.heel=R.switchStance?-lean:lean;
+    // the edge and the line as they were held into the wake: each a peak that fades, read at the lip (takeoff)
+    R.lipEdge=Math.abs(R.heel)>=Math.abs(R.lipEdge)?R.heel:moveToward(R.lipEdge,R.heel,EDGE_FADE*dt);
     const catching=across>0.5&&Math.abs(vlat)>CATCH_SPEED&&lean*vlat>CATCH_LEAN*Math.abs(vlat);
     R.catchT=catching?R.catchT+dt:Math.max(0,R.catchT-2*dt);
     applyRope(pyl,dt); R.vel.y=0; R.pos.x+=R.vel.x*dt; R.pos.z+=R.vel.z*dt;
+    R.lipLoad=Math.max(R.tension/(RIDER_M*G),R.lipLoad-LOAD_FADE*dt);
+    if(LINE.t>0||GOAL.sw>=0)sessionStep(dt);
     if(R.loading)R.load=Math.min(1,R.load+dt/0.7);
     const hNow=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
     const hNext=waterAt(R.pos.x+R.vel.x*dt,R.pos.z+R.vel.z*dt,boatZ+BOAT_SPEED*dt,simTime+dt);
@@ -211,6 +223,7 @@ function stepRider(dt){
   }
   if(R.state==='air'){
     R.airT+=dt; R.vel.y-=G*dt; reachStep(dt); applyRope(pyl,dt); R.pos.addScaledVector(R.vel,dt);
+    if(R.layArm||R.layOn)layStep(dt);
     if(R.overload>0.05){ bail('Lost the handle'); return; }
     const sp=Math.hypot(R.vel.x,R.vel.z); if(sp>0.5)R.travelYaw=Math.atan2(R.vel.x,R.vel.z);
     const hGround=waterAt(R.pos.x,R.pos.z,boatZ,simTime);
@@ -240,7 +253,7 @@ function stepRider(dt){
     // one grab at a time: its clock runs while the button is held and back (faster) once it's let go; the next grab can
     // start once the hand is back on the handle
     const gr=R.grab;
-    if(!gr.name)for(const k in R.grabHeld)if(R.grabHeld[k]){ gr.name=k; break; }
+    if(!gr.name&&!R.layOn)for(const k in R.grabHeld)if(R.grabHeld[k]){ gr.name=k; break; }   // (laid out, both hands are on the handle)
     if(gr.name){ const k=gr.name;
       gr.t=R.grabHeld[k]?Math.min(GRAB_FULL,gr.t+dt):gr.t-GRAB_BACK*dt;
       if(gr.t>=GRAB_CATCH)R.grabs[k]+=dt; R.grabTop[k]=Math.max(R.grabTop[k],gr.t);
@@ -258,6 +271,21 @@ function stepRider(dt){
   }
 }
 const _aq=new THREE.Quaternion(), _slq=new THREE.Quaternion(), _ax1=V3(), _ax2=V3(), _brd=V3();
+// The raley. R.layArm: this takeoff can be one. The handle let out by the lip, or in the first moment of the air, makes
+// it one (R.layOn), unless a flip or a roll has been thrown instead. R.lay is how far the body is laid out, 0..1: out
+// while the handle is held out (and for the first RALEY_HOLD s of the air regardless), then back under; pulling the
+// handle in brings it under at once. R.layHeld is how long it was fully out. A pose and a clock: nothing here moves the
+// rider (js/12-visuals.js and js/08-rider.js show it; land() judges it).
+function layStep(dt){
+  if(!R.layOn){
+    if(R.airT>RALEY_WINDOW||R.L.flip!==0||R.L.roll!==0||R.grab.name){ R.layArm=false; return; }
+    if(R.reach>-RALEY_REACH)return;
+    R.layOn=true; R.layArm=false;
+  }
+  const out=R.handleIn<0||(R.airT<RALEY_HOLD&&R.handleIn<=0);
+  R.lay=out?Math.min(1,R.lay+dt/RALEY_OUT):Math.max(0,R.lay-dt/RALEY_IN);
+  if(R.lay>=1)R.layHeld+=dt;
+}
 const overUnder=(a,n)=>n===0||Math.abs(a)<Math.abs(n)?'Under':'Over'; // nearest whole turn is none: it never got round
 function headFirst(){
   const flipN=Math.round(R.flip/360)*360, rollN=Math.round(R.roll/360)*360;
@@ -293,7 +321,8 @@ function land(h){
   const toeLeads=R.vel.x*_toe.x+R.vel.z*_toe.z>0;
   let fail=null, fall=null;
   const short=overUnder;
-  if(flipErr>60){ fail=`${short(R.flip,flipN)}-rotated the ${R.flip<0?'backroll':'front roll'}`; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
+  if(R.lay>RALEY_LAND){ fail='Still laid out at the water'; fall=V3(R.vel.x,0,R.vel.z).normalize(); }   // a raley never pulled back under: flat on the front
+  else if(flipErr>60){ fail=`${short(R.flip,flipN)}-rotated the ${R.flip<0?'backroll':'front roll'}`; fall=V3(R.vel.x,0,R.vel.z).normalize(); }
   else if(rollErr>60){ fail=`${short(R.roll,rollN)}-rotated the ${R.roll<0?'tantrum':'front flip'}`; fall=V3().copy(_toe).multiplyScalar(toeLeads?1:-1); }
   else if(spinErr>45){
     fail=`${short(R.spin,spinN)}-rotated: caught your ${toeLeads?'toe':'heel'} edge`;
@@ -311,29 +340,153 @@ function land(h){
   R.boardYaw=R.travelYaw;
   if(AC)playSplash(clamp(vn/6,0.25,1)*0.9);
   sprayBurst(R.pos,24+vn*8,clamp(0.45+vn*0.12,0.5,1.35));   // a soft landing slaps, a hard one throws a crown
+  const lay=R.layOn&&R.layHeld>0; R.lay=0; R.layOn=false; R.lipEdge=0; R.lipLoad=0;   // a raley is one that got all the way out
   if(R.airT<0.28 && spinN===0 && flipN===0 && rollN===0)return; // small bump, no callout
-  scoreTrick({spin:spinN,flip:flipN,roll:rollN,spinErr,flipErr,rollErr,vn,inside,halfTurns,late});
+  scoreTrick({spin:spinN,flip:flipN,roll:rollN,spinErr,flipErr,rollErr,vn,inside,halfTurns,late,lay});
 }
+// ---------- the trick book ----------
+// Every named trick, each with the rotation it means: f whole backrolls (-) or front rolls (+), r whole tantrums (-) or
+// front flips (+), s half turns of spin, frontside (+) or backside (-), lay a raley's layout; edge the approach the name
+// belongs to (1 heelside, -1 toeside); own: the name is that approach's alone, so off the other edge the trick is called
+// by what it is built from. Anything not here is called that way too: the invert, then the spin ("Front Flip BS 360"), a
+// half turn as riders say it ("to Revert" frontside, "to Blind" backside, the handle behind). how: what the hands do,
+// as keys into HOW (js/16-main.js), for the trick list. fam is the list's heading. Names are wakeboarding's own; the
+// ones that need a move the game does not have (wrapped starts, a handle pass thrown by hand) are not here.
+const BOOK=[
+  {name:'Ollie',fam:'Airs',how:'ollie'},
+  {name:'Wake Jump',fam:'Airs',how:'heel pop'},
+  {name:'Wake to Wake',fam:'Airs',how:'heel6 pop'},
+  {name:'Melon',fam:'Grabs',how:'air gMelon'},{name:'Indy',fam:'Grabs',how:'air gIndy'},{name:'Nose',fam:'Grabs',how:'air gNose'},{name:'Tail',fam:'Grabs',how:'air gTail'},
+  {name:'FS 180',fam:'Spins',f:0,r:0,s:1,edge:1,how:'heel pop fs tap'},
+  {name:'BS 180',fam:'Spins',f:0,r:0,s:-1,edge:1,how:'heel pop bs tap'},
+  {name:'FS 360',fam:'Spins',f:0,r:0,s:2,edge:1,how:'heel pop fs wind open'},
+  {name:'BS 360',fam:'Spins',f:0,r:0,s:-2,edge:1,how:'heel pop bs wind open'},
+  {name:'FS 540',fam:'Spins',f:0,r:0,s:3,edge:1,how:'heel pop fs wind tuck'},
+  {name:'BS 540',fam:'Spins',f:0,r:0,s:-3,edge:1,how:'heel pop bs wind tuck'},
+  {name:'Backroll',fam:'Rolls',f:-1,r:0,s:0,edge:1,how:'heel pop backroll'},
+  {name:'Roll to Revert',fam:'Rolls',f:-1,r:0,s:1,edge:1,how:'heel pop backroll fs half'},
+  {name:'Roll to Blind',fam:'Rolls',f:-1,r:0,s:-1,edge:1,how:'heel pop backroll bs half'},
+  {name:'Mobe',fam:'Rolls',f:-1,r:0,s:2,edge:1,own:true,how:'heel pop backroll fs full'},
+  {name:'Front Roll',fam:'Rolls',f:1,r:0,s:0,edge:-1,how:'toe pop frontroll'},
+  {name:'Scarecrow',fam:'Rolls',f:1,r:0,s:1,edge:-1,own:true,how:'toe pop frontroll fs half'},
+  {name:'Tantrum',fam:'Flips',f:0,r:-1,s:0,edge:1,how:'heel pop tantrum'},
+  {name:'Tantrum to Blind',fam:'Flips',f:0,r:-1,s:-1,edge:1,how:'heel pop tantrum bs half'},
+  {name:'Whirlybird',fam:'Flips',f:0,r:-1,s:-2,edge:1,own:true,how:'heel pop tantrum bs full'},
+  {name:'Front Flip',fam:'Flips',f:0,r:1,s:0,edge:-1,how:'toe pop frontflip'},
+  {name:'Raley',fam:'Raley',f:0,r:0,s:0,lay:true,edge:1,own:true,how:'hard out under'},
+  {name:'Krypt',fam:'Raley',f:0,r:0,s:1,lay:true,edge:1,own:true,how:'hard out fs tap under'},
+  {name:'S-Bend',fam:'Raley',f:0,r:0,s:-2,lay:true,edge:1,own:true,how:'hard out bs wind under'},
+  {name:'Surface 180',fam:'Surface',how:'slide'},
+  {name:'Surface 360',fam:'Surface',how:'slide2'},
+  {name:'Butter Slide',fam:'Surface',how:'butter'},
+];
+const INVERT_F=['Backroll','Front Roll'], INVERT_R=['Tantrum','Front Flip'];
+// The name of a rotation: f, r, s and lay as BOOK has them, sw riding switch at the lip, edge the approach (1 heelside,
+// -1 toeside, 0 flat), wake 0 off the flat, 1 off a wake, 2 wake to wake (it names an air with no rotation in it).
+// Switch first, then the approach where it is not the trick's usual one, then the trick. Called as a trick lands and,
+// for the counter, while it turns: NAMED keeps the last answer, so asking again for the same thing makes nothing.
+const NAMED={key:-1,name:'',base:''};
+function trickName(f,r,s,lay,sw,edge,wake){
+  const key=(((f+4)*9+(r+4))*32+(s+16))*72+(lay?36:0)+(sw?18:0)+(edge+1)*6+wake;
+  if(key===NAMED.key)return NAMED.name;
+  let base=null, usual=1, own=false;
+  if(f===0&&r===0&&s===0&&!lay)base=wake===2?'Wake to Wake':wake===1?'Wake Jump':'Ollie';
+  else for(let i=0;i<BOOK.length;i++){ const b=BOOK[i]; if(b.f===f&&b.r===r&&b.s===s&&!!b.lay===lay){ base=b.name; usual=b.edge; own=!!b.own; break; } }
+  if(base===null||(own&&edge!==0&&edge!==usual)){
+    // built: the invert (or two), then the spin
+    const a=Math.abs(s), dir=s>0?'FS':'BS';
+    usual=(f>0||r>0)&&!(f<0||r<0)?-1:1;
+    base=lay?'Raley':'';
+    if(f!==0)base+=(base?' ':'')+(Math.abs(f)>1?'Double ':'')+INVERT_F[f<0?0:1];
+    if(r!==0)base+=(base?' ':'')+(Math.abs(r)>1?'Double ':'')+INVERT_R[r<0?0:1];
+    if(a!==0)base+=base===''?`${dir} ${180*a}`:a===1?(s>0?' to Revert':' to Blind'):` ${dir} ${180*a}`;
+  }
+  const said=edge!==0&&edge!==usual&&!(wake===0&&f===0&&r===0&&s===0);   // (an ollie is off the flat: no edge to name)
+  NAMED.key=key; NAMED.base=base;
+  return NAMED.name=(sw?'Switch ':'')+(said?(edge>0?'Heelside ':'Toeside '):'')+base;
+}
+// ---------- lines ----------
+// See LINE_WINDOW (js/01-core.js). LINE.t: seconds of riding left to land the next; links: different tricks in it; pot:
+// the points its tricks have paid; mult: what the links make it worth. Its bonus is pot x (mult - 1), held until it
+// lapses. names and counts: what is in it and how often, written in place.
+const LINE={t:0,n:0,links:0,mult:1,pot:0,surf:0,last:1,names:new Array(24).fill(''),counts:new Int8Array(24),said:'',saidT:0};
+const lineBonus=()=>Math.round(LINE.pot*(LINE.mult-1)/10)*10;
+// a trick lands: what it pays (less for one already in the line), and what that does to the line
+function lineTrick(name,pts,air){
+  const L=LINE; L.last=1;
+  if(!air&&L.links===0)return pts;                       // a surface move starts nothing
+  let i=0; while(i<L.n&&L.names[i]!==name)i++;
+  if(i===L.n){ if(L.n<L.names.length){ L.names[i]=name; L.counts[i]=0; L.n++; } else i=L.n-1; }
+  const again=L.counts[i]; if(L.counts[i]<100)L.counts[i]++;
+  L.last=LINE_REPEAT[Math.min(again,LINE_REPEAT.length-1)];
+  const paid=again===0?pts:Math.max(10,Math.round(pts*L.last/10)*10);
+  if(air){ if(again===0){ L.links++; L.mult=LINE_MULT[Math.min(L.links,LINE_MULT.length-1)]; } L.t=LINE_WINDOW; L.surf=0; if(L.links>=3)goalHit('line3'); }
+  else if(L.surf<LINE_SURF_MAX&&L.t<LINE_SURF){ L.surf++; L.t=LINE_SURF; }
+  L.pot+=paid; lineHUD();
+  return paid;
+}
+function lineClear(){ const L=LINE; L.t=0; L.n=0; L.links=0; L.mult=1; L.pot=0; L.surf=0; }
+// it lapsed (or the rider was put back behind the boat): the bonus goes on the score
+function lineBank(){
+  if(LINE.links===0&&LINE.pot===0){ LINE.t=0; return; }
+  const b=lineBonus(), links=LINE.links, mult=LINE.mult; lineClear();
+  if(b>0){ SESSION.score+=b; lineSay(`${links} trick line ×${mult} · +${b.toLocaleString()} banked`); updateSessionHUD(); }
+  lineHUD();
+}
+function lineFall(){ const b=lineBonus(); lineClear(); if(b>0)lineSay(`Line lost · ${b.toLocaleString()} gone`); lineHUD(); }
+// ---------- session goals ----------
+// Three at a time, from this list in order; each is ticked once, said, and its place taken by the next. No clock on
+// any of them and nothing lost by ignoring them. GOAL.on: the three in play (an index, or -1 once the list is done).
+const GOALS=[
+  {id:'w2w',say:'Clear both wakes'},
+  {id:'grab',say:'Hold a grab for a second'},
+  {id:'spin',say:'Land a spin'},
+  {id:'line3',say:'Link a three trick line'},
+  {id:'switch',say:'Ride switch for ten seconds'},
+  {id:'butter',say:'Hold a butter slide'},
+  {id:'invert',say:'Land an invert'},
+  {id:'toe',say:'Land a trick off your toes'},
+  {id:'tweak',say:'Tweak a grab'},
+  {id:'sw',say:'Land a trick riding switch'},
+  {id:'surf',say:'Spin a surface 180'},
+  {id:'raley',say:'Land a raley'},
+  {id:'big',say:'Land one trick worth 2,000'},
+];
+const GOAL={on:[0,1,2],next:3,done:0,sw:0};
+function goalHit(id){
+  for(let i=0;i<3;i++){ const g=GOAL.on[i]; if(g<0||GOALS[g].id!==id)continue;
+    GOAL.done++; GOAL.on[i]=GOAL.next<GOALS.length?GOAL.next++:-1;
+    goalSay(GOALS[g].say,GOAL.on[i]<0?null:GOALS[GOAL.on[i]].say); return true; }
+  return false;
+}
+// while riding, and only while there is something to count: the line's clock, and the time spent riding switch
+function sessionStep(dt){
+  if(LINE.t>0){ LINE.t-=dt; if(LINE.t<=0)lineBank(); }
+  if(GOAL.sw>=0){ if(!R.switchStance)GOAL.sw=0; else if((GOAL.sw+=dt)>=GOAL_SWITCH)GOAL.sw=goalHit('switch')?-1:GOAL_SWITCH; }   // (if that goal is not up yet, it waits)
+}
+// ---------- what has been landed on this device ----------
+const BOOK_KEY='tyc-book', LANDED={};
+function bookLoad(){ for(const k in LANDED)delete LANDED[k]; try{ const a=JSON.parse(localStorage.getItem(BOOK_KEY)||'[]'); if(Array.isArray(a))for(const n of a)if(typeof n==='string')LANDED[n]=true; }catch(_){} }
+function bookLand(name){ if(LANDED[name])return; LANDED[name]=true; try{ localStorage.setItem(BOOK_KEY,JSON.stringify(Object.keys(LANDED))); }catch(_){} }
+bookLoad();
+const GRAB_ORDER=['Melon','Indy','Nose','Tail'];
 function scoreTrick(t){
-  const parts=[]; let pts=50; const w2w=R.takeoffWake && wakeToWake(R.takeoffU,R.pos.x,boatZ-STERN_OFF-R.pos.z);
+  let pts=50, name='', grabbed=false, tweak=false; const wake=R.takeoffWake, w2w=wake && wakeToWake(R.takeoffU,R.pos.x,boatZ-STERN_OFF-R.pos.z);
   // a grab counts once the hand is on the board and pays for every second it stays there; the full tweak pays more
   let held=0;
-  for(const k of ['Melon','Indy','Nose','Tail']){ if(R.grabTop[k]<GRAB_CATCH)continue;
-    const tweaked=R.grabTop[k]>=GRAB_FULL; parts.push(tweaked?`Tweaked ${k}`:k); pts+=100+300*R.grabs[k]+(tweaked?150:0); held+=R.grabs[k]; }
-  const fs=((t.spin>0)!==R.switchStanceAtTakeoff)?'FS':'BS';
-  const sAbs=Math.abs(t.spin), sName=sAbs?`${fs} ${sAbs}`:'';
-  let rotName='';
-  if(t.flip<0){ rotName = t.flip<=-720?'Double Backroll': sAbs===0?'Backroll': sAbs===180?'Backroll to Blind': sAbs===360?'Mobe': sAbs===540?'Mobe 5':`Backroll ${sName}`; }
-  else if(t.flip>0){ rotName = t.flip>=720?'Double Front Roll': sAbs===0?'Front Roll': sAbs===180?'Scarecrow': sAbs===360?'Front Mobe':`Front Roll ${sName}`; }
-  if(t.roll<0){ const n = t.roll<=-720?'Double Tantrum': sAbs===0?'Tantrum': sAbs===180?'Tantrum to Blind': sAbs===360?'Whirlybird':`Tantrum ${sName}`; rotName=rotName?rotName+' '+n:n; }
-  else if(t.roll>0){ const n = t.roll>=720?'Double Front Flip': sAbs===0?'Front Flip':`Front Flip ${sName}`; rotName=rotName?rotName+' '+n:n; }
-  if(!rotName && sAbs)rotName=sName;
-  if(rotName)parts.push(rotName);
+  for(let i=0;i<4;i++){ const k=GRAB_ORDER[i]; if(R.grabTop[k]<GRAB_CATCH)continue;
+    const tweaked=R.grabTop[k]>=GRAB_FULL; name+=(name?' ':'')+(tweaked?`Tweaked ${k}`:k); pts+=100+300*R.grabs[k]+(tweaked?150:0); held+=R.grabs[k];
+    grabbed=true; tweak=tweak||tweaked; bookLand(k); }
+  const sw=R.takeoffSwitch, f=t.flip/360, r=t.roll/360, s=(sw?-1:1)*t.spin/180, sAbs=Math.abs(t.spin), plain=f===0&&r===0&&s===0&&!t.lay;
+  // the name: wake to wake, switch, the approach if it is not the usual one, any grabs, then the trick
+  const said=trickName(f,r,s,!!t.lay,sw,R.takeoffEdge,w2w?2:wake?1:0), base=NAMED.base, lead=said.slice(0,said.length-base.length);
+  name=plain&&grabbed?lead+name:lead+(name?name+' ':'')+base;
+  const key=name;   // what a line knows it by
+  if(w2w&&!(plain&&!grabbed))name='W2W '+name;
   pts += SPIN_PTS[sAbs]||0;
   pts += (Math.abs(t.flip)/360)*650 + (Math.abs(t.roll)/360)*650 + (t.flip&&t.roll?400:0);
+  if(t.lay)pts += RALEY_PTS + RALEY_STYLE*R.layHeld;
   pts += R.airT*120 + R.maxH*60;
-  if(parts.length===0)parts.push(w2w?'Wake to Wake':(R.takeoffWake?'Wake Jump':'Ollie'));
-  else if(w2w)parts.unshift('W2W');
   let mult=1, sub=[];
   if(w2w){mult*=1.5;sub.push('wake to wake ×1.5');}
   const err=Math.max(t.spinErr,t.flipErr,t.rollErr);
@@ -341,17 +494,24 @@ function scoreTrick(t){
   if(t.vn>5){mult*=0.85;sub.push('heavy landing ×0.85');}
   if(t.late){mult*=0.8;sub.push('late release ×0.8');}
   if(R.popped && R.takeoffWake){mult*=1.1;sub.push('popped the lip');}
-  sub.push(`${R.airT.toFixed(2)} s air · ${R.maxH.toFixed(1)} m${held?` · ${held.toFixed(2)} s grabbed`:''}`);
   pts=Math.round(pts*mult/10)*10;
-  SESSION.score+=pts; const name=parts.join(' ');
-  if(pts>SESSION.best){SESSION.best=pts;SESSION.bestName=name;}
-  showTrick(name,`+${pts.toLocaleString()}`,sub.join(' · '),false);
+  // the line: the same trick again inside one pays less, and the callout says what the line is worth so far
+  const paid=lineTrick(key,pts,true);
+  if(paid<pts)sub.push(`again ×${LINE.last}`);
+  if(LINE.links>1)sub.push(`line ×${LINE.mult}`);
+  sub.push(`${R.airT.toFixed(2)} s air · ${R.maxH.toFixed(1)} m${held?` · ${held.toFixed(2)} s grabbed`:''}${t.lay?` · ${R.layHeld.toFixed(2)} s laid out`:''}`);
+  SESSION.score+=paid;
+  if(paid>SESSION.best){SESSION.best=paid;SESSION.bestName=name;}
+  bookLand(base);
+  if(w2w)goalHit('w2w'); if(held>=GOAL_GRAB)goalHit('grab'); if(tweak)goalHit('tweak'); if(s!==0&&f===0&&r===0&&!t.lay)goalHit('spin'); if(f!==0||r!==0)goalHit('invert');
+  if(t.lay)goalHit('raley'); if(sw)goalHit('sw'); if(R.takeoffEdge<0&&wake)goalHit('toe'); if(paid>=GOAL_BIG)goalHit('big');
+  showTrick(name,`+${paid.toLocaleString()}`,sub.join(' · '),false);
   updateSessionHUD();
 }
 function bail(reason,fall,vel){
   ragStart(fall,vel||R.vel,reason); // the ragdoll takes over from the pose, with the rider's speed and spin
   R.grab.name=null; R.grab.t=0;
-  R.state='bail'; R.bailT=0; R.wet=1; boardClear(); R.reach=0; SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
+  R.state='bail'; R.bailT=0; R.wet=1; boardClear(); R.reach=0; R.layOn=R.layArm=false; lineFall(); SESSION.falls++; cam.trauma=Math.min(1,cam.trauma+0.6); R.tension=0; R.overload=0;
   sprayBurst(R.pos,40,1.0); if(AC)playSplash(1.0);
   showTrick(reason,'','No Risk, No Story. The boat\'s coming round.',true);
   updateSessionHUD();
