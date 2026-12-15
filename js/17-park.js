@@ -81,14 +81,16 @@ function parkContact(yaw){
   if(R.on<0){
     if(!on)return -1;
     if(PQ.h-R.pos.y>PARK_STEP){ parkFall(parkFeat(f),'Clipped'); return -9; }
-    R.on=f; return f;
+    R.on=f; parkEnter(f,false,0); return f;
   }
   if(!on){   // ran off its edge or end: a small step down is just riding, more than that is a drop
-    const drop=R.pos.y-w; R.on=-1;
+    const drop=R.pos.y-w;
     if(drop>PARK_DROP){ takeoff(0,false,true); return -9; }
+    parkExit(false); R.on=-1;
     return -1;
   }
-  R.on=f; return f;
+  if(f!==R.on){ parkExit(false); R.on=f; parkEnter(f,false,0); }
+  return f;
 }
 // the feature's friction against the way the rider goes (never past rest), and the pipe's roll off its round top
 function parkSlide(dt,sp){
@@ -100,6 +102,7 @@ function parkSlide(dt,sp){
 // Returns the feature to land on, -1 for none, -9 if it was a wall and the rider fell.
 function parkAirLand(hWater){
   const f=parkQ(_brd.x,_brd.z,R.travelYaw+R.spin*DEG,PQ);
+  if(f>=0&&_brd.y>PQ.h+0.15&&f!==FS.prevF)FS.over=f;   // flying over one (a gap, if it is not the one just left)
   if(f<0||PQ.h<=hWater+PARK_LOW||_brd.y>PQ.h||R.vel.y>=0||R.airT<=0.08)return -1;
   if(PARK.by>=PQ.h-0.08)return f;
   R.pos.copy(_brd); parkFall(parkFeat(f),'Clipped'); return -9;
@@ -144,3 +147,51 @@ function parkUpdate(){
   for(let i=0;i<PARK.copies.length;i++){ const k=k0+i, me=PARK.copies[i]; me.visible=PARK.on&&k>=0; me.position.z=k*PARK_PERIOD; }
 }
 parkBuild();
+
+// ---------- what a feature is worth ----------
+// The time on a feature is read as it goes (in line with it, square to it, a nose or tail pressed) and paid as the rider
+// leaves it: a 50-50, a boardslide, a lipslide, a nose or tail press. Slides are surface moves: they join a line that is
+// running, a transfer, a gap and a spin on or off are air moves and start one. A fall pays no slide. Said in the trick
+// callout the way the water's tricks are (js/11-game.js surfaceTrick, scoreTrick), and in the trick list (BOOK, 'Park').
+const FS={f:-1,t:0,line:0,square:0,nose:0,tail:0,slid:0,from:'end',side:0,across:0,prevF:-1,over:-1,exitName:'',exitT:-9};
+const PARK_PAY={'50-50':[120,'Straight down it'],'Boardslide':[160,'Square on it, the whole way'],'Lipslide':[220,'Across it from the side, nose first'],
+  'Nose Press':[180,'Weight over the nose'],'Tail Press':[180,'Weight over the tail']};
+const PARK_PTS={box:1,rail:1.5,pipe:1.8,kicker:0}, PARK_MIN=0.45;   // what a kind multiplies by, and the least time a slide counts
+function parkNoFeat(){ FS.f=-1; FS.t=0; FS.prevF=-1; FS.exitName=''; }
+// on: from 'end' (ridden up the ramp) or 'air' (down from above, with the sideways way it was going: side, + toward +d)
+function parkEnter(f,air,side){
+  FS.f=f; FS.t=FS.line=FS.square=FS.nose=FS.tail=FS.slid=FS.across=0; FS.from=air?'air':'end';
+  FS.side=air&&Math.abs(side)>0.3?Math.sign(side):0;   // got on from the side, going toward +d (1) or -d (-1)
+}
+function parkTrack(dt,yaw){
+  if(FS.f!==R.on)return;
+  const F=parkFeat(R.on), sp=Math.sin(yaw-F.yaw), a=sp*sp;
+  FS.t+=dt; if(a<0.25)FS.line+=dt; else if(a>0.75){ FS.square+=dt; FS.across+=(Math.sin(yaw)*F.cs-Math.cos(yaw)*F.sn)*dt; }   // across: which way the nose points over the width (+ toward +d)
+  if(Math.abs(R.press)>0.5){ if(R.press>0)FS.nose+=dt; else FS.tail+=dt; }
+  FS.slid+=Math.hypot(R.vel.x,R.vel.z)*dt;
+}
+function parkExit(air){
+  const f=FS.f; FS.prevF=f; FS.over=-1; if(f<0)return;
+  const F=parkFeat(f); FS.f=-1; FS.exitName=''; FS.exitT=simTime;
+  if(F.kind==='kicker'||FS.t<PARK_MIN)return;
+  const T=FS.t; let name=null;
+  if(FS.nose+FS.tail>=0.5*T)name=FS.nose>=FS.tail?'Nose Press':'Tail Press';
+  else if(FS.square>=0.5*T)name=FS.side!==0&&FS.across*FS.side>0?'Lipslide':'Boardslide';   // on from the side with the nose across the way it was going: a lipslide
+  else if(FS.line>=0.6*T)name='50-50';
+  if(!name)return;
+  const P=PARK_PAY[name], pts=Math.round((P[0]+10*FS.slid)*PARK_PTS[F.kind]/10)*10, full=(R.switchStance?'Switch ':'')+name;
+  if(air)FS.exitName=full;
+  surfaceTrick(full,pts,`${FS.slid.toFixed(0)} m down the ${F.kind} · ${P[1]}`,false,name,false);
+}
+// down on a feature from the air: where it came from, a transfer if it left another one, a gap if it flew over one
+function parkLandOn(lf,side){
+  const prev=FS.prevF, hop=FS.over;
+  parkEnter(lf,true,side);
+  if(hop>=0&&hop!==lf)surfaceTrick('Gap',PARK_GAP,`Over the ${parkFeat(hop).kind}`,true,'Gap',false);
+  if(prev>=0&&prev!==lf&&simTime-FS.exitT<2.5)surfaceTrick('Transfer',PARK_TRANSFER,`${parkFeat(prev).kind} to ${parkFeat(lf).kind}`,true,'Transfer',false);
+  FS.over=-1;
+}
+function parkLandWater(){
+  if(FS.over>=0)surfaceTrick('Gap',PARK_GAP,`Over the ${parkFeat(FS.over).kind}`,true,'Gap',false);
+  FS.over=-1; FS.prevF=-1;
+}

@@ -315,3 +315,4 @@ const PARK_SUPPORT=[0.05,0.30];   // how much of the board hangs past a feature'
 const PARK_CASE={kicker:5.5,box:6.5,rail:6.5,pipe:6.5};   // closing speed onto a feature (m/s) past which it is a fall
 const PARK_TOE=0.15;      // the lowest part of a ramp follows the water under it, so the toe is no step
 const PARK_LOW=0.004;     // a feature's top no higher than this over the water is not there
+const PARK_GAP=250, PARK_TRANSFER=300;   // points for a gap (over a feature, down beyond it) and a transfer (off one onto another)

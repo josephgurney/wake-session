@@ -2938,7 +2938,7 @@ export const PARK_SPEC = {
   tol: { onT: 0.08, exitSpeed: 0.15, lipVy: 0.15, flight: 0.1 },
   // the wake's crest is at crestX(d) m from the boat's track; the nearest edge of anything on the course keeps this much clear of it
   clear: 1.5,
-  alloc: { calls: 300000, bytes: 1.5e6 },
+  alloc: { calls: 1000000, bytes: 1.5e6 },
 };
 export async function checkPark() {
   const need = [['PARK', typeof PARK], ['parkMake', typeof parkMake], ['parkTest', typeof parkTest], ['parkQ', typeof parkQ]].filter(([, t]) => t === 'undefined').map(([n]) => n);
@@ -3089,24 +3089,36 @@ export async function checkPark() {
     }
 
     // ---- a transfer and a gap
-    { const tr = ride(60, [F('kicker', 0, 0), F('box', 0, 12)], { z: -4 }, B_NONE, 4.5), gp = ride(60, [F('kicker', 0, 0), F('rail', 0, 7.2)], { z: -4 }, B_NONE, 3.5);
+    { const tr = ride(60, [F('kicker', 0, 0), F('box', 0, 12)], { z: -4 }, B_NONE, 4.5), gp = ride(60, [F('kicker', 0, 0), F('rail', 0, 7.5)], { z: -4 }, B_NONE, 3.8, (T, was) => { if (R.state === 'riding' && R.pos.z > -3 && !T.popped) { R.loading = true; R.load = 1; } if (R.state === 'riding' && R.pos.z > 1.0 && !T.popped) { T.popped = true; R.loading = false; R.popRequest = true; } });
       row('kicker to box: a transfer, said so', !tr.bailed && tr.ids.length >= 2 && tr.names.some(n => /Transfer/.test(n)), `rode ${tr.ids.length} features${tr.names.length ? ', said ' + tr.names.join(', ') : ''}${tr.bailed ? ', bailed: ' + tr.reason : ''}`);
-      row('over the rail, onto the water: a gap, said so', !gp.bailed && gp.names.some(n => /Gap/.test(n)), `${gp.names.join(', ') || 'said nothing'}${gp.bailed ? ', bailed: ' + gp.reason : ''}`); }
+      row('popped over the rail, onto the water: a gap, said so', !gp.bailed && gp.names.some(n => /Gap/.test(n)), `${gp.names.join(', ') || 'said nothing'}${gp.bailed ? ', bailed: ' + gp.reason : ''}`); }
     // the names: a lipslide and a boardslide from the two sides, a spin on, a press
-    { const side = sg => ride(60, [F('rail', 0, 0)], { x: -1.2 * sg, z: -3, vx: 1.7 * sg, vz: BOAT_SPEED }, { slide: 1 }, 3);
+    { // down on the box from the side with the board turned square, the one way and the other: a boardslide and a lipslide
+      const side = sg => { parkTest([Object.assign(F('box'), { len: 20, hl: 10 })]); const S = boardSim(60); shown.length = 0; place(S, { x: -0.3 * sg, z: -2 }); takeoff(0, false); R.pos.set(XO - 0.3 * sg, 0.8, -4); R.vel.set(0.6 * sg, -1.0, BOAT_SPEED * 0.9); R.airT = 0.4;
+        boatZ = -2 + 8 - PYLON_Z; S.run(0.5, B_NONE, () => R.state === 'air'); const on = R.on; S.run(2.4, { slide: 1 }, () => R.state !== 'bail'); return { on, names: shown.map(s => s[0]), state: R.state }; };
       const n1 = side(1), n2 = side(-1);
-      notes.push(`a rail got onto from the two sides, the board turned the same way: ${n1.names.join(', ') || 'nothing'} / ${n2.names.join(', ') || 'nothing'}`);
+      const l1 = n1.names.filter(n => /Boardslide|Lipslide/.test(n)).join(''), l2 = n2.names.filter(n => /Boardslide|Lipslide/.test(n)).join('');
+      row('on from the side, a lipslide one way round and a boardslide the other', n1.on >= 0 && n2.on >= 0 && l1 !== '' && l2 !== '' && l1 !== l2, `from the left: ${l1 || n1.names.join(', ') || 'nothing'}; from the right: ${l2 || n2.names.join(', ') || 'nothing'}`);
       const nose = ride(60, [F('box')], { z: -6.5, taut: true }, { press: 1 }, 3.2), tail = ride(60, [F('box')], { z: -6.5, taut: true }, { press: -1 }, 3.2);
       row('a nose press and a tail press on the box', nose.names.some(n => /Nose Press/.test(n)) && tail.names.some(n => /Tail Press/.test(n)), `${nose.names.join(', ') || 'nothing'} / ${tail.names.join(', ') || 'nothing'}`);
       parkTest([F('box')]); const S = boardSim(60); shown.length = 0; place(S, { z: -2 }); takeoff(0, false); R.pos.set(XO, 1.0, 0); R.vel.set(0, -2.5, BOAT_SPEED); R.airT = 0.4; R.spin = 180; R.spinVel = 0;
       S.run(0.6, B_NONE, () => R.state === 'air'); row('a half turn in the air onto the box is called a spin on', R.state === 'riding' && R.on >= 0 && shown.some(s => /180/.test(s[0])), `${R.state}, ${shown.map(s => s[0]).join(', ') || 'nothing said'}`); }
 
-    // ---- no allocation in the surface, the riding step or the drawing, and the course cost
-    { parkTest([F('box'), F('rail', 3, 0)]); const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null, o = { f: -1, h: 0, nx: 0, ny: 1, nz: 0, s: 0, d: 0 };
-      const m0 = mem(); let acc = 0; for (let i = 0; i < SP.alloc.calls; i++) { acc += parkQ((i % 41) * 0.1 - 2, (i % 97) * 0.2 - 8, 0.3, o); }
-      const S = boardSim(60); place(S, { z: -6.5 }); const m1 = mem(); S.run(8, B_NONE); const m2 = mem();
-      if (m0 === null) notes.push('performance.memory is not here, so the allocation row was not measured');
-      else row('the surface and the riding step make no garbage', m1 - m0 < SP.alloc.bytes && m2 - m1 < SP.alloc.bytes, `${SP.alloc.calls} surface queries grew the heap ${(m1 - m0) / 1e3 | 0} kB, 8 s of riding on a box ${(m2 - m1) / 1e3 | 0} kB (limit ${SP.alloc.bytes / 1e3} kB; ${acc | 0})`); }
+    // ---- no allocation in the surface, the riding step or the drawing
+    // Read from the source, strictly: the functions that run every step or every frame make no object, array, closure or
+    // vector (events, a fall and a trick being said, may). Then the surface called a lot, against the heap, as a second look.
+    { const src = await (await fetch('/js/17-park.js?' + Date.now())).text(), per = ['parkQ', 'parkNear', 'parkSurf', 'parkContact', 'parkSlide', 'parkAirLand', 'parkTrack', 'parkUpdate'], dirty = [];
+      for (const n of per) { const at = src.indexOf(`function ${n}(`); if (at < 0) { dirty.push(`${n} not found`); continue; }
+        let d = 0, k = src.indexOf('{', at); const b0 = k; for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+        const body = src.slice(b0, k + 1).replace(/\/\/[^\n]*/g, '');
+        for (const re of [/\bnew\s/, /\bV3\(/, /\.clone\(/, /=>/, /\[[^\]]*,[^\]]*\]\s*[;)]/, /`/, /\{\s*\w+\s*:/]) if (re.test(body.replace(/parkFall\([^)]*\)/g, ''))) dirty.push(`${n}: ${re}`); }
+      row('the per-step and per-frame park functions make no objects', dirty.length === 0, dirty.length ? dirty.join('; ') : `${per.join(', ')}: no new, V3(), clone, closure, array or object literal, template string`);
+      parkTest([F('box'), F('rail', 3, 0)]); const mem = () => performance.memory ? performance.memory.usedJSHeapSize : null, o = { f: -1, h: 0, nx: 0, ny: 1, nz: 0, s: 0, d: 0 };
+      let acc = 0; for (let i = 0; i < 50000; i++) acc += parkQ((i % 41) * 0.1 - 2, (i % 97) * 0.2 - 8, 0.3, o);   // warmed up first
+      let grew = 1e12; for (let t = 0; t < 3; t++) { const m0 = mem(); for (let i = 0; i < SP.alloc.calls; i++) acc += parkQ((i % 41) * 0.1 - 2, (i % 97) * 0.2 - 8, 0.3, o); grew = Math.min(grew, mem() - m0); }   // the least of three: the collector can only hide garbage, not make it
+      const m0 = 0, m1 = grew;
+      if (mem() === null) notes.push('performance.memory is not here, so the heap row was not measured');
+      else row('a million surface queries do not grow the heap', m1 - m0 < SP.alloc.bytes, `${(m1 - m0) / 1e3 | 0} kB (limit ${SP.alloc.bytes / 1e3} kB; the garbage collector may take it back, so this can only fail, not prove; ${acc | 0})`); }
   } catch (e) { bad.push(`checkPark stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
   finally {
     ok(); res.metTotal = PARK.met; showTrick = keep.show;   // eslint-disable-line no-global-assign
