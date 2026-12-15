@@ -3607,3 +3607,94 @@ export async function checkClips() {
   }
   return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, notes, res };
 }
+
+// The replay screen at the window's size (js/19-replay.js, index.html #replay): three ways in, the timeline, the transport, the speeds,
+// the cameras, the cut, targets a thumb can hit, and nothing off the screen or over the rider. tools/check.mjs runs it at two sizes.
+export async function checkClipsScreen() {
+  if (typeof REPLAY === 'undefined' || typeof replayScreen !== 'function') return { bad: ['v0.17 Clips screen is missing: replayScreen (js/19-replay.js)'], n: 0, failed: 1, rows: [] };
+  const SP = CLIPS_SPEC, size = `${innerWidth}x${innerHeight}`, bad = [], rows = [], res = { size }, f2 = v => (+v).toFixed(2);
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { st: simTime, bz: boatZ, started, show: showTrick, session: { ...SESSION }, mode: cam.mode, gp: navigator.getGamepads, fx: lens.fx };
+  const ok = () => { for (const k in keys) keys[k] = false; }, wait = ms => new Promise(r => setTimeout(r, ms));
+  const bar = document.getElementById('replay'), $ = id => document.getElementById(id);
+  const ptr = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 11, bubbles: true, isPrimary: true }));
+  const shownBar = () => !bar.hidden && bar.getClientRects().length > 0;
+  try {
+    started = true; lens.fx = false; Math.random = Math.random;   // eslint-disable-line no-global-assign
+    boatZ = 0; simTime = 0; SESSION.score = 0; lineClear(); resetRider(); ok(); PARK.on = false; cam.mode = 3; cam.snap = true;
+    for (let i = 0; i < 150; i++) tick(1 / 60);
+    jump(1, 4); for (let i = 0; i < 240; i++) tick(1 / 60);
+    row('there is something to replay once the rider has ridden a while', REPLAY.n >= 120, `${REPLAY.n} frames`);
+    replayHud(true); const hb = $('replay-open');
+    row(`the HUD's Replay button is there and says what it is for (${size})`, !hb.hidden && hb.textContent === 'Replay that' && hb.getBoundingClientRect().height >= 0, `"${hb.textContent}", ${hb.hidden ? 'hidden' : 'shown'}`);
+    const opens = [], close = () => { if (REPLAY.on) $('rp-exit').click(); };
+    // 1: the button
+    hb.click(); opens.push(['the HUD button', REPLAY.on && shownBar() && paused]); close();
+    // 2: the key
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', bubbles: true })); opens.push(['the G key', REPLAY.on && shownBar() && paused]); close();
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG', key: 'g', bubbles: true }));
+    // 3: the pad's right stick press (a stub pad; the loop only looks while one is connected)
+    { const btn = n => Array.from({ length: 17 }, (_, i) => ({ pressed: i === n, value: i === n ? 1 : 0 })); let on = true;
+      navigator.getGamepads = () => [{ connected: true, buttons: btn(on ? 11 : -1), axes: [0, 0, 0, 0] }]; window.dispatchEvent(new Event('gamepadconnected'));
+      replayPad(); const via = REPLAY.on && shownBar(); on = false; replayPad(); close(); navigator.getGamepads = keep.gp; window.dispatchEvent(new Event('gamepaddisconnected')); opens.push(['the pad (right stick press)', via]); }
+    row(`it opens three ways: button, key, pad (${size})`, opens.every(o => o[1]), opens.map(o => `${o[0]}: ${o[1] ? 'opened' : 'did not'}`).join('; '));
+    // the screen itself
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', bubbles: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG', key: 'g', bubbles: true }));
+    await wait(30);
+    // targets and the screen's edges
+    { const small = [], off = [], bt = [...document.querySelectorAll('#replay button')];
+      for (const b of bt) { const q = b.getBoundingClientRect(); if (q.width < SP.target - 0.5 || q.height < SP.target - 0.5) small.push(`${b.id || b.textContent.trim()} ${q.width.toFixed(0)}x${q.height.toFixed(0)}`);
+        if (q.left < -0.5 || q.right > innerWidth + 0.5 || q.bottom > innerHeight + 0.5 || q.top < -0.5) off.push(b.id || b.textContent.trim()); }
+      const cq = $('rp-cap').getBoundingClientRect(); if (cq.right > innerWidth || cq.bottom > innerHeight) off.push('caption');
+      row(`every button on the bar is at least ${SP.target} px each way (${size})`, bt.length >= 12 && small.length === 0, small.length ? small.join('; ') : `${bt.length} buttons, the smallest ${Math.min(...bt.map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height))).toFixed(0)} px`);
+      row(`nothing is off the screen (${size})`, off.length === 0, off.length ? off.join(', ') : `the bar, its buttons and the caption are inside ${size}`);
+      const bq = bar.getBoundingClientRect(); res.barH = bq.height; res.rows = bar.querySelectorAll('#rp-line, #rp-row').length;
+      row(`the bar is a timeline row and a controls row, and leaves the picture clear above it (${size})`, bq.height <= innerHeight * 0.34, `${bq.height.toFixed(0)} px of ${innerHeight}`);
+      // the rider is above the bar, in the picture
+      const worst = []; const pts = [RIG.bones.pelvis, RIG.bones.head, board], v = new THREE.Vector3(); camera.updateMatrixWorld(); scene.updateMatrixWorld(true);
+      for (const o of pts) { o.getWorldPosition(v); v.project(camera); const y = (1 - v.y) / 2 * innerHeight, x = (v.x + 1) / 2 * innerWidth; if (y > bq.top - 8 || y < 0 || x < 0 || x > innerWidth) worst.push(`${o.name || 'board'} at ${x.toFixed(0)},${y.toFixed(0)}`); }
+      row(`the rider is in the picture above the bar (${size})`, worst.length === 0, worst.length ? worst.join('; ') + `, the bar starts at ${bq.top.toFixed(0)}` : `hips, head and board are all above y ${bq.top.toFixed(0)}`); }
+    // scrub, step, play, speeds, cameras
+    { const tr = $('rp-track').getBoundingClientRect(), mid = tr.left + tr.width * 0.5, y = tr.top + 3, t0 = REPLAY.t0, span = REPLAY.t1 - REPLAY.t0;
+      ptr($('rp-line'), 'pointerdown', mid, y); ptr($('rp-line'), 'pointermove', mid, y); ptr($('rp-line'), 'pointerup', mid, y);
+      const at = (REPLAY.t - t0) / span; row(`a tap on the timeline puts the playhead there, paused (${size})`, Math.abs(at - 0.5) < 0.03 && !REPLAY.playing, `at ${f2(at)} of the recording`);
+      ptr($('rp-head'), 'pointerdown', mid, y); ptr($('rp-head'), 'pointermove', tr.left + tr.width * 0.25, y); ptr($('rp-head'), 'pointerup', tr.left + tr.width * 0.25, y);
+      const at2 = (REPLAY.t - t0) / span; row(`dragging the playhead scrubs (${size})`, Math.abs(at2 - 0.25) < 0.03, `at ${f2(at2)}`);
+      const tt = REPLAY.t; $('rp-fwd').click(); const d1 = REPLAY.t - tt; $('rp-back').click(); $('rp-back').click(); const d2 = REPLAY.t - tt;
+      row(`step buttons go a frame each way (${size})`, Math.abs(d1 - 1 / 60) < 1e-6 && Math.abs(d2 + 1 / 60) < 1e-6, `${(d1 * 1000).toFixed(1)} ms on, ${(d2 * 1000).toFixed(1)} ms back`);
+      $('rp-play').click(); const pl = REPLAY.playing; for (let i = 0; i < 30; i++) tick(1 / 60); const moved = REPLAY.t - (tt - 1 / 60); $('rp-play').click();
+      row(`play runs it and pause holds it (${size})`, pl && !REPLAY.playing && Math.abs(moved - 0.5) < 0.06, `half a second of ticks moved it ${f2(moved)} s`);
+      const sp = []; for (const b of bar.querySelectorAll('[data-speed]')) { b.click(); sp.push(`${b.dataset.speed}:${REPLAY.speed}:${b.getAttribute('aria-pressed')}`); }
+      row(`the speed buttons set 1x, 0.5x and 0.25x and show which (${size})`, sp.join(' ') === '1:1:true 0.5:0.5:true 0.25:0.25:true', sp.join(' '));
+      const seen = [], lab = []; for (let i = 0; i < CAMS.length + 2; i++) { seen.push(REPLAY.cam); lab.push($('rp-cam').textContent); $('rp-cam').click(); }
+      const uniq = new Set(seen); row(`the camera button goes through all five and the free one, and back (${size})`, uniq.size === CAMS.length + 1 && seen[0] === seen[CAMS.length + 1], `${[...uniq].join(',')}; labels ${lab.slice(0, CAMS.length + 1).join(' / ')}`);
+      while (REPLAY.cam !== -1) $('rp-cam').click();
+      const y0 = REPLAY_CAM.yaw; ptr(canvas, 'pointerdown', 300, 200); ptr(canvas, 'pointermove', 360, 200); ptr(canvas, 'pointerup', 360, 200);
+      row(`dragging the picture turns the free camera (${size})`, Math.abs(REPLAY_CAM.yaw - y0) > 0.2, `the camera went round ${f2(REPLAY_CAM.yaw - y0)} rad`);
+      while (REPLAY.cam !== 3) $('rp-cam').click(); }
+    // the cut: handles keep it between 2 and 15 s, inside what is recorded
+    { const tr = $('rp-track').getBoundingClientRect(), y = tr.top + 3, ha = $('rp-ha'), hb = $('rp-hb'), span = REPLAY.t1 - REPLAY.t0, X = f => tr.left + tr.width * f;
+      const drag = (el, to) => { const q = el.getBoundingClientRect(); const x0 = q.left + q.width / 2; ptr(el, 'pointerdown', x0, y); ptr(el, 'pointermove', to, y); ptr(el, 'pointerup', to, y); };
+      drag(ha, X(1.2)); const a1 = REPLAY.b - REPLAY.a; drag(ha, X(-0.2)); const a2 = REPLAY.b - REPLAY.a, a3 = REPLAY.a >= REPLAY.t0 - 1e-9;
+      drag(hb, X(-0.2)); const b1 = REPLAY.b - REPLAY.a; drag(hb, X(1.2)); const b2 = REPLAY.b - REPLAY.a, b3 = REPLAY.b <= REPLAY.t1 + 1e-9;
+      const [lo, hi] = SP.trim, eq = (v, w) => Math.abs(v - w) < 0.02;
+      row(`the cut handles keep a clip between ${lo} and ${hi} s, inside the recording (${size})`, eq(a1, lo) && a2 <= hi + 0.02 && a3 && eq(b1, lo) && b2 <= hi + 0.02 && b3 && span > hi, `pushed together: ${f2(a1)} s and ${f2(b1)} s; pulled apart: ${f2(a2)} s and ${f2(b2)} s`);
+      ha.focus(); const k0 = REPLAY.a; ha.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); const kd = REPLAY.a - k0;
+      row(`the cut handles move with the arrow keys (${size})`, kd > 0.05 && kd < 0.15 || REPLAY.b - REPLAY.a <= lo + 0.02, `${(kd * 1000).toFixed(0)} ms a press`); }
+    // what the game does behind it
+    { const sc = SESSION.score, rt = REPLAY.rt, n = REPLAY.n; $('rp-play').click(); for (let i = 0; i < 60; i++) tick(1 / 60);
+      row(`the game is paused behind it: nothing scores or records (${size})`, paused && SESSION.score === sc && REPLAY.rt === rt && REPLAY.n === n && document.body.classList.contains('replaying'), `paused ${paused}, score ${sc} to ${SESSION.score}, ${REPLAY.n - n} frames added`); }
+    // Back to the water
+    $('rp-exit').click(); await wait(20);
+    row(`Back to the water closes it and the game goes on (${size})`, !REPLAY.on && !paused && bar.hidden && !document.body.classList.contains('replaying') && (camera.view === null || !camera.view.enabled) && $('replay-open').textContent === 'Replay', `on ${REPLAY.on}, paused ${paused}, bar ${bar.hidden ? 'hidden' : 'shown'}, view offset ${camera.view === null || !camera.view.enabled ? 'cleared' : 'left on'}`);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', bubbles: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG', key: 'g', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+    row(`Esc goes back too, and nothing is left held (${size})`, !REPLAY.on && !Object.values(keys).some(Boolean), `on ${REPLAY.on}`);
+  } catch (e) { bad.push(`checkClipsScreen stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    try { if (REPLAY.on) replayExit(); } catch (_) { /* nothing to close */ }
+    navigator.getGamepads = keep.gp; started = keep.started; showTrick = keep.show; lens.fx = keep.fx; Object.assign(SESSION, keep.session); updateSessionHUD(); ok();   // eslint-disable-line no-global-assign
+    boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true; updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, rows, res };
+}

@@ -93,6 +93,7 @@ function replayEvent(kind,a,b,name,pts,sub,bail){
   if(!REPLAY.rec)return;
   const i=RPV.h; RPV.h=i+1===RP_EV?0:i+1; if(RPV.n<RP_EV)RPV.n++;
   RPV.T[i]=REPLAY.rt; RPV.K[i]=kind; RPV.A[i]=a; RPV.B[i]=b; RPV.N[i]=name||''; RPV.P[i]=pts||''; RPV.U[i]=sub||''; RPV.X[i]=bail?1:0;
+  if(kind===RPV_TRICK&&typeof replayHud==='function')replayHud(true);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -257,7 +258,7 @@ function replaySeek(t){
 // one frame of the loop while the screen is open: the playhead moves at the speed asked, the picture and the camera follow
 function replayFrame(dt){
   if(REPLAY.playing){ REPLAY.t+=dt*REPLAY.speed; if(REPLAY.t>=REPLAY.t1){ REPLAY.t=REPLAY.t1; REPLAY.playing=false; } }
-  replayShow(REPLAY.t); updateCamera(dt,false); djUpdate(dt);
+  replayShow(REPLAY.t); updateCamera(dt,false); djUpdate(dt); replayUI();
 }
 // one recorded frame on (1) or back (-1)
 function replayStep(dir){
@@ -268,3 +269,163 @@ function replayStep(dir){
 function replayCam(i){
   REPLAY.cam=i; REPLAY_CAM.on=i<0; if(i>=0)cam.mode=i; cam.snap=true; replaySeek(REPLAY.t);
 }
+// ---------------------------------------------------------------------------------------------------------------------
+// The clip's default cut: the last trick or line, with a second either side; or, with none, the last five seconds. A line
+// is walked back to where it began and its first trick to where that left the water; a fall takes the few seconds before.
+function replayTrimDefault(){
+  const P=RPB, n=REPLAY.n; let a=REPLAY.t1-5, b=REPLAY.t1;
+  if(n>1){
+    let ev=-1; for(let j=0;j<RPV.n;j++){ const i=(RPV.h-1-j+RP_EV)%RP_EV; if(RPV.K[i]!==RPV_TRICK||RPV.T[i]<REPLAY.t0)continue; if(RPV.X[i]||RPV.P[i]!==''){ ev=i; break; } }
+    if(ev>=0){
+      const te=RPV.T[ev]; rpFind(te); let j=RPS.k, k0=j;
+      const link=idx=>P.F[((REPLAY.head+idx)%RP_CAP)*P.FS+P.oS+1], st=idx=>P.F[((REPLAY.head+idx)%RP_CAP)*P.FS+P.oQ-1], onF=idx=>P.F[((REPLAY.head+idx)%RP_CAP)*P.FS+6+RPK.indexOf('on')];
+      if(RPV.X[ev]){ while(j>0&&te-P.T[(REPLAY.head+j)%RP_CAP]<4)j--; a=P.T[(REPLAY.head+j)%RP_CAP]; b=te+2; }
+      else {
+        while(j>0&&link(j-1)>0&&te-P.T[(REPLAY.head+j-1)%RP_CAP]<14)j--;       // back to where the line began
+        while(j>0&&(st(j-1)!==0||onF(j-1)>=0)&&te-P.T[(REPLAY.head+j-1)%RP_CAP]<14)j--;   // and its first trick to where it left the water
+        a=P.T[(REPLAY.head+j)%RP_CAP]; let e=k0; while(e<n-1&&link(e)>0)e++; b=Math.max(te,P.T[(REPLAY.head+e)%RP_CAP]);
+      }
+      a-=1; b+=1;
+    }
+  }
+  a=Math.max(REPLAY.t0,a); b=Math.min(REPLAY.t1,b);
+  if(b-a>15)a=b-15; if(b-a<2){ const m=(a+b)/2; a=m-1; b=m+1; if(a<REPLAY.t0){ a=REPLAY.t0; b=a+2; } if(b>REPLAY.t1){ b=REPLAY.t1; a=b-2; } }
+  REPLAY.a=a; REPLAY.b=b;
+}
+// the cut handles keep a clip between 2 and 15 s, inside what is recorded
+function replayTrim(a,b,moved){
+  const lo=REPLAY.t0, hi=REPLAY.t1;
+  if(moved==='a'){ a=Math.max(lo,Math.min(a,b-2)); if(b-a>15)a=b-15; }
+  else if(moved==='b'){ b=Math.min(hi,Math.max(b,a+2)); if(b-a>15)b=a+15; }
+  REPLAY.a=a; REPLAY.b=b;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The screen. A bar along the bottom; the picture is lifted so the rider stays clear above it.
+const RPU={ bar:document.getElementById('replay'), cap:document.getElementById('rp-cap'), time:document.getElementById('rp-time'), note:document.getElementById('rp-note'), line:document.getElementById('rp-line'),
+  track:document.getElementById('rp-track'), sel:document.getElementById('rp-sel'), marks:document.getElementById('rp-marks'), ha:document.getElementById('rp-ha'), hb:document.getElementById('rp-hb'),
+  head:document.getElementById('rp-head'), cam:document.getElementById('rp-cam'), play:document.getElementById('rp-play'), open:document.getElementById('replay-open'), last:{ f:-1, a:-1, b:-1 }, hot:0, drag:null, pad:new Uint8Array(16), ticks:[], seq:[] };
+const RPU_CAMS=()=>{ if(!RPU.seq.length){ for(const i of CAM_ORDER)RPU.seq.push(i); RPU.seq.push(-1); } return RPU.seq; };
+function rpPct(t){ return Math.max(0,Math.min(100,(t-REPLAY.t0)/Math.max(1e-6,REPLAY.t1-REPLAY.t0)*100)); }
+function rpFmt(t){ t=Math.max(0,t); const m=Math.floor(t/60); return m+':'+(t%60<10?'0':'')+(t%60).toFixed(1); }
+function rpPlace(el,t,v){ const p=rpPct(t); if(el._p!==p){ el._p=p; el.style.left=p+'%'; } el.setAttribute('aria-valuenow',(t-REPLAY.t0).toFixed(1)); if(v)el.setAttribute('aria-valuetext',v); }
+// what the bar shows: the playhead, the cut, the time and the length of the clip
+function replayUI(){
+  if(!REPLAY.on)return;
+  const U=RPU, f=rpPct(REPLAY.t), L=U.last;
+  if(f!==L.f){ L.f=f; U.head.style.left=f+'%'; U.head.setAttribute('aria-valuenow',(REPLAY.t-REPLAY.t0).toFixed(1)); U.time.textContent=rpFmt(REPLAY.t-REPLAY.t0)+' of '+rpFmt(REPLAY.t1-REPLAY.t0)+' · clip '+(REPLAY.b-REPLAY.a).toFixed(1)+' s'; }
+  if(REPLAY.a!==L.a||REPLAY.b!==L.b){ L.a=REPLAY.a; L.b=REPLAY.b; const pa=rpPct(REPLAY.a), pb=rpPct(REPLAY.b);
+    U.ha.style.left=pa+'%'; U.hb.style.left=pb+'%'; U.sel.style.left=pa+'%'; U.sel.style.width=(pb-pa)+'%';
+    U.ha.setAttribute('aria-valuenow',(REPLAY.a-REPLAY.t0).toFixed(1)); U.hb.setAttribute('aria-valuenow',(REPLAY.b-REPLAY.t0).toFixed(1)); L.f=-1;
+    U.time.textContent=rpFmt(REPLAY.t-REPLAY.t0)+' of '+rpFmt(REPLAY.t1-REPLAY.t0)+' · clip '+(REPLAY.b-REPLAY.a).toFixed(1)+' s'; }
+  const label=REPLAY.playing?'❚❚':'▶'; if(U.play.textContent!==label){ U.play.textContent=label; U.play.setAttribute('aria-label',REPLAY.playing?'Pause':'Play'); }
+}
+function replayCamLabel(){ const i=REPLAY.cam, name=i<0?REPLAY_CAM.name:CAMS[i].name; RPU.cam.textContent=name; RPU.cam.setAttribute('aria-label','Camera: '+name+'. Tap for the next one'); }
+// the pictures sit above the bar: the view is shifted up by half its height
+function replayFit(){
+  if(!REPLAY.on)return; const h=Math.round(RPU.bar.getBoundingClientRect().height);
+  camera.setViewOffset(innerWidth,innerHeight,0,Math.round(h/2),innerWidth,innerHeight); camera.updateProjectionMatrix();
+}
+function replayNote(msg){ RPU.note.textContent=msg||''; RPU.note.hidden=!msg; }
+// opens the screen from the game: the three ways in (the button, G, the pad's right stick press) all come here
+function replayScreen(){
+  if(REPLAY.on||!started||paused||REPLAY.n<120||typeof CLIP!=='undefined'&&CLIP.busy||document.querySelector('dialog[open]'))return false;
+  for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; R.popRequest=false;
+  touch.steer=touch.flip=touch.roll=0; for(const k in touch.grab)touch.grab[k]=false; flickLetGo();
+  replayTrimDefault(); if(!replayOpen(REPLAY.a))return false;
+  el.fade.style.opacity='0';
+  document.body.classList.add('replaying'); RPU.bar.hidden=false; RPU.cap.hidden=false; replayNote(typeof CLIP!=='undefined'&&CLIP.note?CLIP.note:'');
+  RPU.last.f=RPU.last.a=RPU.last.b=-1; rpMarks(); replayCamLabel(); replayFit();
+  for(const b of RPU.bar.querySelectorAll('[data-speed]'))b.setAttribute('aria-pressed',b.dataset.speed==='1'?'true':'false');
+  replayPlay(true); replayUI(); RPU.play.focus({preventScroll:true});
+  return true;
+}
+function replayExit(){
+  if(!REPLAY.on)return;
+  if(typeof clipCancel==='function')clipCancel();
+  camera.clearViewOffset(); camera.updateProjectionMatrix();
+  RPU.bar.hidden=true; RPU.cap.hidden=true; document.body.classList.remove('replaying'); RPU.drag=null;
+  for(const k in keys)keys[k]=false;
+  replayClose(); RPU.open.classList.remove('hot'); RPU.open.textContent='Replay'; canvas.focus();
+}
+function replayPlay(on){ if(on&&REPLAY.t>=REPLAY.t1-1/RP_HZ)replaySeek(REPLAY.a); REPLAY.playing=on; replayUI(); }
+function replaySpeed(v){ REPLAY.speed=v; for(const b of RPU.bar.querySelectorAll('[data-speed]'))b.setAttribute('aria-pressed',+b.dataset.speed===v?'true':'false'); }
+function replayNextCam(){ const s=RPU_CAMS(), i=s.indexOf(REPLAY.cam); replayCam(s[(i+1)%s.length]); replayCamLabel(); }
+// callouts on the timeline, so you can see where the tricks were
+function rpMarks(){
+  const M=RPU.marks; let k=0;
+  for(let j=0;j<RPV.n;j++){ const i=(RPV.h-RPV.n+j+RP_EV)%RP_EV; if(RPV.K[i]!==RPV_TRICK||RPV.T[i]<REPLAY.t0||RPV.T[i]>REPLAY.t1)continue;
+    let m=RPU.ticks[k]; if(!m){ m=document.createElement('i'); M.appendChild(m); RPU.ticks.push(m); } m.hidden=false; m.style.left=rpPct(RPV.T[i])+'%'; m.title=RPV.N[i]; k++; }
+  for(;k<RPU.ticks.length;k++)RPU.ticks[k].hidden=true;
+}
+// the hud's Replay button: there once there is something to see, and it says what it is for after a trick or a fall
+function replayHud(hot){
+  const b=RPU.open, ok=started&&REPLAY.n>=120&&!REPLAY.on; if(b.hidden===ok)b.hidden=!ok;
+  if(hot&&ok){ b.textContent='Replay that'; b.classList.add('hot'); clearTimeout(RPU.hot); RPU.hot=setTimeout(()=>{ b.textContent='Replay'; b.classList.remove('hot'); },6000); }
+}
+setInterval(replayHud,1000);
+RPU.open.addEventListener('click',()=>{ replayScreen(); });
+const rpTimeAt=(e)=>{ const r=RPU.track.getBoundingClientRect(); return REPLAY.t0+Math.max(0,Math.min(1,(e.clientX-r.left)/Math.max(1,r.width)))*(REPLAY.t1-REPLAY.t0); };
+function rpDrag(which,e){ RPU.drag=which; try{ e.target.setPointerCapture(e.pointerId); }catch(_){} replayPlay(false); }
+function rpMove(e){
+  const w=RPU.drag; if(!w)return; const t=rpTimeAt(e);
+  if(w==='head')replaySeek(t); else { if(w==='a')replayTrim(t,REPLAY.b,'a'); else replayTrim(REPLAY.a,t,'b'); replaySeek(w==='a'?REPLAY.a:REPLAY.b); }
+  replayUI();
+}
+for(const [el,w] of [[RPU.ha,'a'],[RPU.hb,'b'],[RPU.head,'head']]){
+  el.addEventListener('pointerdown',e=>{ e.preventDefault(); e.stopPropagation(); rpDrag(w,e); });
+  el.addEventListener('pointermove',rpMove); el.addEventListener('pointerup',e=>{ RPU.drag=null; });
+  el.addEventListener('pointercancel',()=>{ RPU.drag=null; });
+  el.addEventListener('keydown',e=>{ const big=e.shiftKey?1:0.1; let d=0; if(e.key==='ArrowLeft'||e.key==='ArrowDown')d=-big; else if(e.key==='ArrowRight'||e.key==='ArrowUp')d=big; else return;
+    e.preventDefault(); e.stopPropagation(); replayPlay(false);
+    if(w==='head')replaySeek(REPLAY.t+d); else { if(w==='a')replayTrim(REPLAY.a+d,REPLAY.b,'a'); else replayTrim(REPLAY.a,REPLAY.b+d,'b'); replaySeek(w==='a'?REPLAY.a:REPLAY.b); } replayUI(); });
+}
+RPU.line.addEventListener('pointerdown',e=>{ if(e.target!==RPU.line&&e.target!==RPU.track&&e.target!==RPU.sel)return; e.preventDefault(); try{ RPU.line.setPointerCapture(e.pointerId); }catch(_){} RPU.drag='head'; replayPlay(false); replaySeek(rpTimeAt(e)); replayUI(); });
+RPU.line.addEventListener('pointermove',rpMove); RPU.line.addEventListener('pointerup',()=>{ RPU.drag=null; });
+document.getElementById('rp-exit').addEventListener('click',replayExit);
+RPU.play.addEventListener('click',()=>replayPlay(!REPLAY.playing));
+document.getElementById('rp-back').addEventListener('click',()=>{ replayStep(-1); replayUI(); });
+document.getElementById('rp-fwd').addEventListener('click',()=>{ replayStep(1); replayUI(); });
+RPU.cam.addEventListener('click',replayNextCam);
+for(const b of RPU.bar.querySelectorAll('[data-speed]'))b.addEventListener('click',()=>replaySpeed(+b.dataset.speed));
+// the free camera: drag the picture to look round, the wheel or a pinch to come in and out
+{ const pts=new Map(); let pinch=0;
+  canvas.addEventListener('pointerdown',e=>{ if(!REPLAY.on||REPLAY.cam>=0)return; pts.set(e.pointerId,e); try{ canvas.setPointerCapture(e.pointerId); }catch(_){} pinch=0; });
+  canvas.addEventListener('pointermove',e=>{ if(!REPLAY.on||!pts.has(e.pointerId))return; const p=pts.get(e.pointerId);
+    if(pts.size===1){ REPLAY_CAM.yaw-=(e.clientX-p.clientX)*0.008; REPLAY_CAM.pitch=Math.max(-0.2,Math.min(1.4,REPLAY_CAM.pitch+(e.clientY-p.clientY)*0.006)); }
+    pts.set(e.pointerId,e);
+    if(pts.size===2){ const it=pts.values(), a=it.next().value, b=it.next().value, d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY); if(pinch>0)REPLAY_CAM.dist=Math.max(2,Math.min(14,REPLAY_CAM.dist*pinch/d)); pinch=d; }
+    if(!REPLAY.playing)replaySeek(REPLAY.t); });
+  const up=e=>{ pts.delete(e.pointerId); pinch=0; }; canvas.addEventListener('pointerup',up); canvas.addEventListener('pointercancel',up);
+  canvas.addEventListener('wheel',e=>{ if(!REPLAY.on||REPLAY.cam>=0)return; e.preventDefault(); REPLAY_CAM.dist=Math.max(2,Math.min(14,REPLAY_CAM.dist*Math.exp(e.deltaY*0.001))); if(!REPLAY.playing)replaySeek(REPLAY.t); },{passive:false}); }
+// keys: G opens it from the water; in it, Space plays and pauses, the arrows go a frame (Shift: ten), 1 2 3 are the speeds, C or V the next camera, G, B or Esc go back
+addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if(!REPLAY.on){ if(e.code==='KeyG'&&!e.repeat&&replayScreen()){ e.preventDefault(); e.stopImmediatePropagation(); } return; }
+  const onBtn=e.target&&e.target.closest&&e.target.closest('button'), thumb=e.target&&e.target.classList&&e.target.classList.contains('rp-thumb');
+  let used=true;
+  if(e.code==='Escape'||e.code==='KeyG'||e.code==='KeyB')replayExit();
+  else if(e.code==='Space'||e.code==='Enter'){ if(onBtn){ used=false; } else replayPlay(!REPLAY.playing); }
+  else if(thumb)used=false;
+  else if(e.code==='ArrowLeft'||e.code==='ArrowRight'){ const d=(e.code==='ArrowLeft'?-1:1)*(e.shiftKey?10:1); replayPlay(false); replayStep(d); replayUI(); }
+  else if(e.code==='Digit1')replaySpeed(1); else if(e.code==='Digit2')replaySpeed(0.5); else if(e.code==='Digit3')replaySpeed(0.25);
+  else if(e.code==='KeyC'||e.code==='KeyV')replayNextCam();
+  else if(e.code==='Tab')used=false;
+  else used=true;   // nothing else reaches the game while the screen is up
+  if(used)e.preventDefault();
+  if(e.code!=='Tab'&&!thumb)e.stopImmediatePropagation();   // a button still gets its click from Space; a handle its own arrow keys
+},true);
+addEventListener('keyup',e=>{ if(REPLAY.on&&e.code!=='Tab')e.stopImmediatePropagation(); },true);
+addEventListener('resize',()=>{ if(REPLAY.on)replayFit(); });
+// a gamepad: the right stick's press opens it and shuts it; A plays and pauses, B goes back, the bumpers step, X is the speed, Y the camera. Only looked at while one is plugged in.
+let rpPads=0; addEventListener('gamepadconnected',()=>{ rpPads++; }); addEventListener('gamepaddisconnected',()=>{ rpPads=Math.max(0,rpPads-1); });
+function replayPad(){
+  if(!rpPads)return; const gps=navigator.getGamepads(); let gp=null; for(let i=0;i<gps.length;i++){ if(gps[i]&&gps[i].connected){ gp=gps[i]; break; } } if(!gp)return;
+  const P=RPU.pad, now=i=>!!(gp.buttons[i]&&(gp.buttons[i].pressed||gp.buttons[i].value>0.5)), edge=i=>{ const v=now(i); const r=v&&!P[i]; P[i]=v?1:0; return r; };
+  if(edge(11)){ if(REPLAY.on)replayExit(); else replayScreen(); }
+  if(!REPLAY.on){ for(const i of [0,1,2,3,4,5])edge(i); return; }
+  if(edge(0))replayPlay(!REPLAY.playing); if(edge(1))replayExit(); if(edge(4)){ replayPlay(false); replayStep(-1); replayUI(); } if(edge(5)){ replayPlay(false); replayStep(1); replayUI(); }
+  if(edge(2))replaySpeed(REPLAY.speed===1?0.5:REPLAY.speed===0.5?0.25:1); if(edge(3))replayNextCam();
+  const x=gp.axes[0]||0; if(Math.abs(x)>0.25&&!REPLAY.playing){ replaySeek(REPLAY.t+x*0.05); replayUI(); }
+}
+(function padLoop(){ requestAnimationFrame(padLoop); replayPad(); })();
