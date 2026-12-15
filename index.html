@@ -135,6 +135,12 @@ body:not(.numbers) .num{display:none!important}
 .card h1{font-family:var(--display);font-weight:800;font-size:clamp(44px,9vw,84px);line-height:.92;margin:0;letter-spacing:.01em;text-transform:uppercase}
 .card h1 em{font-style:normal;color:var(--accent);white-space:nowrap}
 .card .tagline{font-family:var(--display);font-weight:800;font-size:clamp(18px,3vw,24px);letter-spacing:.04em;text-transform:uppercase;color:var(--pink);margin-top:8px}
+/* today's challenge on the start card (v0.17; js/21-daily.js) */
+.card .daily{margin:10px auto 0;padding:7px 12px;max-width:100%;box-sizing:border-box;border-radius:8px;background:rgba(255,237,0,.08);border:1px solid rgba(255,237,0,.38);display:flex;flex-wrap:wrap;gap:1px 10px;justify-content:center;align-items:baseline;font-size:14px;line-height:1.3;text-align:center}
+.card .daily b{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.card .daily em{font-style:normal;font-size:12px;color:var(--ink-dim)}
+.card .daily.done{background:rgba(255,237,0,.16);border-color:var(--accent)}
+.card .daily.done b::before{content:"\2713  "}
 .card p{margin:10px 0 0;color:var(--ink-dim);line-height:1.55;max-width:60ch}
 .card .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;margin-top:14px;font-size:13px}
 .card .grid div{display:flex;justify-content:space-between;gap:10px;align-items:center;min-width:0}
@@ -283,6 +289,52 @@ body.touch #settings .kbd-only{display:none}
 #rider .acts button{box-sizing:border-box;min-height:44px;width:100%;font-family:var(--display);font-weight:700;font-size:17px;letter-spacing:.06em;text-transform:uppercase;background:rgba(255,255,255,.08);color:var(--ink);border:1px solid rgba(255,255,255,.22);border-radius:6px;cursor:pointer;touch-action:manipulation}
 #rider .acts .done{background:var(--accent);color:var(--navy);border:0;font-weight:800;font-size:20px}
 body.riderscreen #hud,body.riderscreen #touch{visibility:hidden}
+/* the Replay screen (v0.17; js/19-replay.js): the picture stays clear above a bar along the bottom (the timeline across it, the
+   transport in the middle, cameras and speed to the left, Photo, Make a clip and Back to the water to the right) */
+body.replaying #replay-open,body.replaying #hud,body.replaying #touch,body.replaying #trick,body.replaying #camtag,body.replaying #controls,body.replaying #bug{visibility:hidden}
+#replay{position:fixed;left:0;right:0;bottom:0;z-index:8;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding:4px max(12px,var(--safe-r)) calc(8px + var(--safe-b)) max(12px,var(--safe-l));color:var(--ink);background:rgba(31,27,72,.93);border-top:1px solid var(--glass-edge);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);touch-action:none}
+#replay[hidden],#rp-cap[hidden],#rp-prog[hidden]{display:none}
+#rp-line{position:relative;height:44px;flex:none;touch-action:none;cursor:pointer}
+#rp-track{position:absolute;left:22px;right:22px;top:19px;height:6px;border-radius:3px;background:rgba(255,255,255,.2)}
+#rp-sel{position:absolute;top:-5px;height:16px;border-radius:4px;background:rgba(255,237,0,.3);box-shadow:inset 0 0 0 2px var(--accent)}
+#rp-marks i{position:absolute;top:-3px;width:3px;height:12px;margin-left:-1px;border-radius:2px;background:var(--pink)}
+.rp-thumb{position:absolute;top:-19px;width:44px;height:44px;margin:0 0 0 -22px;padding:0;border:0;background:transparent;touch-action:none;cursor:ew-resize}
+.rp-thumb::after{content:"";position:absolute;top:6px;left:18px;width:8px;height:32px;border-radius:4px;background:var(--accent);box-shadow:0 0 0 2px var(--navy)}
+#rp-head::after{left:20px;width:4px;background:#fff}
+#rp-head{cursor:grab}
+.rp-thumb:focus-visible{outline:3px solid #fff;outline-offset:-6px;border-radius:6px}
+#rp-row{display:flex;align-items:center;gap:8px;flex:none}
+.rp-grp{display:flex;align-items:center;gap:6px}
+#rp-row .gap{flex:1;min-width:6px}
+#replay .rb{box-sizing:border-box;min-width:44px;height:44px;padding:0 12px;font-family:var(--display);font-weight:700;font-size:17px;line-height:1;letter-spacing:.06em;text-transform:uppercase;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-radius:6px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;white-space:nowrap}
+#replay .rb:hover{background:rgba(255,255,255,.18)}
+#replay .rb[aria-pressed=true]{background:var(--accent);color:var(--navy);border-color:var(--accent)}
+#replay .rb:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#replay .rb:disabled{opacity:.45;cursor:default}
+#replay .rb.go{background:var(--pink);border-color:var(--pink);color:#fff}
+#replay .rb.done{background:var(--accent);border-color:var(--accent);color:var(--navy);font-weight:800}
+#rp-cap{position:fixed;left:max(12px,var(--safe-l));top:calc(10px + var(--safe-t));z-index:8;box-sizing:border-box;max-width:min(420px,calc(100vw - 24px));padding:8px 12px;border-radius:8px;background:var(--glass);border:1px solid var(--glass-edge);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font-size:13px;line-height:1.3;color:var(--ink)}
+#rp-cap b{display:block;font-family:var(--display);font-weight:800;font-size:22px;line-height:1;letter-spacing:.04em;text-transform:uppercase;color:var(--accent);margin-bottom:3px}
+#rp-cap span{color:var(--ink-dim);font-variant-numeric:tabular-nums}
+#rp-note{display:block;margin-top:4px;color:var(--ink)}
+#rp-prog{position:fixed;left:50%;top:calc(50% - 40px);transform:translate(-50%,-50%);z-index:9;box-sizing:border-box;width:min(360px,calc(100vw - 32px));padding:14px 16px;border-radius:10px;background:rgba(31,27,72,.95);border:1px solid var(--glass-edge);text-align:center;font-size:14px}
+#rp-prog b{display:block;font-family:var(--display);font-weight:800;font-size:24px;letter-spacing:.04em;text-transform:uppercase;color:var(--accent)}
+#rp-bar{height:10px;margin:10px 0;border-radius:5px;background:rgba(255,255,255,.18);overflow:hidden}
+#rp-bar i{display:block;height:100%;width:100%;transform-origin:0 50%;transform:scaleX(0);background:var(--pink)}
+#rp-prog .acts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+#replay-open{position:fixed;z-index:7;left:50%;top:calc(8px + var(--safe-t));transform:translateX(-50%);box-sizing:border-box;min-height:44px;white-space:nowrap;font-family:var(--display);font-weight:700;font-size:16px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:rgba(31,27,72,.78);border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:0 16px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#replay-open:hover{background:rgba(255,255,255,.18)}
+#replay-open:focus-visible{outline:2px solid #fff;outline-offset:1px}
+#replay-open[hidden]{display:none}
+#replay-open.hot{background:var(--pink);border-color:var(--pink);color:#fff}
+@media (max-width:900px),(max-height:540px){
+  #replay{gap:0;padding-top:2px;padding-bottom:calc(6px + var(--safe-b))}
+  #rp-row{gap:6px}
+  .rp-grp{gap:4px}
+  #replay .rb{padding:0 9px;font-size:15px;letter-spacing:.04em}
+  #rp-cap{font-size:12px;padding:6px 10px}
+  #rp-cap b{font-size:18px}
+}
 @media (max-height:540px){#rider{width:50vw}#rider form{padding-top:8px;padding-bottom:calc(8px + var(--safe-b,0px))}#rider h2{font-size:26px}#rider .hint{display:none}#rider .acts{flex-direction:row;gap:6px;margin-top:6px}#rider .acts button{font-size:13px;line-height:1.05;padding:0 6px}#rider .acts .done{font-size:14px}}
 #book{width:min(620px,calc(100% - 24px));max-height:calc(100% - 24px);box-sizing:border-box;padding:0;color:var(--ink);background:rgba(31,27,72,.9);border:1px solid var(--glass-edge);border-radius:10px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:var(--body);overflow:hidden}
 #book[open]{display:flex}
@@ -305,6 +357,12 @@ body.riderscreen #hud,body.riderscreen #touch{visibility:hidden}
 #book .tricks span{grid-column:2;font-size:12.5px;line-height:1.4;color:var(--ink-dim);margin-top:2px}
 #book .tricks li.on i{background:var(--accent);border-color:var(--accent);color:var(--navy)}
 #book .tricks li.on b{color:var(--accent)}
+#book .dailyrow{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:6px;align-items:baseline;padding:8px 0;border-top:1px solid rgba(255,255,255,.08);position:relative}
+#book .dailyrow i{grid-row:1/3;align-self:start;margin-top:2px;width:15px;height:15px;box-sizing:border-box;border:1.5px solid var(--ink-dim);border-radius:3px;font-style:normal;font-size:12px;line-height:13px;text-align:center;font-weight:700}
+#book .dailyrow b{font-family:var(--display);font-weight:700;font-size:19px;line-height:1.1;letter-spacing:.03em;text-transform:uppercase}
+#book .dailyrow span{grid-column:2;font-size:12.5px;line-height:1.4;color:var(--ink-dim);margin-top:2px}
+#book .dailyrow.on i{background:var(--accent);border-color:var(--accent);color:var(--navy)}
+#book .dailyrow.on b{color:var(--accent)}
 #book .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #book .done{flex:none;margin-top:14px;width:100%;font-family:var(--display);font-weight:800;font-size:20px;letter-spacing:.06em;text-transform:uppercase;background:var(--accent);color:var(--navy);border:0;border-radius:6px;padding:11px 20px;cursor:pointer}
 #book .done:focus-visible{outline:2px solid #fff;outline-offset:2px}
@@ -552,6 +610,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
       <div class="presents"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>presents</span></div>
       <h1>Thursday <em>Yacht Club</em></h1>
       <div class="tagline">No Risk, No Story.</div>
+      <div id="daily-start" class="daily" role="status"><b>Today's challenge</b><span id="ds-text"></span><em id="ds-streak"></em></div>
       <p>The boat's doing 21 mph on a 65 ft line. Cut out wide, then edge hard back at the wake. Hold <kbd>Space</kbd> on the way in to load the line, and let go at the lip to pop. Clear both wakes for the bonus. Spins are set at the lip: tap a direction for a 180, hold it to wind up more. Keep pushing to tuck and spin faster, push back to open up and slow it. Hold a grab to tweak it, but let go before you land. Land straight, or catch an edge and drink half the lake. On the water the board is yours to play with: <kbd>Q</kbd> or <kbd>E</kbd> slides it round under you (hold it square for a butter, keep going for a surface 180), <kbd>↑</kbd> and <kbd>↓</kbd> press the nose or the tail, and <kbd>Shift</kbd> pulls the handle in for a harder cut. Sliding, keep your weight off the edge that's leading, or the lake keeps the board and you carry on without it. On glass it is two thumbs: the left one is the board, the right one loads, pops and flicks.</p>
       <p>There is a park floating out on the lake, a hundred metres on and then every hundred after: kickers, a box, a rail and a pipe, wide of the wake. Edge up onto one and it is yours to slide: <kbd>Q</kbd> or <kbd>E</kbd> turns the board square for a boardslide, <kbd>↑</kbd> or <kbd>↓</kbd> presses the nose or the tail. Hit a kicker with a pop for air. Miss the top and the box has you.</p>
       <p>DJ Poorly P is driving, and his SoundCloud is playing through the tower speakers. Skip a tune with <kbd>N</kbd> or the DJ panel.</p>
@@ -638,6 +697,24 @@ body.simple #flick-pad,body.flick #pad{display:none}
   </form>
 </dialog>
 
+<button type="button" id="replay-open" aria-label="Replay: watch the last twenty seconds again, from any camera" hidden>Replay</button>
+<div id="rp-cap" hidden role="status"><b>Replay</b><span id="rp-time"></span><span id="rp-note"></span></div>
+<div id="rp-prog" hidden role="dialog" aria-label="Making a clip"><b id="rp-prog-t">Making your clip</b><div id="rp-bar"><i></i></div><div id="rp-prog-s"></div><div class="acts"><button type="button" class="rb" id="rp-cancel" style="min-height:44px">Cancel</button><button type="button" class="rb done" id="rp-share" hidden style="min-height:44px">Share</button><button type="button" class="rb" id="rp-save" hidden style="min-height:44px">Save</button></div></div>
+<div id="replay" hidden role="region" aria-label="Replay controls">
+  <div id="rp-line"><div id="rp-track"><div id="rp-sel"></div><div id="rp-marks"></div>
+    <button type="button" class="rp-thumb" id="rp-ha" role="slider" aria-label="Clip starts" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0"></button>
+    <button type="button" class="rp-thumb" id="rp-hb" role="slider" aria-label="Clip ends" aria-valuemin="0" aria-valuemax="20" aria-valuenow="20"></button>
+    <button type="button" class="rp-thumb" id="rp-head" role="slider" aria-label="Playhead" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0"></button></div></div>
+  <div id="rp-row">
+    <div class="rp-grp" role="group" aria-label="Camera and speed"><button type="button" class="rb" id="rp-cam" aria-label="Camera: next one">Camera</button>
+      <button type="button" class="rb" data-speed="1" aria-pressed="true" aria-label="Full speed">1&times;</button><button type="button" class="rb" data-speed="0.5" aria-pressed="false" aria-label="Half speed">&frac12;&times;</button><button type="button" class="rb" data-speed="0.25" aria-pressed="false" aria-label="Quarter speed">&frac14;&times;</button></div>
+    <span class="gap"></span>
+    <div class="rp-grp" role="group" aria-label="Play"><button type="button" class="rb" id="rp-back" aria-label="One frame back">&#9664;&#9646;</button><button type="button" class="rb" id="rp-play" aria-label="Play or pause">&#10074;&#10074;</button><button type="button" class="rb" id="rp-fwd" aria-label="One frame on">&#9646;&#9654;</button></div>
+    <span class="gap"></span>
+    <div class="rp-grp" role="group" aria-label="Keep it"><button type="button" class="rb" id="rp-photo">Photo</button><button type="button" class="rb go" id="rp-clip">Make a clip</button><button type="button" class="rb done" id="rp-exit">Back to the water</button></div>
+  </div>
+</div>
+
 <script>
 // The loading screen, up before the 1.5 MB rider download starts. Each stage of the load moves the bar on and changes
 // the line under it; between stages the bar creeps toward the next one so it never sits dead still. The game calls
@@ -699,7 +776,7 @@ function bootFail(msg) {
 // them from outside). Each waits for the one before it, so a script can use, while it loads, anything the ones before it
 // declared. The version on the start card goes on their addresses, so a release never runs a stale part from a cache.
 const GAME_PARTS = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look',
-  '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+  '09-ragdoll', '10-particles', '19-replay', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '20-clip', '21-daily', '16-main'];
 const GAME_VER = encodeURIComponent(document.querySelector('.ver')?.textContent.trim() || '');
 const gameSrc = GAME_PARTS.map(p => `js/${p}.js?v=${GAME_VER}`);
 // over http, fetch them all now, alongside three.js; they still run one at a time, below (from disk there's no wait)

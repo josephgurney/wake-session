@@ -132,6 +132,10 @@ if (boot === 'ok') {
   for (const [w, h] of [[1024, 768], [844, 390]]) { await page.setViewportSize({ width: w, height: h }); await run(`checkRider ${w}x${h}`, () => PRB.checkRider()); }   // the Rider screen's sheet at an iPad's size and a phone's
   for (const [w, h] of [[1024, 768], [844, 390], [W, H]]) { await page.setViewportSize({ width: w, height: h }); if (w !== W) { await run(`checkFlick ${w}x${h}`, () => PRB.checkFlick()); await run(`checkTricks ${w}x${h}`, () => PRB.checkTricks()); } }   // the controls: an iPad, then a phone on its side
   await run('checkSound', () => PRB.checkSound());   // the sound, rendered on an offline audio context and measured: nobody hears it here
+  await run('checkClips', () => PRB.checkClips());
+  await run('checkDaily', () => PRB.checkDaily());
+  for (const [w, h] of [[1024, 768], [844, 390]]) { await page.setViewportSize({ width: w, height: h }); await run(`checkClipsScreen ${w}x${h}`, () => PRB.checkClipsScreen()); }   // the Replay screen's bar at a tablet's size and a phone's
+  await page.setViewportSize({ width: W, height: H });   // v0.17: the replay, the clip and the photo made from it, and today's challenge
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });

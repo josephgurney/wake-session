@@ -9,6 +9,7 @@ function showTrick(name,pts,sub,isBail){
   const t=el.trick; t.classList.remove('show','bail'); void t.offsetWidth;
   t.querySelector('.name').textContent=name; t.querySelector('.pts').textContent=pts; t.querySelector('.sub').textContent=sub;
   if(isBail)t.classList.add('bail'); t.classList.add('show');
+  replayEvent(RPV_TRICK,0,0,name,pts,sub,isBail);   // the replay keeps what was said, for a clip's captions
 }
 const fade={active:false,t:0,cb:null};
 function fadeOut(cb){ fade.active=true; fade.t=0; fade.cb=cb; }
@@ -143,7 +144,7 @@ const bookEl=document.getElementById('book'), bookBody=document.getElementById('
 const bookHands=()=>RD.inp==='keys'?0:RD.inp==='touch'?(scheme==='flick'?1:2):scheme==='flick'?3:4;
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function bookFill(v=bookHands()){
-  let h='<h3>This session</h3><ul class="goals">';
+  let h=dailyBook()+'<h3>This session</h3><ul class="goals">';
   for(const g of GOAL.on)h+=g<0?'':`<li>${esc(GOALS[g].say)}</li>`;
   h+=`</ul><p class="sess">${GOAL.done} of ${GOALS.length} goals ticked · best trick: ${esc(SESSION.bestName)}${SESSION.best?' ('+SESSION.best.toLocaleString()+')':''} · falls: ${SESSION.falls}</p>`;
   let fam='', n=0, got=0;
@@ -167,10 +168,12 @@ setNumbers(numbersOn,false);
 
 // ---------- main loop ----------
 const _dbs=new THREE.Vector2();
-function resize(){ const w=innerWidth,h=innerHeight; renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+// the game at w x h (the window's size, or a clip's: js/20-clip.js)
+function sizeTo(w,h){ renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
   renderer.getDrawingBufferSize(_dbs); const bw=Math.max(2,Math.floor(_dbs.x)),bh=Math.max(2,Math.floor(_dbs.y));
   post.sceneRT.setSize(bw,bh); post.bright.setSize(Math.max(2,bw>>2),Math.max(2,bh>>2)); post.blurA.setSize(Math.max(2,bw>>2),Math.max(2,bh>>2)); post.blurB.setSize(Math.max(2,bw>>2),Math.max(2,bh>>2));
   post.finalMat.uniforms.uRes.value.set(bw,bh); spray.mat.uniforms.uViewH.value=bh; reflRT.setSize(Math.max(2,Math.floor(bw*reflScale)),Math.max(2,Math.floor(bh*reflScale))); }
+function resize(){ sizeTo(innerWidth,innerHeight); }
 performance.mark('tyc:built');
 addEventListener('resize',resize); resize(); setQuality(isTouchDevice?1:2);
 // The loading screen holds the card back until the rider and the crew are in and a few frames have drawn them, so their
@@ -188,14 +191,11 @@ let last=performance.now();
 function frame(now){
   requestAnimationFrame(frame);
   const raw=(now-last)/1000; let dt=Math.min(0.05,raw); last=now; if(dt<=0)dt=0.0001;
-  if(document.visibilityState==='visible' && raw<0.5)autoQuality(raw);
+  if(document.visibilityState==='visible' && raw<0.5 && !CLIP.busy)autoQuality(raw);
   tick(dt);
 }
-// one frame of the game: also called by tools/probe.js to step it by hand when the page isn't animating
-function tick(dt){
-  if(!paused){ gatherInput(); physics(dt); }   // Settings pauses the ride: the world holds still, sound and music play on
-  updateBoatVisual(dt); updateRiderVisual(paused?0.0001:dt); if(!paused)updateEffects(dt); updateCamera(dt,false); updateAudio(dt); djUpdate(dt); updateHUD(dt); updateFade(dt);
-  // scrolling world
+// scrolling world: the water, sky, shore and trees follow the camera and the clocks (also used by the clip, js/20-clip.js)
+function scrollWorld(){
   // the grid stays on the boat's track (its fine band is the wake) and reaches out the way the camera looks: ahead for
   // the chase cameras, back down the wake from the tower. Snapped to its own spacing, so vertices never swim.
   const sp=WATER_SP; camera.getWorldDirection(_wDir);
@@ -207,6 +207,17 @@ function tick(dt){
   skyUniforms.uTime.value=simTime;
   treeUniforms.uTime.value=simTime; updateTreeLod();
   for(const m of [waterNear.material,waterFar.material]){ m.uniforms.uTime.value=simTime; m.uniforms.uBoat.value.set(0,0,boatZ-STERN_OFF); m.uniforms.uWakePh.value=wakePh(boatZ); }
+}
+// one frame of the game: also called by tools/probe.js to step it by hand when the page isn't animating
+function tick(dt){
+  if(CLIP.busy)return;   // a clip is being drawn (js/20-clip.js): it has the renderer
+  if(REPLAY.on)replayFrame(dt);   // the replay screen: a recorded frame stands in for the physics, the rider and the effects (js/19-replay.js)
+  else {
+  if(!paused){ gatherInput(); physics(dt); }   // Settings pauses the ride: the world holds still, sound and music play on
+  updateBoatVisual(dt); updateRiderVisual(paused?0.0001:dt); if(!paused)updateEffects(dt); updateCamera(dt,false); updateAudio(dt); djUpdate(dt); updateHUD(dt); updateFade(dt);
+  if(!paused)replayRecord(dt);   // the last 20 s, kept for the replay (js/19-replay.js); reads the game, changes nothing
+  }
+  scrollWorld();
   renderer.shadowMap.needsUpdate=true;
   renderReflection();
   renderPost();

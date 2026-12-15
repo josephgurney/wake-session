@@ -82,6 +82,7 @@ class Spray{
     const P=this.aP0.array, Vv=this.aV0.array, T=this.aT.array;
     P[i*3]=x; P[i*3+1]=y; P[i*3+2]=z; Vv[i*3]=vx; Vv[i*3+1]=vy; Vv[i*3+2]=vz;
     T[i*4]=this.clock; T[i*4+1]=life; T[i*4+2]=size; T[i*4+3]=kind;
+    if(REPLAY.rec)replayEmit(x,y,z,vx,vy,vz,life,size,kind,this.clock);   // the replay keeps every launch (js/19-replay.js)
   }
   // emit about rate*dt particles (times the quality setting), carrying the fraction over in acc[key]
   // how much of the buffer to use (and draw): smaller on the lower settings
@@ -127,7 +128,7 @@ foam.frustumCulled=false; scene.add(foam);
 const foamData=[]; for(let i=0;i<FOAM_N;i++){foamData.push({x:0,z:0,t:-1,s:1,yaw:0});}
 const _m4=new THREE.Matrix4(),_qFlat=new THREE.Quaternion().setFromAxisAngle(V3(1,0,0),-Math.PI/2),_qYaw=new THREE.Quaternion(),_qD=new THREE.Quaternion(),_col=new THREE.Color(),_sc=V3(),_pp=V3();
 const _m0=new THREE.Matrix4().makeScale(0,0,0);
-let foamI=0; function dropFoam(x,z,s,yaw){const f=foamData[foamI];foamI=(foamI+1)%FOAM_N;f.x=x;f.z=z;f.t=0;f.s=s*(0.85+0.3*Math.random());f.yaw=yaw+(Math.random()-0.5)*0.3;}
+let foamI=0; function dropFoam(x,z,s,yaw){const f=foamData[foamI];foamI=(foamI+1)%FOAM_N;f.x=x;f.z=z;f.t=0;f.s=s*(0.85+0.3*Math.random());f.yaw=yaw+(Math.random()-0.5)*0.3; if(REPLAY.rec)replayFoam(f.x,f.z,f.s,f.yaw);}
 { const c=new THREE.Color(0,0,0); for(let i=0;i<FOAM_N;i++){ foam.setColorAt(i,c); foam.setMatrixAt(i,_m0); } }
 function updateFoam(dt,t){
   for(let i=0;i<FOAM_N;i++){

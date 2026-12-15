@@ -135,6 +135,7 @@ function sndKnock(A,v){
   sndEnv(A,A.knockG,lerp(SND.knock[0],SND.knock[1],k),0.002,0.035+0.03*k);
 }
 function playSplash(vol){
+  replayEvent(RPV_SPLASH,vol,R.state==='bail'?1:0);   // a clip's sound plays it again
   const A=AU; if(!A)return;
   if(R.state!=='bail'||R.bailT!==0){ sndSplash(A,vol,-1); return; }
   const L=R.lastLanding, down=L&&L!==A.lastL?L.vn:Math.max(0,-R.vel.y);
