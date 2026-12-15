@@ -2456,3 +2456,266 @@ export async function checkFlick() {
   }
   return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The sound pass (docs/superpowers/specs/2026-12-15-trick-book-design.md, B: "What checkSound measures"). Nobody can
+// listen here, so it is measured: js/14-audio.js builds its whole graph on whatever context it is handed, and this hands
+// it an OfflineAudioContext, four channels wide: the limiter's output (what the player hears) on the first two, the
+// effects bus before the master on the other two. Two kinds of row. The voices alone: each one-shot scheduled by hand on
+// a graph nothing else is playing on, against the same render without it (energy in its band, more of it for more of
+// what it follows, and gone again).
+// And the ride: the game's own audio pointed at the offline graph (AU) and the real game stepped a frame per 1/60 s of
+// rendered sound from the keyboard, so every sound is set off by the game's own state, not by this file: a straight
+// line, a cut each way, a butter, an ollie, wake jumps, two falls; then a minute of all of it with every slider at 100
+// for the peak after the limiter, the limiter's reduction and the count of audio nodes made after the graph was built.
+// Nothing here writes an R field.
+/* global AU:writable, buildAudio, soundLevel, SND, sndSplash, sndSlap, sndThump, sndTwang, sndWhip, playSplash, fade, pylonPos */
+export const SOUND_SPEC = {
+  sr: 44100,
+  // each sound's band, Hz
+  bands: { hiss: [3000, 9000], scrub: [350, 1100], creak: [600, 1100], slap: [1200, 4500], thump: [35, 140], splash: [80, 900], twang: [70, 420], whip: [700, 3200] },
+  alone: 12,       // dB a one-shot alone stands over the same stretch without it, in its band, at the least
+  more: 2,         // dB more for the top of what it follows than for the bottom, at the least
+  gone: 1,         // dB over the same stretch without it that it has to be back within, once it has had its time
+  ride: 3,         // dB a sound stands over the moment before it in the ride, where the beds and the other sounds are playing too
+  hiss: 10,        // dB the hiss band rises from riding flat to the top of a hard cut
+  scrub: 6,        // dB the scrub band rises from riding flat to a butter held square
+  side: 2,         // dB between left and right in the hiss band on a cut, to the side the spray shows on
+  quiet: 0.5,      // dB the effects may rise riding straight over the beds alone (the hiss, scrub and creak gains must be 0)
+  peak: 0.98,      // of full scale: the most the limiter's output may reach, every slider at 100, over the minute
+  reduce: 3,       // dB: the most the limiter may take off with the effects at 100 and the boat where it starts (30)
+  added: 1.5,      // dB: the most this release's sounds may add to what the limiter takes off with every slider at 100 (the boat at 100 leans on it by itself)
+  minute: 60,
+};
+// power in a band: Hann windows of n samples, half overlapped, over samples [i0, i1) of each channel; returns the mean
+// square (of the channels' sum of powers halved, so a sound in the middle and the same sound to one side weigh the same)
+function sndFFT(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { const t = re[i]; re[i] = re[j]; re[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1) { const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+    for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let k = 0; k < len / 2; k++) { const p = i + k, q = p + len / 2, xr = re[q] * cr - im[q] * ci, xi = re[q] * ci + im[q] * cr;
+      re[q] = re[p] - xr; im[q] = im[p] - xi; re[p] += xr; im[p] += xi; const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } } }
+}
+function sndSpectrum(chs, sr, t0, t1, n = 1024) {
+  const i0 = Math.max(0, Math.round(t0 * sr)), i1 = Math.min(chs[0].length, Math.round(t1 * sr)), P = new Float64Array(n / 2), re = new Float64Array(n), im = new Float64Array(n);
+  let wins = 0, w2 = 0; for (let i = 0; i < n; i++) { const w = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n); w2 += w * w; }
+  for (let s = i0; s + n <= Math.max(i1, i0 + n) && s + n <= chs[0].length; s += n / 2) { wins++;
+    for (const ch of chs) { for (let i = 0; i < n; i++) { re[i] = ch[s + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / n)); im[i] = 0; } sndFFT(re, im);
+      for (let k = 1; k < n / 2; k++) P[k] += 2 * (re[k] * re[k] + im[k] * im[k]) / (n * w2) / chs.length; } }
+  if (wins) for (let k = 0; k < P.length; k++) P[k] /= wins;
+  return { P, hz: sr / n };
+}
+const sndDb = ms => 10 * Math.log10(Math.max(ms, 1e-12)), sndR = (x, d = 1) => +(+x).toFixed(d);
+export function sndBand(chs, sr, t0, t1, [lo, hi]) { const { P, hz } = sndSpectrum(chs, sr, t0, t1); let s = 0; for (let k = Math.max(1, Math.round(lo / hz)); k <= Math.min(P.length - 1, Math.round(hi / hz)); k++) s += P[k]; return sndDb(s); }
+function sndCentroid(chs, sr, t0, t1, [lo, hi]) { const { P, hz } = sndSpectrum(chs, sr, t0, t1); let s = 0, m = 0; for (let k = Math.round(lo / hz); k <= Math.round(hi / hz); k++) { s += P[k]; m += P[k] * k * hz; } return s ? m / s : 0; }
+export function sndPeak(chs, t0 = 0, t1 = 1e9, sr = 1) { let p = 0; for (const ch of chs) for (let i = Math.max(0, Math.round(t0 * sr)), n = Math.min(ch.length, Math.round(t1 * sr)); i < n; i++) { const a = Math.abs(ch[i]); if (a > p) p = a; } return p; }
+// One render: sec seconds of the game's graph on an offline context, the engine and effects sliders as given (the
+// engine off by default, so the effects are heard alone). frame(i, A), if given, runs at i/60 s of rendered sound, the
+// render held while it does. made is the audio nodes and buffers created after the graph was built. old: with this
+// release's new voices unplugged.
+export async function soundRig(sec, { fx = 75, engine = 0, frame = null, old = false } = {}) {
+  const sr = SOUND_SPEC.sr, ctx = new OfflineAudioContext(4, Math.ceil(sec * sr), sr); let made = 0, err = null;
+  for (const k of Object.getOwnPropertyNames(BaseAudioContext.prototype)) if (k.startsWith('create')) { const f = ctx[k]; ctx[k] = (...a) => { made++; return f.apply(ctx, a); }; }
+  const merge = ctx.createChannelMerger(4), outs = ctx.createChannelSplitter(2), taps = ctx.createChannelSplitter(2);
+  merge.connect(ctx.destination); for (const c of [0, 1]) { outs.connect(merge, c, c); taps.connect(merge, c, c + 2); }
+  const A = buildAudio(ctx, outs); A.fxBus.connect(taps);
+  A.fxBus.gain.value = soundLevel(fx); A.engineBus.gain.value = soundLevel(engine);
+  if (old) for (const g of ['hissG', 'scrubG', 'creakG', 'slapG', 'thumpG', 'twangG', 'whipG']) if (A[g]) A[g].disconnect();   // the mix as v0.13 had it: the boat, the beds and the splash
+  const made0 = made, nF = Math.floor(sec * 60);
+  if (frame) { frame(0, A); for (let i = 1; i < nF; i++) ctx.suspend(i / 60).then(() => { try { if (!err) frame(i, A); } catch (e) { err = e; } ctx.resume(); }); }
+  const buf = await ctx.startRendering();
+  if (err) throw err;
+  return { A, sr, out: [buf.getChannelData(0), buf.getChannelData(1)], fx: [buf.getChannelData(2), buf.getChannelData(3)], made: made - made0 };
+}
+// A ride for the rig: gen is a generator that sets the keys and yields once a frame; each frame the game ticks (its
+// audio on the rig's graph) and log(i, A) notes what it likes. The game's audio is put back after.
+export async function soundRide(sec, gen, opts, log) {
+  const live = AU, it = gen(); let done = false;
+  try {
+    return await soundRig(sec, { ...opts, frame: (i, A) => { AU = A; if (!done) done = !!it.next().done; tick(1 / 60); if (log) log(i, A); } });   // eslint-disable-line no-global-assign
+  } finally { AU = live; for (const k in keys) keys[k] = false; }   // eslint-disable-line no-global-assign
+}
+// the moves, as generators over frames
+export function* sndHold(sec, held = {}) { for (const k in held) keys[k] = held[k]; for (let i = 0, n = Math.round(sec * 60); i < n; i++) yield; for (const k in held) keys[k] = false; }
+export function* sndOllie(flip = false) { onDown('Space'); keys.Space = true; yield* sndHold(0.8); keys.Space = false; onUp('Space'); yield* sndHold(flip ? 1.2 : 2, flip ? { ArrowDown: true } : {}); }
+// probe.jump, a frame at a time: out past the wake, hard back in with the line loaded, pop at the lip; flip: seconds of a backroll held off the lip (too little to bring it round)
+export function* sndJump(side = 1, out = 4, flip = 0) {
+  const L = side > 0 ? 'ArrowLeft' : 'ArrowRight', Rt = side > 0 ? 'ArrowRight' : 'ArrowLeft', d = () => boatZ - STERN_OFF - R.pos.z;
+  for (let i = 0; i < 480 && side * R.pos.x < crestX(d()) + out; i++) { keys[L] = true; yield; } keys[L] = false; yield* sndHold(0.6);
+  onDown('Space'); keys.Space = true; let popped = false;
+  for (let i = 0; i < 480 && R.state !== 'air'; i++) { keys[Rt] = true; if (!popped && R.state === 'riding' && R.vySurf > 1.5 && side * R.pos.x > 0) { keys.Space = false; onUp('Space'); popped = true; } yield; }
+  keys[Rt] = false; if (keys.Space) { keys.Space = false; onUp('Space'); }
+  if (flip) yield* sndHold(flip, { ArrowDown: true });
+  for (let i = 0; i < 240 && R.state === 'air'; i++) yield;
+}
+export function* sndWait() { for (let i = 0; i < 600 && (R.state === 'bail' || fade.active); i++) yield; yield* sndHold(1); }   // a fall: until the rider is back on the handle
+
+export async function checkSound() {
+  if (typeof R === 'undefined' || typeof tick !== 'function') return ['the game is missing (R, tick)'];
+  if (typeof OfflineAudioContext === 'undefined') return ['no OfflineAudioContext here: the sound cannot be measured'];
+  if (typeof buildAudio !== 'function') return ['js/14-audio.js has no buildAudio(ctx, dest): the graph cannot be built on an offline context'];
+  const S = SOUND_SPEC, B = S.bands, sr = S.sr, rows = [], bad = [], notes = [], res = {};
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const has = f => typeof window[f] === 'function';
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, fx: typeof lens !== 'undefined' ? lens.fx : null, fns: {} };
+  if (keep.fx !== null) lens.fx = false;   // no spray on the glass meanwhile: its drops are dealt from one seeded hand
+  try {
+    // ---- the voices alone: scheduled at 0.2 s on a graph that is playing only its idle wash, against the same render
+    // with nothing scheduled (the noise is the same noise every time, so the difference is the voice)
+    { const one = async (fn, band, arg, tail) => { const r = await soundRig(0.2 + tail + 0.3, { frame: (i, A) => { if (i === 12 && fn) fn(A, arg); } });
+        return { on: sndBand(r.fx, sr, 0.2, 0.2 + Math.min(0.12, tail), band), after: sndBand(r.fx, sr, 0.2 + tail, 0.2 + tail + 0.28, band), peak: sndPeak(r.fx, 0.2, 9, sr) }; };
+      const T = [   // [name, its function, how it is called, its band, the bottom and the top of what it follows, what that is, how long until it must be gone (s)]
+        ['slap', 'sndSlap', (A, v) => sndSlap(A, v), B.slap, 1.5, S_TOP(), 'm/s into the water', 0.6],
+        ['thump', 'sndThump', (A, v) => sndThump(A, v), B.thump, 5, S_TOP(), 'm/s into the water', 0.9],
+        ['splash', 'sndSplash', (A, v) => sndSplash(A, 1, v), B.splash, 0.1, 1, 'of a fall', 2.6],
+        ['twang', 'sndTwang', (A, v) => sndTwang(A, v), B.twang, 0.3, 2, 'm/s the line closed at', 1.5],
+        ['whip', 'sndWhip', (A, v) => sndWhip(A, v), B.whip, 0.2, 1, 'of a big air', 1.1],
+      ];
+      res.alone = {};
+      for (const [name, fname, fn, band, lo, hi, what, tail] of T) {
+        if (!has(fname)) { row(`the ${name} alone`, false, `js/14-audio.js has no ${fname}`); continue; }
+        const z = await one(null, band, 0, tail), a = await one(fn, band, lo, tail), b = await one(fn, band, hi, tail);
+        res.alone[name] = { band, lo: { at: lo, over: sndR(a.on - z.on), peak: sndR(a.peak, 3), after: sndR(a.after - z.after, 2) }, hi: { at: hi, over: sndR(b.on - z.on), peak: sndR(b.peak, 3), after: sndR(b.after - z.after, 2) }, without: { level: sndR(z.on), peak: sndR(z.peak, 3) } };
+        row(`the ${name} alone puts energy in its band (${band[0]}-${band[1]} Hz)`, a.on - z.on >= S.alone && b.on - z.on >= S.alone, `${sndR(a.on - z.on)} dB over the same stretch without it at ${lo} ${what}, ${sndR(b.on - z.on)} dB at ${hi} (at least ${S.alone}); it peaks at ${sndR(a.peak, 3)} and ${sndR(b.peak, 3)} on the effects bus (${sndR(z.peak, 3)} without)`);
+        row(`the ${name} is louder for more of what it follows`, b.on - a.on >= S.more, `${sndR(b.on - a.on)} dB more at ${hi} ${what} than at ${lo} (at least ${S.more})`);
+        row(`the ${name} is gone again`, a.after - z.after <= S.gone && b.after - z.after <= S.gone, `${tail} s on, its band is ${sndR(a.after - z.after, 2)} and ${sndR(b.after - z.after, 2)} dB over the same stretch without it (at most ${S.gone})`);
+      }
+      if (has('sndThump')) { const z = await one(null, B.thump, 0, 0.9), a = await one((A, v) => sndThump(A, v), B.thump, 3, 0.9); res.alone.thump.light = sndR(a.on - z.on, 2);
+        row('a light landing has no thump', Math.abs(a.on - z.on) < 0.1, `3 m/s into the water: ${sndR(a.on - z.on, 2)} dB in ${B.thump[0]}-${B.thump[1]} Hz against the same stretch without`); }
+      // the creak is a gain the ride sets, not a one-shot: set here to what the ride gives it at two loads
+      if (typeof SND !== 'undefined' && SND.creak) { const ck = async k => { const r = await soundRig(1.2, { frame: (i, A) => { if (i === 12 && A.creakG) { A.creakG.gain.value = SND.creak * k; A.creakO.frequency.value = 19 + 24 * k; } } });
+          return { on: sndBand(r.fx, sr, 0.3, 1.1, B.creak), peak: sndPeak(r.fx, 0.3, 9, sr) }; };
+        const z = await ck(0), a = await ck(0.3), b = await ck(1); res.alone.creak = { band: B.creak, lo: { at: 0.3, over: sndR(a.on - z.on), peak: sndR(a.peak, 3) }, hi: { at: 1, over: sndR(b.on - z.on), peak: sndR(b.peak, 3) }, without: { level: sndR(z.on), peak: sndR(z.peak, 3) } };
+        row(`the creak alone puts energy in its band (${B.creak[0]}-${B.creak[1]} Hz), more for more load`, a.on - z.on >= 6 && b.on - a.on >= S.more, `${sndR(a.on - z.on)} dB over the same stretch without it at 0.3 of its gain, ${sndR(b.on - z.on)} dB at all of it; it peaks at ${sndR(a.peak, 3)} and ${sndR(b.peak, 3)} on the effects bus`); }
+      else row('the creak alone', false, 'js/14-audio.js has no creak');
+    }
+
+    // ---- the ride: real physics from the keyboard, the game's audio on the offline graph
+    { const ev = [], fr = [], names = ['sndSplash', 'sndSlap', 'sndThump', 'sndTwang', 'sndWhip'], marks = {}; let now = 0, seg = '';
+      // note what the game sets off, and with what; a call the voice turns down (too soon, too soft) is noted with the rest
+      for (const f of names) if (has(f)) { const g = keep.fns[f] = window[f]; window[f] = (A, a, b) => { ev.push({ t: now, seg, f: f.slice(3).toLowerCase(), a, b }); return g(A, a, b); }; }
+      const v3 = new THREE.Vector3(), sx = () => { const yaw = R.boardYaw, side = R.steer > 0 ? -1 : R.steer < 0 ? 1 : 0, x0 = v3.copy(R.pos).project(camera).x; return side ? Math.sign(v3.set(R.pos.x + Math.cos(yaw) * side, R.pos.y, R.pos.z - Math.sin(yaw) * side).project(camera).x - x0) : 0; };
+      const mark = function* (name, g) { marks[name] = [now, 0]; seg = name; yield* g; marks[name][1] = now; };
+      boatZ = 0; simTime = 0; resetRider(); cam.mode = 0; cam.snap = true;
+      const script = function* () {
+        yield* mark('straight', sndHold(3));
+        yield* mark('cutL', sndHold(2.5, { ArrowLeft: true })); yield* mark('cutR', sndHold(3.5, { ArrowRight: true })); yield* mark('coast', sndHold(2.5));
+        yield* mark('butter', sndHold(2.5, { KeyE: true })); yield* mark('back', sndHold(3));
+        yield* mark('ollie', sndOllie()); yield* mark('jump1', sndJump(1, 4)); yield* mark('ride1', sndHold(2.5)); yield* mark('jump2', sndJump(-1, 6)); yield* mark('ride2', sndHold(2.5));
+        yield* mark('fallSmall', sndOllie(true)); yield* mark('up1', sndWait()); yield* mark('fallBig', sndJump(1, 4, 0.25)); yield* mark('up2', sndWait());
+      };
+      const r = await soundRide(60, script, {}, (i, A) => { now = (i + 1) / 60; fr.push({ t: now, st: R.state, steer: R.steer, load: R.tension / (RIDER_M * G), taut: R.ropeTaut, hiss: A.hiss, hz: A.hissHz, pan: A.pan, scrub: A.scrub, creak: A.creak, sx: sx(), across: Math.sin(R.slide) ** 2 }); });
+      for (const f in keep.fns) window[f] = keep.fns[f];
+      // the same straight line and first cut with this release's voices unplugged: what the spray bed alone had there
+      boatZ = 0; simTime = 0; resetRider(); cam.mode = 0; cam.snap = true;
+      const r0 = await soundRide(5.6, function* () { yield* sndHold(3); yield* sndHold(2.5, { ArrowLeft: true }); }, { old: true });
+      const M = marks, band = (t0, t1, b, chs = r.fx) => sndBand(chs, sr, t0, t1, b), in_ = (m, f) => fr.filter(x => x.t > M[m][0] && x.t <= M[m][1] && (!f || f(x)));
+      const mean = (a, k) => a.length ? a.reduce((s, x) => s + x[k], 0) / a.length : 0, mx = (a, k) => a.reduce((s, x) => Math.max(s, x[k]), -1e9);
+      res.ride = { marks: Object.fromEntries(Object.entries(M).map(([k, v]) => [k, v.map(x => sndR(x, 2))])), events: ev.map(e => ({ t: sndR(e.t, 2), seg: e.seg, f: e.f, a: sndR(e.a, 2), b: e.b == null ? undefined : sndR(e.b, 2) })) };
+      if (!M.up2 || !M.up2[1]) row('the ride ran to its end', false, `it stopped in "${seg}" at ${sndR(now, 1)} s`);
+      else {
+        // riding straight: the beds alone
+        const q = in_('straight', x => x.t > M.straight[0] + 1), quiet = { hiss: mx(q, 'hiss'), scrub: mx(q, 'scrub'), creak: mx(q, 'creak') };
+        const bed = soundLevel(75) * 0, t0 = M.straight[0] + 1, t1 = M.straight[1];
+        // the same stretch with the three new gains held shut would be the beds alone: they are 0, so it is; say how loud that is
+        res.ride.quiet = { ...quiet, all: sndR(band(t0, t1, [20, 20000])), hiss: sndR(band(t0, t1, B.hiss)), scrub: sndR(band(t0, t1, B.scrub)) }; void bed;
+        row('riding straight on a calm line, the hiss, the scrub and the creak are silent', quiet.hiss < 1e-4 && quiet.scrub < 1e-4 && quiet.creak < 1e-4, `their gains reach ${quiet.hiss.toExponential(1)}, ${quiet.scrub.toExponential(1)} and ${quiet.creak.toExponential(1)} (the effects bus is at ${res.ride.quiet.all} dB, as the beds leave it)`);
+        // the hiss: flat, then the cut as it builds, then its top
+        const cut = in_('cutL'), top = cut.reduce((a, x) => x.load > a.load ? x : a, cut[0]), full = cut.find(x => Math.abs(x.steer) >= 0.95) || cut[cut.length - 1];
+        const w1 = [full.t, full.t + 0.4], w2 = [Math.min(top.t - 0.2, M.cutL[1] - 0.4), Math.min(top.t + 0.2, M.cutL[1])], ld = w => mean(fr.filter(x => x.t > w[0] && x.t <= w[1]), 'load');
+        const hs = { flat: band(t0, t1, B.hiss), early: band(...w1, B.hiss), top: band(...w2, B.hiss), loadEarly: ld(w1), loadTop: ld(w2), hzEarly: sndCentroid(r.fx, sr, ...w1, [1500, 12000]), hzTop: sndCentroid(r.fx, sr, ...w2, [1500, 12000]), hzFlat: sndCentroid(r.fx, sr, t0, t1, [1500, 12000]) };
+        res.ride.hiss = Object.fromEntries(Object.entries(hs).map(([k, v]) => [k, sndR(v, k.startsWith('load') ? 2 : k.startsWith('hz') ? 0 : 1)]));
+        hs.oldTop = sndBand(r0.fx, sr, ...w2, B.hiss); hs.oldFlat = sndBand(r0.fx, sr, t0, t1, B.hiss); hs.oldHzTop = sndCentroid(r0.fx, sr, ...w2, [1500, 12000]); hs.allFlat = band(t0, t1, [20, 20000]); hs.allTop = band(...w2, [20, 20000]); hs.oldAllTop = sndBand(r0.fx, sr, ...w2, [20, 20000]);
+        res.ride.hiss = Object.fromEntries(Object.entries(hs).map(([k, v]) => [k, sndR(v, k.startsWith('load') ? 2 : /[hH]z/.test(k) ? 0 : 1)]));
+        notes.push(`at the top of the cut the spray bed alone (the mix as it was) has ${sndR(hs.oldTop)} dB in ${B.hiss[0]}-${B.hiss[1]} Hz, centred ${Math.round(hs.oldHzTop)} Hz, and the whole effects bus at ${sndR(hs.oldAllTop)} dB; with the hiss (and the creak) ${sndR(hs.top)} dB, ${Math.round(hs.hzTop)} Hz and ${sndR(hs.allTop)} dB`);
+        row('the edge hiss rises with the edge', hs.top - hs.flat >= S.hiss && hs.early > hs.flat + 3 && hs.hzTop > hs.hzFlat + 150, `${B.hiss[0]}-${B.hiss[1]} Hz: ${sndR(hs.flat)} dB riding flat, ${sndR(hs.early)} dB as the edge comes on (the line at ${sndR(hs.loadEarly, 2)}x), ${sndR(hs.top)} dB at the top of the cut (${sndR(hs.loadTop, 2)}x): ${sndR(hs.top - hs.flat)} dB up (at least ${S.hiss}); 1.5-12 kHz is centred ${Math.round(hs.hzFlat)} Hz flat, ${Math.round(hs.hzTop)} Hz at the top`);
+        // the same edge with the line light (the edge going on as the rider turns back in, the line not yet taken up) and loaded (going on out of a straight line)
+        { const mid = x => x.st === 'riding' && Math.abs(x.steer) >= 0.6 && Math.abs(x.steer) <= 0.9, lt = in_('cutR', x => mid(x) && x.load < 0.65), hv = in_('cutL', x => mid(x) && x.load > 0.95);
+          if (lt.length < 6 || hv.length < 6) row('and is louder and brighter with the line loaded, on the same edge', false, `the cuts did not give both: ${lt.length} frames at 0.6-0.9 of an edge with the line under 0.65x, ${hv.length} with it over 0.95x`);
+          else { const wl = [lt[0].t - 1 / 60, lt[lt.length - 1].t], wh = [hv[0].t - 1 / 60, hv[hv.length - 1].t], g = { light: band(...wl, B.hiss), loaded: band(...wh, B.hiss), hzLight: sndCentroid(r.fx, sr, ...wl, [1500, 12000]), hzLoaded: sndCentroid(r.fx, sr, ...wh, [1500, 12000]), loadLight: mean(lt, 'load'), loadLoaded: mean(hv, 'load'), edgeLight: mean(lt.map(x => ({ e: Math.abs(x.steer) })), 'e'), edgeLoaded: mean(hv.map(x => ({ e: Math.abs(x.steer) })), 'e') };
+            res.ride.hissLoad = Object.fromEntries(Object.entries(g).map(([k, v]) => [k, sndR(v, k.startsWith('hz') ? 0 : 2)]));
+            row('and is louder and brighter with the line loaded, on the same edge', g.loaded - g.light >= S.more && g.hzLoaded > g.hzLight + 150, `at ${sndR(g.edgeLight, 2)} of an edge with ${sndR(g.loadLight, 2)}x on the line: ${sndR(g.light)} dB, centred ${Math.round(g.hzLight)} Hz; at ${sndR(g.edgeLoaded, 2)} with ${sndR(g.loadLoaded, 2)}x: ${sndR(g.loaded)} dB, centred ${Math.round(g.hzLoaded)} Hz (at least ${S.more} dB more, and 150 Hz higher)`); } }
+        // the side: left and right in the hiss band, against the side of the rider the spray's rail is on, on the screen
+        { const sd = {}; for (const m of ['cutL', 'cutR']) { const w = [M[m][1] - 1, M[m][1]], l = band(...w, B.hiss, [r.fx[0]]), rr = band(...w, B.hiss, [r.fx[1]]); sd[m] = { rl: sndR(rr - l), screen: Math.sign(mean(in_(m, x => x.t > w[0]), 'sx')), pan: sndR(mean(in_(m, x => x.t > w[0]), 'pan'), 2) }; }
+          res.ride.side = sd;
+          row('the hiss is on the side the spray is on', ['cutL', 'cutR'].every(m => sd[m].screen !== 0 && Math.sign(sd[m].rl) === sd[m].screen && Math.abs(sd[m].rl) >= S.side) && sd.cutL.screen !== sd.cutR.screen,
+            ['cutL', 'cutR'].map(m => `${m === 'cutL' ? 'cutting left' : 'cutting right'}: the spray is to the ${sd[m].screen > 0 ? 'right' : sd[m].screen < 0 ? 'left' : 'middle'} of the rider on the screen, the hiss band ${sndR(Math.abs(sd[m].rl))} dB louder on the ${sd[m].rl > 0 ? 'right' : 'left'}`).join('; ') + ` (at least ${S.side})`); }
+        // the creak: only with the line near the top of a hard cut
+        { const all = fr.filter(x => x.t <= M.ride2[1]), on = all.filter(x => x.creak > 0.05 * SND.creak), near = x => all.some(y => y.t > x.t - 0.5 && y.t <= x.t && y.load >= SND.creakLo), stray = on.filter(x => !near(x)), topC = mx(in_('cutL'), 'creak'), secs = on.length / 60;
+          let run = 0, longest = 0; for (const x of all) { run = x.creak > 0.05 * SND.creak ? run + 1 : 0; longest = Math.max(longest, run); }
+          res.ride.creak = { secs: sndR(secs, 2), longest: sndR(longest / 60, 2), stray: stray.length, top: sndR(topC, 3), topLoad: sndR(top.load, 2) };
+          row('the rope creaks near the top of a hard cut, briefly, and not otherwise', topC > 0.1 * SND.creak && stray.length === 0 && longest / 60 <= 1.2 && secs < 0.2 * all.length / 60, `its gain reaches ${sndR(topC, 3)} on the first cut, with ${sndR(top.load, 2)}x on the line at its top; it sounds for ${sndR(secs, 1)} s of ${sndR(all.length / 60, 0)}, ${sndR(longest / 60, 2)} s at the longest, and ${stray.length} frames of it come without ${SND.creakLo}x on the line in the half second before`); }
+        // the scrub
+        { const w = [M.butter[1] - 1, M.butter[1]], sc = { flat: band(t0, t1, B.scrub), butter: band(...w, B.scrub), across: mean(in_('butter', x => x.t > w[0]), 'across'), gain: mean(in_('butter', x => x.t > w[0]), 'scrub') };
+          res.ride.scrub = { flat: sndR(sc.flat), butter: sndR(sc.butter), across: sndR(sc.across, 2), gain: sndR(sc.gain, 3) };
+          row('a butter scrubs', sc.across > 0.75 && sc.butter - sc.flat >= S.scrub, `${B.scrub[0]}-${B.scrub[1]} Hz: ${sndR(sc.flat)} dB riding flat, ${sndR(sc.butter)} dB with the board held square (${sndR(sc.butter - sc.flat)} dB up, at least ${S.scrub})`); }
+        // nothing goes off on the water: no one-shot riding, cutting or sliding
+        { const stray = ev.filter(e => ['straight', 'cutL', 'cutR', 'coast', 'butter', 'back'].includes(e.seg));
+          row('no slap, thump, splash, twang or whip while the board stays on the water', stray.length === 0, stray.length ? stray.map(e => `${e.f} at ${sndR(e.t, 2)} s (${e.seg})`).join(', ') : `none in ${sndR(M.back[1], 0)} s of riding, cutting and sliding`); }
+        // the landings: what went off, with what, and whether it shows in the sound against the moment before
+        const first = (m, f, more = 0) => ev.find(e => e.f === f && e.t > M[m][0] && e.t <= M[m][1] + more), over = (e, b, len, gap = 0.02, pre = 0.15) => e ? band(e.t + 0, e.t + len, b) - band(e.t - pre - gap, e.t - gap, b) : -99;
+        { const so = first('ollie', 'slap'), s1 = first('jump1', 'slap', 0.1), s2 = first('jump2', 'slap', 0.1), lv = e => e ? band(e.t, e.t + 0.04, B.slap) : -99;
+          res.ride.slap = { ollie: so && { vn: sndR(so.a, 2), over: sndR(over(so, B.slap, 0.04)), level: sndR(lv(so)) }, jump: s1 && { vn: sndR(s1.a, 2), over: sndR(over(s1, B.slap, 0.04)), level: sndR(lv(s1)) }, jump2: s2 && { vn: sndR(s2.a, 2), over: sndR(over(s2, B.slap, 0.04)), level: sndR(lv(s2)) } };
+          row('the board slaps on a landing, softer for an ollie', so && s1 && over(so, B.slap, 0.04) >= S.ride && over(s1, B.slap, 0.04) >= S.ride && s1.a > so.a && lv(s1) - lv(so) >= S.more,
+            so && s1 ? `the ollie comes down at ${sndR(so.a, 2)} m/s: ${sndR(lv(so))} dB in ${B.slap[0]}-${B.slap[1]} Hz, ${sndR(over(so, B.slap, 0.04))} dB over the moment before; the wake jump at ${sndR(s1.a, 2)} m/s: ${sndR(lv(s1))} dB, ${sndR(over(s1, B.slap, 0.04))} dB over (each at least ${S.ride} over, the jump at least ${S.more} more)` : `no slap went off (ollie: ${!!so}, jump: ${!!s1})`);
+          const to = ev.filter(e => e.f === 'thump' && e.seg === 'ollie' && e.a >= SND.thumpLo), t1j = first('jump1', 'thump', 0.1);
+          res.ride.thump = { jump: t1j && { vn: sndR(t1j.a, 2), over: sndR(over(t1j, B.thump, 0.12, 0.02, 0.12)) }, ollie: to.length };
+          row('a heavy landing has a thump under it, an ollie has none', t1j && t1j.a >= SND.thumpLo && over(t1j, B.thump, 0.12, 0.02, 0.12) >= S.ride && to.length === 0,
+            t1j ? `the wake jump (${sndR(t1j.a, 2)} m/s): ${sndR(over(t1j, B.thump, 0.12, 0.02, 0.12))} dB in ${B.thump[0]}-${B.thump[1]} Hz over the moment before (at least ${S.ride}); the ollie (${so ? sndR(so.a, 2) : '?'} m/s) is under the ${SND.thumpLo} m/s a thump starts at` : 'no thump went off on the wake jump'); }
+        // the line
+        { const tw = ev.filter(e => e.f === 'twang' && e.a >= SND.twangLo), a = tw[0], hard = tw.reduce((m, e) => e.a > m.a ? e : m, tw[0] || { a: 0 });
+          res.ride.twang = tw.map(e => ({ t: sndR(e.t, 2), seg: e.seg, rate: sndR(e.a, 2), over: sndR(over(e, B.twang, 0.15, 0.02, 0.12)) }));
+          row('the line twangs when it snaps tight from slack', tw.length >= 2 && tw.every(e => fr.some(x => x.t > e.t - 0.4 && x.t < e.t && !x.taut)) && over(hard, B.twang, 0.15, 0.02, 0.12) >= S.ride,
+            tw.length ? `${tw.length} in the ride, each after the line had been slack, closing at ${tw.map(e => sndR(e.a, 2)).join(', ')} m/s; the hardest stands ${sndR(over(hard, B.twang, 0.15, 0.02, 0.12))} dB over the moment before in ${B.twang[0]}-${B.twang[1]} Hz (at least ${S.ride})` : 'none went off'); void a; }
+        // the wind
+        { const wo = ev.filter(e => e.f === 'whip' && e.seg === 'ollie' && e.a > 0), w1 = first('jump1', 'whip'), apex = w1 && fr.filter(x => x.t > w1.t && x.t < w1.t + 0.6 && x.st === 'air');
+          const ov = w1 ? band(w1.t + 0.08, w1.t + 0.28, B.whip) - band(w1.t - 0.25, w1.t - 0.03, B.whip) : -99;
+          res.ride.whip = { jump: w1 && { k: sndR(w1.a, 2), t: sndR(w1.t, 2), over: sndR(ov) }, ollie: wo.length }; void apex;
+          row('the wind whips over the top of a big air, not an ollie', w1 && w1.a > 0 && ov >= S.ride && wo.length === 0, w1 ? `the wake jump (${sndR(w1.a, 2)} of the way to a ${SND.whipHi} m air): ${sndR(ov)} dB in ${B.whip[0]}-${B.whip[1]} Hz over the moment before (at least ${S.ride}); none on the ollie` : 'no whip went off on the wake jump'); }
+        // the falls
+        { const f1 = first('fallSmall', 'splash', 0.2), f2 = first('fallBig', 'splash', 0.2), l1 = first('jump1', 'splash', 0.1), lv = e => e ? band(e.t, e.t + 0.3, B.splash) : -99;
+          const ok = f1 && f2 && f1.b >= 0 && f2.b >= 0;
+          res.ride.falls = { small: f1 && { fall: sndR(f1.b, 2), level: sndR(lv(f1)), over: sndR(over(f1, B.splash, 0.3)) }, big: f2 && { fall: sndR(f2.b, 2), level: sndR(lv(f2)), over: sndR(over(f2, B.splash, 0.3)) }, landing: l1 && { vol: sndR(l1.a, 2), level: sndR(lv(l1)) } };
+          row("a fall's splash is scaled by its speed", ok && f2.b > f1.b + 0.1 && lv(f2) - lv(f1) >= S.more && over(f1, B.splash, 0.3) >= S.ride, ok ? `off an ollie (${sndR(f1.b, 2)} of the way to the fastest): ${sndR(lv(f1))} dB in ${B.splash[0]}-${B.splash[1]} Hz, ${sndR(over(f1, B.splash, 0.3))} dB over the moment before; off the wake (${sndR(f2.b, 2)}): ${sndR(lv(f2))} dB (at least ${S.more} more)` : `the falls did not both splash as falls (small: ${f1 ? f1.b : 'none'}, big: ${f2 ? f2.b : 'none'})`); }
+      }
+    }
+
+    // ---- a minute of it, three times: every slider at 100; the same with this release's voices unplugged (the mix as
+    // it was); and the effects at 100 with the boat where it starts. The limiter's own first second is left out (it
+    // opens part closed whatever is playing).
+    { const names = ['sndSplash', 'sndSlap', 'sndThump', 'sndTwang', 'sndWhip'], count = {}; let falls = 0;
+      for (const f of names) if (has(f)) { const g = keep.fns[f] = window[f]; count[f] = 0; window[f] = (A, a, b) => { count[f]++; return g(A, a, b); }; }
+      const script = function* () { for (let k = 0; ; k++) {
+        yield* sndHold(1); yield* sndJump(k % 2 ? -1 : 1, 4 + k % 3); yield* sndHold(1.2); yield* sndHold(1.5, { KeyE: true }); yield* sndHold(1.5); yield* sndOllie();
+        yield* sndHold(1.5, { ArrowLeft: true }); yield* sndHold(2.5, { ArrowRight: true }); yield* sndHold(1);
+        if (k % 2 === 0) { yield* sndJump(-1, 5, 0.25); falls++; yield* sndWait(); } } };
+      const minute = async opts => { let n = 0, red = 0; boatZ = 0; simTime = 0; resetRider(); cam.mode = 0; cam.snap = true; fade.active = false;
+        const r = await soundRide(S.minute, script, opts, (i, A) => { n++; if (i > 90) red = Math.min(red, A.lim.reduction); });
+        return { frames: n, peak: sndPeak(r.out), fxPeak: sndPeak(r.fx), reduction: -red, made: r.made }; };
+      const all = await minute({ fx: 100, engine: 100 }), ev = Object.fromEntries(Object.entries(count).map(([k, v]) => [k.slice(3).toLowerCase(), v])), fallsAll = falls;
+      const was = await minute({ fx: 100, engine: 100, old: true }), fxOnly = await minute({ fx: 100, engine: 30 });
+      for (const f in keep.fns) window[f] = keep.fns[f];
+      const tidy = m => ({ peak: sndR(m.peak, 3), fxPeak: sndR(m.fxPeak, 3), reduction: sndR(m.reduction, 2), made: m.made });
+      res.minute = { secs: S.minute, frames: all.frames, falls: fallsAll, events: ev, all100: tidy(all), all100Old: tidy(was), fx100: tidy(fxOnly) };
+      const evs = Object.entries(ev).map(([k, v]) => `${v} ${k}`).join(', ');
+      row('nothing clips with every slider at 100', all.peak <= S.peak && fxOnly.peak <= S.peak, `over ${S.minute} s of riding, jumping and falling the output peaks at ${sndR(all.peak, 3)} of full scale (at most ${S.peak}); ${sndR(fxOnly.peak, 3)} with the boat at 30; ${sndR(was.peak, 3)} without this release's sounds`);
+      row('the new sounds do not lean on the limiter', fxOnly.reduction <= S.reduce && all.reduction - was.reduction <= S.added, `effects at 100, the boat at 30: the most it takes off is ${sndR(fxOnly.reduction, 2)} dB (at most ${S.reduce}); every slider at 100: ${sndR(all.reduction, 2)} dB, where the boat, the beds and the splash alone have it at ${sndR(was.reduction, 2)} dB (at most ${S.added} more)`);
+      row('the number of audio nodes does not grow', all.made === 0 && fxOnly.made === 0, `${all.made} nodes or buffers created in ${S.minute} s after the graph was built (${evs} calls)`);
+      row('the minute had all of it in it', names.every(f => count[f] > 0) && fallsAll > 0, `${evs}; ${fallsAll} falls`);
+    }
+
+    // ---- no audio at all: the game rides on
+    { const live = AU; let threw = null; AU = null;   // eslint-disable-line no-global-assign
+      try { resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60); playSplash(0.5); } catch (e) { threw = e; } finally { AU = live; }   // eslint-disable-line no-global-assign
+      row('with no audio graph the game rides on', !threw, threw ? String(threw) : '30 frames and a splash asked for, nothing thrown'); }
+  } catch (e) { bad.push(`checkSound stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    for (const f in keep.fns) window[f] = keep.fns[f];
+    if (keep.fx !== null) lens.fx = keep.fx;
+    Object.assign(SESSION, keep.session); updateSessionHUD(); document.getElementById('trick').className = keep.trick;
+    for (const k in keys) keys[k] = false; fade.active = false; boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}
+function S_TOP() { return typeof SND !== 'undefined' && SND.landTop ? SND.landTop - 0.2 : 7.3; }
