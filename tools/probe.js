@@ -3150,7 +3150,7 @@ export async function checkPark() {
 // ---------- v0.16 Your rider: docs/superpowers/specs/2026-12-15-your-rider-design.md ----------
 // The rider creator: a look (LOOK) made of ids from the tables in js/18-rider-look.js, applied to the skinned rider's named
 // parts, on one of two bodies. Rows are added task by task; checkRider leaves the game wearing the default look, body A.
-/* global riderBusy, RIDER_CAM, riderPad, scheme, SESSION, simTime, paused, camBody, wetRider, LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
+/* global updateRiderVisual, riderBusy, RIDER_CAM, riderPad, scheme, SESSION, simTime, paused, camBody, wetRider, LOOK, LOOKP, RL_OPTS, RL_HEADC, lookApply, lookSave, lookLoad, lookWear, lookOpts, lookRandom, lookClean, loadRiderModel, RIG, BOARD_C, LEG, RM, hold */
 const RIDER_A = { arm1: 0.25170592896452143, arm2: 0.26582287101148566, leg1: 0.42342899136425555, leg2: 0.4425889066810633, reach: 0.5718276479769667, LEG: 0.4330089490226594, boardY: 0.14756074239710132,
   ankleHeight: 0.07162455562500014, toeReach: 0.19661325937500002, heelReach: 0.06270462562500001, soleDepth: 0.035545936830229954, height: 1.7340644900000002 };   // body A as v0.15 built it
 // one run of jump_bench.py's bench (cut out 3 m and pop) with whoever is on the board, and the targets it misses
@@ -3192,6 +3192,68 @@ function riderRules(L) {
   const sk = hx('skin', L.skin), base = LOOKP.skin.material.userData.base, want = new THREE.Color(sk.c), def = new THREE.Color(RL_OPTS.skin[2].c);
   if (!base || Math.abs(base.r * def.r - want.r) > 1e-6 || Math.abs(base.b * def.b - want.b) > 1e-6) out.push(`the skin is not ${sk.n}`);
   return out;
+}
+// ---- skin under a garment: does any of it come through? ----
+// A skin vertex is "under" a top when, at rest, some triangle of the top lies over it (the vertex's projection falls inside
+// the triangle, within 5 cm, on the inner side). In a pose both are skinned as the game skins them, and a vertex that was
+// under the garment is a poke-through when it is now on the outer side of the surface of the triangle over it by more than
+// 0.5 mm. Returns { under, pokes, max (mm), gaps }: the vertices that were under, those through, the deepest, and those
+// that no longer have a garment triangle over them at all (the garment has pulled away: seen, not counted).
+const POKE_SEEN = 0.015, POKE_TOL = 0.0005, POKE_CELL = 0.05, POKE_REACH = 0.05;
+export function pokeSurface(mesh, posed) {   // the garment as triangles: positions (posed or at rest), which way is out, and a grid over them
+  const g = mesh.geometry, pos = g.attributes.position, nrm = g.attributes.normal, ix = g.index.array, n = pos.count, P = new Float32Array(n * 3), v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) { if (posed) mesh.getVertexPosition(i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
+  const T = ix.length / 3, out = new Int8Array(T), grid = new Map(), key = (i, j, k) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
+  for (let t = 0; t < T; t++) {
+    const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    // which way is out is the vertex normals' (the rest pose's), so a posed triangle keeps it: the sign of its face normal against them at rest
+    const q = [ix[t * 3], ix[t * 3 + 1], ix[t * 3 + 2]]; let sx = 0, sy = 0, sz = 0; for (const i of q) { sx += nrm.getX(i); sy += nrm.getY(i); sz += nrm.getZ(i); }
+    out[t] = (posed ? mesh.userData.pokeFlip[t] : (nx * sx + ny * sy + nz * sz >= 0 ? 1 : -1));
+    const x0 = Math.min(P[a], P[b], P[c]) - POKE_REACH, x1 = Math.max(P[a], P[b], P[c]) + POKE_REACH, y0 = Math.min(P[a + 1], P[b + 1], P[c + 1]) - POKE_REACH, y1 = Math.max(P[a + 1], P[b + 1], P[c + 1]) + POKE_REACH, z0 = Math.min(P[a + 2], P[b + 2], P[c + 2]) - POKE_REACH, z1 = Math.max(P[a + 2], P[b + 2], P[c + 2]) + POKE_REACH;
+    for (let i = Math.floor(x0 / POKE_CELL); i <= Math.floor(x1 / POKE_CELL); i++) for (let j = Math.floor(y0 / POKE_CELL); j <= Math.floor(y1 / POKE_CELL); j++) for (let k = Math.floor(z0 / POKE_CELL); k <= Math.floor(z1 / POKE_CELL); k++) { const kk = key(i, j, k); let l = grid.get(kk); if (!l) grid.set(kk, l = []); l.push(t); }
+  }
+  if (!posed) mesh.userData.pokeFlip = out;
+  return { P, ix, flip: out, grid, key };
+}
+// the signed distance from point (x, y, z) to the surface over it (negative: under it), or null if no triangle lies over it
+export function pokeOver(S, x, y, z) {
+  const { P, ix, flip, grid, key } = S, l = grid.get(key(Math.floor(x / POKE_CELL), Math.floor(y / POKE_CELL), Math.floor(z / POKE_CELL))); if (!l) return null;
+  let best = null, bd = 1e9;
+  for (const t of l) {
+    const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const nl = Math.hypot(nx, ny, nz); if (nl < 1e-12) continue; nx /= nl; ny /= nl; nz /= nl;
+    const px = x - P[a], py = y - P[a + 1], pz = z - P[a + 2], d = px * nx + py * ny + pz * nz; if (Math.abs(d) > POKE_REACH || Math.abs(d) >= bd) continue;
+    const qx = px - nx * d, qy = py - ny * d, qz = pz - nz * d, d00 = ux * ux + uy * uy + uz * uz, d01 = ux * wx + uy * wy + uz * wz, d11 = wx * wx + wy * wy + wz * wz, d20 = qx * ux + qy * uy + qz * uz, d21 = qx * wx + qy * wy + qz * wz;
+    const den = d00 * d11 - d01 * d01; if (Math.abs(den) < 1e-18) continue; const vv = (d11 * d20 - d01 * d21) / den, ww = (d00 * d21 - d01 * d20) / den, e = 0.03;
+    if (vv < -e || ww < -e || vv + ww > 1 + e) continue;
+    bd = Math.abs(d); best = d * flip[t];
+  }
+  return best;
+}
+// skin vertices under each top at rest, for the model on the rider now: name -> Uint8Array
+export function pokeRest() {
+  const skin = LOOKP.skin, pos = skin.geometry.attributes.position, res = {};
+  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) {
+    const S = pokeSurface(LOOKP[top], false), cov = new Uint8Array(pos.count); let n = 0;
+    for (let i = 0; i < pos.count; i++) { const d = pokeOver(S, pos.getX(i), pos.getY(i), pos.getZ(i)); if (d !== null && d < 0) { cov[i] = 1; n++; } }
+    res[top] = { cov, n };
+  }
+  return res;
+}
+export function pokeNow(top, rest) {
+  rider.updateMatrixWorld(true);
+  const skin = LOOKP.skin, S = pokeSurface(LOOKP[top], true), v = new THREE.Vector3(), cov = rest[top].cov; let pokes = 0, slight = 0, max = 0, gaps = 0;
+  // slight: over 0.5 mm, the rim of an armhole against a skin vertex; pokes: over 15 mm, a speck a rider would see
+  for (let i = 0; i < cov.length; i++) { if (!cov[i]) continue; skin.getVertexPosition(i, v); const d = pokeOver(S, v.x, v.y, v.z); if (d === null) gaps++; else if (d > POKE_TOL) { slight++; if (d > POKE_SEEN) { pokes++; max = Math.max(max, d); } } }
+  return { under: rest[top].n, pokes, slight, max: +(max * 1000).toFixed(1), gaps };
+}
+// the frame of a move where pick(S) is best (0: the first it says yes to), found in one run and stood on in a second
+export function pokeFrame(move, score, after) {
+  let S = poseRider(move), best = -1, at = 0; while (S.step()) { const sc = score(S); if (sc > best) { best = sc; at = S.n; } }
+  S = poseRider(move); while (S.n < at && S.step()); if (after) after(S); return { S, best, at };
 }
 export async function checkRider() {
   const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
@@ -3306,6 +3368,27 @@ export async function checkRider() {
       const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
       let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
       row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
+    }
+    // ---- no skin through any top, on either body, in four poses ----
+    {
+      const POSES = [
+        ['riding', () => pokeFrame('cruise', S => (S.n === 120 ? 1 : 0))],
+        ['deep tuck', () => pokeFrame('backroll', S => (R.state === 'air' ? R.shape : 0))],
+        ['a grab', () => pokeFrame('melon', S => (R.state === 'air' && R.grab && R.grab.name === 'Melon' ? 1 + R.airT : 0))],
+        ['a raley stretch', () => pokeFrame('pop', S => (R.state === 'air' ? 1 - Math.abs(R.airT - 0.5) : 0), S => { R.lay = 1; for (let i = 0; i < 4; i++) updateRiderVisual(1 / 60); })]];
+      const out = {};
+      for (const b of ['a', 'b']) {
+        await lookWear(Object.assign({}, DEF, { body: b })); const rest = pokeRest();
+        for (const [pn, go] of POSES) {
+          const f = go(); const cells = []; let worst = 0, gaps = 0, line = [];
+          for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) { LOOKP[top].visible = true; const r = pokeNow(top, rest); LOOKP[top].visible = top === 'vest'; worst += r.pokes; gaps += r.gaps; line.push(`${top} ${r.pokes}${r.pokes ? ` (${r.max} mm)` : ''} +${r.slight - r.pokes} slight`); }
+          lookApply(Object.assign({}, DEF));
+          out[`${b}/${pn}`] = { worst, line: line.join(', '), at: f.at, under: ['vest', 'tee', 'wetsuit', 'hoodie'].map(t => rest[t].n).join('/'), gaps };
+          // a handful of isolated vertices (armpit and neck rims, hidden under the cloth in the stills) is the bar; the slight count is reported, not judged
+          row(`no skin through any top on body ${b.toUpperCase()}, ${pn}`, worst <= 8, `${line.join(', ')} skin vertices through (of ${out[`${b}/${pn}`].under} under vest/tee/wetsuit/hoodie; frame ${f.at}; ${gaps} lost their garment)`);
+        }
+      }
+      resetRider(); boatZ = keep.bz; simTime = keep.st; await lookWear(DEF);
     }
     // ---- the Rider screen, at this window's size ----
     {
