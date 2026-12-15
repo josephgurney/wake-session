@@ -98,6 +98,42 @@ function lookApply(L=LOOK){
   return true;
 }
 
+
+// ---------- the board: five graphics drawn in code on the deck and the base ----------
+// 'crew' is the board the game has always had (paintBoardTop and paintBoardBase, js/08-rider.js). The others are navy, yellow
+// and hot pink; each wears its colours on the deck and again on the base, with the Lobster wordmark across the base.
+const RL_NAVY='#1f1b48', RL_YELLOW='#ffed00', RL_PINK='#e6007e';
+function lookBoardArt(id,c,base){
+  const x=c.getContext('2d'), w=c.width, h=c.height, ppm=w/(2*BOARD.halfW), sg=base?1:-1, X=m=>w*(0.5+sg*m/(2*BOARD.halfW)), Z=m=>h*(0.5-m/(2*BOARD.halfL));
+  const line=(col,wd,pts,curve)=>{ x.strokeStyle=col; x.lineWidth=wd*ppm; x.lineJoin='round'; x.lineCap='butt'; x.beginPath(); pts.forEach((q,i)=>i?x.lineTo(X(q[0]),Z(q[1])):x.moveTo(X(q[0]),Z(q[1]))); x.stroke(); };
+  const bar=(col,z0,z1)=>{ x.fillStyle=col; x.fillRect(0,Z(z1),w,Z(z0)-Z(z1)); };
+  if(id==='navy'){
+    x.fillStyle=RL_NAVY; x.fillRect(0,0,w,h);
+    for(let z=-0.5;z<0.66;z+=0.2){ line(RL_YELLOW,0.05,[[-0.3,z-0.09],[0,z+0.09],[0.3,z-0.09]]); line(RL_PINK,0.01,[[-0.3,z-0.16],[0,z+0.02],[0.3,z-0.16]]); }
+  } else if(id==='yellow'){
+    x.fillStyle=RL_YELLOW; x.fillRect(0,0,w,h);
+    bar(RL_NAVY,0.36,0.52); bar(RL_NAVY,-0.52,-0.36); bar(RL_NAVY,-0.05,0.05);
+    bar(RL_PINK,0.325,0.345); bar(RL_PINK,-0.345,-0.325);
+  } else if(id==='pink'){
+    x.fillStyle=RL_PINK; x.fillRect(0,0,w,h);
+    x.fillStyle=RL_NAVY; x.beginPath(); x.moveTo(X(-0.3),Z(0.04)); x.lineTo(X(0.3),Z(0.34)); x.lineTo(X(0.3),0); x.lineTo(X(-0.3),0); x.closePath(); x.fill();
+    line(RL_YELLOW,0.012,[[-0.3,0],[0.3,0.30]]); line(RL_YELLOW,0.012,[[-0.3,-0.3],[0.3,0]]);
+  } else { // wave
+    x.fillStyle=RL_NAVY; x.fillRect(0,0,w,h);
+    for(let k=0,z=-0.64;z<0.68;z+=0.11,k++){ const pts=[]; for(let u=-0.3;u<=0.301;u+=0.03)pts.push([u,z+0.035*Math.sin(u*17+k*0.9)]); line(k%2?RL_PINK:RL_YELLOW,0.05,pts); }
+  }
+  if(base&&lobsterOk()){ const iw=0.34*ppm, ih=iw*LOBSTER_IMG.naturalHeight/LOBSTER_IMG.naturalWidth; x.drawImage(LOBSTER_IMG,X(0)-iw/2,Z(0.33)-ih/2,iw,ih); }
+}
+let lookBoardId=null;
+function lookBoard(id,force){
+  const t=RM.boardTop.map, b=RM.boardBase.map; if(!t||!b)return;
+  if(!lookFind('board',id,LOOK))id='crew';
+  if(id===lookBoardId&&!force)return;
+  if(id==='crew'){ paintBoardTop(t.image); paintBoardBase(b.image); } else { lookBoardArt(id,t.image,false); lookBoardArt(id,b.image,true); }
+  t.needsUpdate=b.needsUpdate=true; lookBoardId=id;
+}
+if(!lobsterOk())LOBSTER_IMG.addEventListener('load',()=>{ if(lookBoardId&&LOOKP)lookBoard(lookBoardId,true); }); // the wordmark arrives late: paint again
+
 // a script added to the page when it is wanted (the second body: nobody who rides the first pays for it); settles when it ran or failed
 const lookScripts={};
 function lookLoadScript(src){
