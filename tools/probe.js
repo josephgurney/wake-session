@@ -2389,7 +2389,7 @@ export async function checkFlick() {
 
     // ---- the first ride
     { const rp = document.getElementById('set-ride'), n = () => { const e = document.getElementById('ride-n'); return fkShown(card()) && e ? e.textContent.trim() : null; }, line = () => { const e = document.getElementById('ride-line'); return e ? e.textContent.trim() : ''; };
-      if (!rp || !card()) { for (const what of ['"Replay the first ride" in settings starts it', 'worded for the input in use', 'each step ticks when done, in order', 'Skip ends it', 'it does not come back on a second visit', 'it never pauses the ride or takes a tap meant for it']) row(`first ride: ${what}`, false, `no ${rp ? '#ride card' : '#set-ride button in the settings dialog'}`); }
+      if (!rp || !card()) { for (const what of ['"Replay the first ride" in settings starts it', 'worded for the input in use', 'each step ticks when done, in order', 'done after the grab, and remembered', 'Skip ends it', 'it does not come back on a second visit', 'it never pauses the ride or takes a tap meant for it']) row(`first ride: ${what}`, false, `no ${rp ? '#ride card' : '#set-ride button in the settings dialog'}`); }
       else {
         F.reset(); rp.click(); F.tick(2); const at0 = n();
         row('first ride: "Replay the first ride" in settings starts it', /^1\s*\/\s*5$/.test(at0 || ''), `the card reads ${JSON.stringify(at0)}`);
@@ -2408,7 +2408,8 @@ export async function checkFlick() {
         // 4: flick as you let go
         flickCut(F, D.touch, { rot: 'frontFlip' }); F.tick(30); const s4 = n(); log();
         // 5: grab in the air
-        flickCut(F, D.touch, { grab: 'Melon' }); F.tick(30); const s5 = n(), flag = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })(); log();
+        // 5: grab in the air. The flag is kept as the grab is caught; the card says goodbye for a few seconds and goes
+        flickCut(F, D.touch, { grab: 'Melon' }); F.tick(2); const flag = (() => { try { return localStorage.getItem('tyc-ride'); } catch (_) { return null; } })(); log(); F.tick(300); const s5 = n();
         res.ride = { lines, steps: [early, half, s1, s2, s3, s4, s5] };
         row('first ride: each step ticks when done, in order', /^1/.test(early || '') && /^1/.test(half || '') && /^2/.test(s1 || '') && /^3/.test(s2 || '') && /^4/.test(s3 || '') && /^5/.test(s4 || ''), `a pop before the edges: ${early}; one edge: ${half}; both: ${s1}; load and pop: ${s2}; off the wake: ${s3}; a flick: ${s4}; a grab: ${s5 === null ? 'done, the card is gone' : s5}`);
         row('first ride: done after the grab, and remembered', s5 === null && flag != null, `card ${s5 === null ? 'gone' : 'still at ' + s5}, tyc-ride ${JSON.stringify(flag)}`);

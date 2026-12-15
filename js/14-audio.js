@@ -197,6 +197,9 @@ for(const el of settingsEl.querySelectorAll('input[name="set-light"]')){
 }
 // controls: Flick or Simple (js/15-input.js keeps the choice, and puts the switch where it was left)
 for(const el of settingsEl.querySelectorAll('input[name="set-controls"]'))el.addEventListener('change',()=>{ if(el.checked)setScheme(el.value,true); });
+// the thumb guide on or off, and the first ride again from the top (both js/15-input.js's)
+document.getElementById('set-overlay').addEventListener('change',e=>setOverlay(e.target.checked,true));
+document.getElementById('set-ride').addEventListener('click',()=>{ settingsEl.close(); rideStart(true); });
 function openSettings(){
   if(settingsEl.open)return;
   // let go of everything held, so nothing pops or grabs when the ride starts again

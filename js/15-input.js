@@ -47,7 +47,7 @@ function setScheme(v,save){
   for(const el of document.querySelectorAll('input[name="set-controls"]'))el.checked=el.value===scheme;
   if(save){ try{ localStorage.setItem(SCHEME_KEY,scheme); }catch(_){} }
 }
-function gatherInput(){ if(scheme==='simple')gatherSimple(); else gatherFlick(); }
+function gatherInput(){ if(scheme==='simple')gatherSimple(); else gatherFlick(); OB.seen=false; flickShow(); rideStep(); }
 
 // ---------- Simple: v0.12, as it was ----------
 let gpLoading=false, gpPrevButtons=[]; const GP={steer:0,flip:0,roll:0,handle:0};
@@ -165,7 +165,7 @@ flickSize(); addEventListener('resize',flickSize);
 // The right thumb. mode: 0 up, 1 down on the water (load), 2 swiped (slide), 3 down in the air (a grab), 4 down and
 // meaning nothing. grab: 0 none, 1 indy, 2 melon, 3 nose, 4 tail. st, sx, sy are its last sixteen samples, a ring
 // written in place: nothing here is made new while a thumb is down.
-const FL={id:null,mode:0,x0:0,y0:0,x:0,y:0,t0:0,load0:0,commit0:false,handle:0,fx:0,fy:0,ft:0,grab:0,far:false,n:0,
+const FL={id:null,k:0,mode:0,x0:0,y0:0,x:0,y:0,t0:0,load0:0,commit0:false,handle:0,fx:0,fy:0,ft:0,grab:0,far:false,n:0,
   st:new Float64Array(16),sx:new Float32Array(16),sy:new Float32Array(16)};
 const SW={dir:0,need:0,held:false,prev:0,t:0,out:0};                    // a swipe: which way, how many half turns are still owed, the slide input it makes
 const FQ={on:false,go:false,axis:0,dir:0,sgn:0,val:0,t:0,flip:0,roll:0};   // a flick thrown and waiting for the air: axis 1 a roll (R.flipIn), 2 a flip (R.rollIn)
@@ -205,7 +205,7 @@ function flickLetGo(){ FL.id=null; FL.mode=0; FL.handle=0; FL.grab=0; SW.need=0;
   zone.addEventListener('pointerdown',e=>{
     if(FL.id!==null)return; FL.id=e.pointerId; try{zone.setPointerCapture(e.pointerId);}catch(_){}
     begin(); e.preventDefault();
-    FL.n=0; flickSample(e); FL.x0=FL.fx=e.clientX; FL.y0=FL.fy=e.clientY; FL.t0=e.timeStamp; FL.handle=0; FL.grab=0;
+    FL.k++; FL.n=0; flickSample(e); FL.x0=FL.fx=e.clientX; FL.y0=FL.fy=e.clientY; FL.t0=e.timeStamp; FL.handle=0; FL.grab=0;
     if(R.state==='riding'){ FL.mode=1; FL.load0=R.load; FL.commit0=R.commit; R.loading=true; }   // as Space going down
     else if(R.state==='air'){ FL.mode=3; FL.grab=1; FL.far=false; }
     else FL.mode=4;
@@ -339,4 +339,158 @@ function gatherFlick(){
   R.slideIn=clamp((airHeld.slide?0:rk)+g.slide+SW.out,-1,1); R.pressIn=airHeld.press?0:press;
   R.handleIn=clamp(((keys.ShiftLeft||keys.ShiftRight||keys.KeyF)?1:0)-(keys.KeyX?1:0)+g.handle+FL.handle,-1,1);
 }
+
+// ---------- where the rider is on the glass ----------
+// The thumb guide and the first ride's card are never drawn over the rider: once a frame (and only while one of them is
+// up) his head, hips and the board's tips and middle go through the camera and its lens, as the last frame showed them,
+// into a box in CSS px. Anything within SEE_NEAR px of that box is taken away, and comes back once it is SEE_BACK px
+// clearer than that, so it does not flicker on the edge. One vector and one pair, written in place.
+const SEE_NEAR=36, SEE_BACK=22;
+const OB={seen:false,ok:false,x0:0,y0:0,x1:0,y1:0}, _ov=V3(), _on=[0,0];
+function seeRider(){
+  if(OB.seen)return; OB.seen=true;
+  const m=camera.matrixWorldInverse, tv=Math.tan(camera.fov*DEG/2), asp=camera.aspect, th=tv*asp, fish=(CAMS[cam.mode]||CAMS[0]).fish, rough=J.sh.lengthSq()<1e-6;
+  let x0=1e9, y0=1e9, x1=-1e9, y1=-1e9;
+  for(let i=0;i<5;i++){
+    if(rough){ _ov.copy(R.pos); if(i===0)_ov.y+=1.77; else if(i===1)_ov.y+=0.82; else if(i===2)_ov.z+=BOARD.halfL; else if(i===3)_ov.z-=BOARD.halfL; }
+    else if(i===0)rider.localToWorld(_ov.copy(J.head).addScaledVector(J.headUp,0.15));
+    else if(i===1)rider.localToWorld(_ov.copy(J.hips));
+    else rider.localToWorld(_ov.set(0,0,i===2?BOARD.halfL:i===3?-BOARD.halfL:0).applyQuaternion(board.quaternion).add(board.position));
+    _ov.applyMatrix4(m); if(_ov.z>-0.05)continue;
+    lensNdc(_ov.x/-_ov.z/th,_ov.y/-_ov.z/tv,fish,asp,_on);
+    const x=(_on[0]+1)/2*innerWidth, y=(1-_on[1])/2*innerHeight;
+    if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y;
+  }
+  OB.ok=x1>=x0; OB.x0=x0; OB.y0=y0; OB.x1=x1; OB.y1=y1;
+}
+// is this rectangle on (or, if it was taken away, still too near) the rider?
+function onRider(l,t,r,b,was){ const g=SEE_NEAR+(was?SEE_BACK:0); return OB.ok&&r>OB.x0-g&&l<OB.x1+g&&b>OB.y0-g&&t<OB.y1+g; }
+
+// ---------- the thumb guide ----------
+// A faint ring where the right thumb landed (#flick-ring), what each way does right now written round it, and a mark
+// that follows the thumb (#flick-dot). On the water: the four flicks, with the roll named for the way the board is
+// heading, and the slow drags that work the handle. In the air: the four grabs, the one in hand lit. On in Settings
+// until switched off. It reads the gesture reader's state and writes nothing back; the page is only touched when
+// something it shows has changed.
+const OVERLAY_KEY='tyc-overlay';
+const OV_SAYS=[null,['Front flip','Backroll','Tantrum','Front roll'],['Front flip','Front roll','Tantrum','Backroll'],['','Slide','',''],['Nose','Indy','Tail','Melon'],['','','','Slide']];   // up, right, down, left
+const OV_GRAB=[0,2,4,1,3];   // which label is lit for FL.grab
+const OV={on:true,k:-1,show:false,code:0,hi:0,hid:0,r:0,lw:0,x:0,y:0,dx:NaN,dy:NaN,sl:0,sr:0,st:0,sb:0,rc:new Float32Array(24),
+  ring:document.getElementById('flick-ring'),dot:document.getElementById('flick-dot'),fl:[],b:[],lit:[null]};
+for(const d of ['n','e','s','w']){ const b=OV.ring.querySelector(`[data-d="${d}"]`); OV.b.push(b); OV.fl.push(b.parentNode); OV.lit.push(b); }
+OV.lit.push(OV.fl[0].querySelector('small'),OV.fl[2].querySelector('small'));   // 5: out, 6: pull
+try{ if(localStorage.getItem(OVERLAY_KEY)==='0')OV.on=false; }catch(_){}
+function setOverlay(v,save){
+  OV.on=!!v; const cb=document.getElementById('set-overlay'); if(cb)cb.checked=OV.on;
+  if(save){ try{ localStorage.setItem(OVERLAY_KEY,OV.on?'1':'0'); }catch(_){} }
+}
+// its size for this screen: big enough to show round a thumb, and the safe areas its labels keep inside
+function ovSize(){
+  const u=clamp(Math.min(innerWidth,innerHeight),320,800), cs=getComputedStyle(document.getElementById('touch'));
+  OV.r=Math.round(clamp(0.085*u,48,68)); OV.lw=u<540?84:98;
+  OV.st=parseFloat(cs.paddingTop)||0; OV.sr=parseFloat(cs.paddingRight)||0; OV.sb=parseFloat(cs.paddingBottom)||0; OV.sl=parseFloat(cs.paddingLeft)||0;
+  OV.ring.style.width=OV.ring.style.height=2*OV.r+'px'; for(const e of OV.fl)e.style.width=OV.lw+'px';
+  OV.k=-1;
+}
+ovSize(); addEventListener('resize',ovSize);
+function ovPart(i,l,t,w,h){
+  const c=OV.rc, j=i*4; c[j]=l; c[j+1]=t; c[j+2]=l+w; c[j+3]=t+h;
+  if(i>0&&i<5){ const s=OV.fl[i-1].style; s.left=(l-OV.x+OV.r-1.5)+'px'; s.top=(t-OV.y+OV.r-1.5)+'px'; }   // from inside the ring's border
+}
+// A new touch: the ring goes where it landed, with a label on each side of it. A right thumb mostly lands near the
+// right and bottom edges, where there is no room to its right or under it (and the hand is over what room there is):
+// then right and down are tucked in beside left, each with an arrow to say which way it means.
+function ovLay(){
+  const r=OV.r, lw=OV.lw, g=6, x=OV.x=FL.x0, y=OV.y=FL.y0, x0=OV.sl+6, y0=OV.st+6, x1=innerWidth-OV.sr-6, y1=innerHeight-OV.sb-6, s=OV.ring.style;
+  s.left=(x-r)+'px'; s.top=(y-r)+'px';
+  const cx=clamp(x-lw/2,x0,Math.max(x0,x1-lw)), lx=Math.max(x-r-g-lw,x0), tuck=x+r+g+lw>x1||y+r+g+30>y1;
+  OV.ring.classList.toggle('tuck',tuck);
+  ovPart(0,x-r,y-r,2*r,2*r);
+  ovPart(1,cx,Math.max(y-r-g-30,y0),lw,30);
+  if(tuck){ ovPart(4,lx,y-28,lw,18); ovPart(2,lx,y-9,lw,18); ovPart(3,lx,y+10,lw,30); }
+  else { ovPart(4,lx,y-9,lw,18); ovPart(2,x+r+g,y-9,lw,18); ovPart(3,cx,y+r+g,lw,30); }
+  OV.dx=NaN;
+}
+function flickShow(){
+  const m=FL.mode, ring=OV.ring;
+  if(!(OV.on&&scheme==='flick'&&((m===1&&R.state==='riding')||m===2||m===3))){ if(OV.show){ OV.show=false; ring.hidden=true; } return; }
+  if(OV.k!==FL.k){ OV.k=FL.k; ovLay(); }
+  // what it says: in the air the grabs; swiped, the slide; else the flicks, the roll to the left being whichever one
+  // a flick that way would throw off this heading (flickStep, as the board leaves)
+  let code, hi=0;
+  if(m===3){ code=4; hi=OV_GRAB[FL.grab]; }
+  else if(m===2)code=SW.dir>0?3:5;
+  else { const yaw=R.travelYaw+(R.switchStance?Math.PI:0), lat=Math.sin(yaw); code=(Math.abs(lat)>0.05?lat>0:Math.cos(yaw)>=0)?1:2; hi=FL.handle>0?6:FL.handle<0?5:0; }
+  if(code!==OV.code){ OV.code=code; const says=OV_SAYS[code]; for(let i=0;i<4;i++)OV.b[i].textContent=says[i]; ring.classList.toggle('air',code===4); ring.classList.toggle('slide',code===3||code===5); }
+  if(hi!==OV.hi){ if(OV.lit[OV.hi])OV.lit[OV.hi].classList.remove('on'); if(OV.lit[hi])OV.lit[hi].classList.add('on'); OV.hi=hi; }
+  if(FL.x!==OV.dx||FL.y!==OV.dy){ OV.dx=FL.x; OV.dy=FL.y; OV.dot.style.transform='translate('+(FL.x-OV.x)+'px,'+(FL.y-OV.y)+'px)'; ovPart(5,FL.x-27,FL.y-27,54,54); }
+  // off the rider: the ring takes all of it away with it, a label or the mark only itself
+  seeRider(); const c=OV.rc; let hid=0;
+  for(let i=0;i<6;i++){ const j=i*4; if(onRider(c[j],c[j+1],c[j+2],c[j+3],OV.hid>>i&1))hid|=1<<i; }
+  if(hid!==OV.hid){ const ch=hid^OV.hid; OV.hid=hid;
+    if(ch&1)ring.classList.toggle('yield',(hid&1)!==0);
+    for(let i=1;i<5;i++)if(ch>>i&1)OV.fl[i-1].classList.toggle('yield',(hid>>i&1)!==0);
+    if(ch&32)OV.dot.classList.toggle('yield',(hid&32)!==0); }
+  if(!OV.show){ OV.show=true; ring.hidden=false; }
+}
+
+// ---------- the first ride ----------
+// The first session on a device is walked through five things, a line at a time on a small card (#ride), and each is
+// ticked off by doing it: both edges; a load and a pop; that off the wake; an invert thrown at the lip; a grab. Each
+// of the middle three wants an air of its own. The line is worded for the hands on it: the last of keys, touch or a
+// gamepad to be used, and Flick or Simple. It reads the game and never holds it up; Skip, or the fifth step, puts a
+// flag in the browser so it does not come back, and Settings can start it again.
+const RIDE_KEY='tyc-ride', RIDE_BYE=3;   // s the last line stays up
+const RIDE_SAYS=[   // by step: keys, touch on Flick, touch on Simple, a gamepad on Flick, a gamepad on Simple
+  ['Press ← then →. Those are your edges.','Left thumb: drag left, then right. Those are your edges.','Left thumb: drag left, then right. Those are your edges.','Left stick: left, then right. Those are your edges.','Left stick: left, then right. Those are your edges.'],
+  ['Hold Space to load the line. Let go to pop.','Right thumb: hold to load the line, lift to pop.','Hold Pop to load the line. Let go to pop.','Right stick: pull it down to load the line, let it go to pop.','Right stick: pull it down to load the line, let it go to pop.'],
+  ['Now cut in at the wake with Space held. Let go at the top.','Now cut in at the wake, thumb down. Lift at the top.','Now cut in at the wake holding Pop. Let go at the top.','Now cut in at the wake, stick held down. Let go at the top.','Now cut in at the wake, stick held down. Let go at the top.'],
+  ['Same again, and hold Q or E as you leave the lip.','Same again, but flick your thumb as it lifts: up, down or sideways.','Same again, and hold Tantrum or Front flip as you leave the lip.','Same again, but flick the stick on through the middle as you let go.','Same again, then push the stick sideways as you leave the lip.'],
+  ['In the air, hold A, D, W or S. That is a grab.','In the air, put your right thumb back down. That is a grab.','In the air, hold a grab button. Let go before you land.','In the air, push the right stick any way. That is a grab.','In the air, hold a bumper. That is a grab.'],
+  ['That is the lot. No Risk, No Story.','That is the lot. No Risk, No Story.','That is the lot. No Risk, No Story.','That is the lot. No Risk, No Story.','That is the lot. No Risk, No Story.']];
+const RD={on:false,asked:false,step:0,inp:isTouchDevice?'touch':'keys',said:-1,edges:0,was:'riding',airs:0,from:0,bye:-1,hid:false,n:0,x0:0,y0:0,x1:0,y1:0,
+  card:document.getElementById('ride'),num:document.getElementById('ride-n'),line:document.getElementById('ride-line'),skip:document.getElementById('ride-skip')};
+addEventListener('keydown',e=>{ if(!e.repeat)RD.inp='keys'; });
+addEventListener('pointerdown',e=>{ if(e.pointerType==='touch')RD.inp='touch'; },{passive:true});
+function rideSay(){
+  const v=RD.inp==='keys'?0:RD.inp==='touch'?(scheme==='flick'?1:2):scheme==='flick'?3:4;
+  if(RD.said===RD.step*8+v)return; RD.said=RD.step*8+v;
+  RD.num.textContent=Math.min(RD.step+1,5)+' / 5'; RD.line.textContent=RIDE_SAYS[RD.step][v]; RD.n=0;
+}
+// force: from Settings, whatever the flag says. Without it, as a new session asks: only if this browser has not had it
+function rideStart(force){
+  if(!force){ let had=null; try{ had=localStorage.getItem(RIDE_KEY); }catch(_){} if(had!=null)return; }
+  RD.on=true; RD.step=0; RD.edges=0; RD.said=-1; RD.bye=-1; RD.from=RD.airs; RD.hid=false;
+  RD.card.classList.remove('yield','tick'); RD.card.hidden=false; rideSay();
+}
+function rideEnd(){ RD.on=false; RD.card.hidden=true; try{ localStorage.setItem(RIDE_KEY,'1'); }catch(_){} }
+RD.skip.addEventListener('click',rideEnd);
+function rideStep(){
+  if(!RD.asked){ if(!started)return; RD.asked=true; rideStart(false); }
+  const st=R.state; if(st==='air'&&RD.was!=='air')RD.airs++; RD.was=st;
+  if(!RD.on)return;
+  if(RD.bye>=0){ if(simTime<RD.bye||simTime-RD.bye>RIDE_BYE){ RD.on=false; RD.card.hidden=true; return; } }
+  else {
+    // a gamepad in use: a button down, or a stick well off centre
+    const gps=navigator.getGamepads?navigator.getGamepads():null;
+    if(gps)for(let i=0;i<gps.length;i++){ const g=gps[i]; if(!g||!g.connected)continue; let used=false;
+      for(let b=0;b<g.buttons.length&&!used;b++)used=g.buttons[b].pressed;
+      for(let a=0;a<4&&a<g.axes.length&&!used;a++)used=Math.abs(g.axes[a])>0.5;
+      if(used){ RD.inp='pad'; break; } }
+    const air=st==='air'&&RD.airs>RD.from; let done=false;
+    if(RD.step===0){ if(st==='riding'){ if(R.steer>=0.5)RD.edges|=1; else if(R.steer<=-0.5)RD.edges|=2; } done=RD.edges===3; }
+    else if(RD.step===1)done=air&&R.popped;
+    else if(RD.step===2)done=air&&R.popped&&R.takeoffWake;
+    else if(RD.step===3)done=air&&(R.L.flip!==0||R.L.roll!==0);
+    else if(st==='air')for(const k in R.grabTop)if(R.grabTop[k]>=GRAB_CATCH)done=true;
+    if(done){ RD.step++; RD.from=RD.airs; RD.card.classList.remove('tick'); void RD.card.offsetWidth; RD.card.classList.add('tick');
+      if(RD.step>=5){ RD.bye=simTime; try{ localStorage.setItem(RIDE_KEY,'1'); }catch(_){} } }
+    rideSay();
+  }
+  // off the rider: where the card is, looked up when its words change and twice a second
+  if(--RD.n<0){ RD.n=30; const b=RD.card.getBoundingClientRect(); RD.x0=b.left; RD.y0=b.top; RD.x1=b.right; RD.y1=b.bottom; }
+  seeRider(); const over=onRider(RD.x0,RD.y0,RD.x1,RD.y1,RD.hid);
+  if(over!==RD.hid){ RD.hid=over; RD.card.classList.toggle('yield',over); }
+}
+setOverlay(OV.on,false);
 setScheme(scheme,false);   // the class on the page and the switch in Settings, from what was kept
