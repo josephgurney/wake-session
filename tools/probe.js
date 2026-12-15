@@ -2456,3 +2456,205 @@ export async function checkFlick() {
   }
   return { bad, notes, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
 }
+
+// ---------- Trick book (v0.14): docs/superpowers/specs/2026-12-15-trick-book-design.md, section A ----------
+// checkTricks(): the names, the raley, lines, goals, the trick list and the slim HUD, on the game as it is. The bench rows
+// (what each scripted jump is called and pays) are TRICK_NAMES in tools/jump_bench.py, read from there as the bench's other
+// tables are; the rest are scripted here. Returns { bad, rows, ... }; restores what it touches.
+/* global BOOK, trickName, LINE, LINE_MULT, LINE_REPEAT, LINE_WINDOW, LINE_SURF, LINE_SURF_MAX, lineTrick, lineBank, lineFall, lineClear, lineBonus, sessionStep, GOAL, GOALS, goalHit, LANDED, bookLand, bookLoad, bookFill, bookEl, HOW,
+   howLine, HL, RALEY_EDGE, RALEY_LOAD, RALEY_REACH, RALEY_WINDOW, RALEY_HOLD, RALEY_LAND, numbersOn, setNumbers, surfaceTrick */
+export const TRICKS_SPEC = {
+  // what the callout says for a rotation: [flips, rolls, half turns, laid out, switch, approach edge (1 heel, -1 toe, 0 flat), wake (0 flat, 1 wake, 2 wake to wake), the name]
+  names: [
+    [0, 0, 0, 0, 0, 0, 0, 'Ollie'], [0, 0, 0, 0, 0, 1, 1, 'Wake Jump'], [0, 0, 0, 0, 0, 1, 2, 'Wake to Wake'], [0, 0, 0, 0, 1, 0, 0, 'Switch Ollie'], [0, 0, 0, 0, 1, 1, 1, 'Switch Wake Jump'], [0, 0, 0, 0, 0, -1, 1, 'Toeside Wake Jump'],
+    [0, 0, 1, 0, 0, 1, 1, 'FS 180'], [0, 0, -1, 0, 0, 1, 1, 'BS 180'], [0, 0, 2, 0, 0, 1, 1, 'FS 360'], [0, 0, -2, 0, 0, 1, 1, 'BS 360'], [0, 0, 3, 0, 0, 1, 1, 'FS 540'], [0, 0, -3, 0, 0, 1, 1, 'BS 540'], [0, 0, 4, 0, 0, 1, 1, 'FS 720'],
+    [0, 0, 1, 0, 0, -1, 1, 'Toeside FS 180'], [0, 0, 1, 0, 1, 1, 1, 'Switch FS 180'], [0, 0, -2, 0, 1, 1, 1, 'Switch BS 360'],
+    [-1, 0, 0, 0, 0, 1, 1, 'Backroll'], [-1, 0, 1, 0, 0, 1, 1, 'Roll to Revert'], [-1, 0, -1, 0, 0, 1, 1, 'Roll to Blind'], [-1, 0, 2, 0, 0, 1, 1, 'Mobe'], [-1, 0, -2, 0, 0, 1, 1, 'Backroll BS 360'], [-1, 0, 3, 0, 0, 1, 1, 'Backroll FS 540'],
+    [-1, 0, 0, 0, 0, -1, 1, 'Toeside Backroll'], [-1, 0, 2, 0, 0, -1, 1, 'Toeside Backroll FS 360'], [-2, 0, 0, 0, 0, 1, 1, 'Double Backroll'], [-1, 0, 0, 0, 1, 1, 1, 'Switch Backroll'],
+    [1, 0, 0, 0, 0, -1, 1, 'Front Roll'], [1, 0, 1, 0, 0, -1, 1, 'Scarecrow'], [1, 0, -1, 0, 0, -1, 1, 'Front Roll to Blind'], [1, 0, 2, 0, 0, -1, 1, 'Front Roll FS 360'], [1, 0, 0, 0, 0, 1, 1, 'Heelside Front Roll'], [1, 0, 1, 0, 0, 1, 1, 'Heelside Front Roll to Revert'],
+    [0, -1, 0, 0, 0, 1, 1, 'Tantrum'], [0, -1, -1, 0, 0, 1, 1, 'Tantrum to Blind'], [0, -1, 1, 0, 0, 1, 1, 'Tantrum to Revert'], [0, -1, -2, 0, 0, 1, 1, 'Whirlybird'], [0, -1, 2, 0, 0, 1, 1, 'Tantrum FS 360'], [0, -1, 0, 0, 0, -1, 1, 'Toeside Tantrum'],
+    [0, 1, 0, 0, 0, -1, 1, 'Front Flip'], [0, 1, 1, 0, 0, -1, 1, 'Front Flip to Revert'], [0, 1, 0, 0, 0, 1, 1, 'Heelside Front Flip'], [-1, -1, 0, 0, 0, 1, 1, 'Backroll Tantrum'], [0, -2, 2, 0, 0, 1, 1, 'Double Tantrum FS 360'],
+    [0, 0, 0, 1, 0, 1, 1, 'Raley'], [0, 0, 1, 1, 0, 1, 1, 'Krypt'], [0, 0, -2, 1, 0, 1, 1, 'S-Bend'], [0, 0, -1, 1, 0, 1, 1, 'Raley to Blind'], [0, 0, 2, 1, 0, 1, 1, 'Raley FS 360'], [0, 0, 0, 1, 1, 1, 1, 'Switch Raley'], [0, 0, 1, 1, 1, 1, 1, 'Switch Krypt'], [-1, 0, 0, 1, 0, 1, 1, 'Raley Backroll'],
+  ],
+  // Names the callout is not allowed to carry: ones a wakeboarder would not recognise, and ones that need a move the game cannot do
+  refused: ['Blind Judge', 'KGB', 'Tootsie Roll', 'Crow Mobe', 'Tantrum to Fakie', 'Hoochie', 'Wrapped', 'Pass'],
+  // lines: the multiplier by links (a first trick is a line of one: x1), what the same trick again pays, the window (s of riding)
+  mult: [1, 1, 1.25, 1.5, 1.75, 2], repeat: [1, 0.5, 0.25, 0.1], window: [3, 8], surf: [2, 5], spamMax: 2.2,
+  // the raley: the handle out by this much within RALEY_WINDOW of the air, off an edge of at least this much, on a wake
+  raley: { edge: [0.5, 0.7], reach: [0.2, 0.5], window: [0.15, 0.4], hold: [0.3, 0.8], land: [0.2, 0.5], fps: [60, 30, 20] },
+  // the HUD with numbers off: these are all there is, and these are gone (and come back with them on)
+  slim: ['score', 'book-open', 'speed', 'airline'], numbers: ['best', 'falls', 'rope', 'line', 'edge', 'quality'],
+};
+export async function checkTricks() {
+  if (typeof BOOK === 'undefined' || typeof trickName !== 'function') return ['the trick book is missing (BOOK, trickName in js/11-game.js)'];
+  const S = TRICKS_SPEC, bad = [], rows = [], res = {}, f2 = v => v == null ? 'never' : (+v).toFixed(2), inR = (v, [lo, hi]) => v != null && v >= lo && v <= hi;
+  const row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
+  const keep = { mode: cam.mode, session: { ...SESSION }, bz: boatZ, st: simTime, trick: document.getElementById('trick').className, show: showTrick, phys: [physics, gatherInput], fx: typeof lens !== 'undefined' ? lens.fx : null,
+    line: { ...LINE, names: LINE.names.slice(), counts: LINE.counts.slice() }, goal: { ...GOAL, on: GOAL.on.slice() }, numbers: numbersOn, W: innerWidth, H: innerHeight, hud: document.getElementById('hud').style.visibility, store: {}, landed: Object.keys(LANDED) };
+  for (const k of ['tyc-book', 'tyc-numbers', 'tyc-ride', 'tyc-controls']) try { keep.store[k] = localStorage.getItem(k); } catch (_) { /* no storage here */ }
+  const shown = []; showTrick = (...a) => { shown.push(a.slice(0, 4)); keep.show(...a); };   // eslint-disable-line no-global-assign
+  if (keep.fx !== null) lens.fx = false;
+  const src = await (await fetch('/tools/jump_bench.py?' + Date.now())).text();
+  const run = (0, eval)('(' + src.split('RUN_JS = """')[1].split('"""')[0] + ')');
+  const TN = (0, eval)('[' + src.split('\nTRICK_NAMES = [')[1].split('\n]')[0].replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null') + ']');
+  const F = flickRig(), D = flickDevs(F), U = F.U;
+  const bookHas = new Set(); let go = null;
+  const pick = name => { const el = document.querySelector(`input[name="set-controls"][value="${name}"]`); if (!el) return false; if (!el.checked) el.click(); return el.checked; };
+  try {
+    // ---- the names, for every rotation the book knows, in regular and switch, off either edge
+    { const wrong = []; for (const [f, r, s, lay, sw, edge, wake, want] of S.names) { const got = trickName(f, r, s, !!lay, !!sw, edge, wake); if (got !== want) wrong.push(`${want}: said "${got}"`); }
+      row(`names: ${S.names.length} rotations are called what a rider calls them`, !wrong.length, wrong.length ? wrong.slice(0, 6).join('; ') : 'all');
+      const odd = []; for (const b of BOOK) { if (b.f === undefined) continue; for (const sw of [false, true]) { const n = trickName(b.f, b.r, b.s, !!b.lay, sw, b.edge, 1); if (n !== (sw ? 'Switch ' : '') + b.name) odd.push(`${b.name}${sw ? ' (switch)' : ''}: "${n}"`); } }
+      row('names: every named trick in the book is what it says, from its own approach, regular and switch', !odd.length, odd.length ? odd.slice(0, 5).join('; ') : `${BOOK.filter(b => b.f !== undefined).length} tricks, two stances each`);
+      const seen = new Set(BOOK.map(b => b.name)), banned = S.refused.filter(n => seen.has(n) || S.names.some(r => r[7] === n));
+      row('names: none of the names a rider would wince at, none that need a move the game cannot do', !banned.length, banned.length ? `in the book: ${banned.join(', ')}` : 'none');
+      const dup = BOOK.map(b => b.name).filter((n, i, a) => a.indexOf(n) !== i); row('names: no trick listed twice', !dup.length, dup.join(', ') || 'none'); }
+
+    // ---- the bench rows: scripted jumps on the real physics, called and paid as TRICK_NAMES says
+    { res.bench = [];
+      for (const t of TN) { const r = run(t.run), text = (r.shown || []).slice(0, 3), name = r.result === 'landed' ? text[0] : null, pts = r.result === 'landed' ? +String(text[1] || '').replace(/[^\d]/g, '') : null, lay = r.layMax;
+        res.bench.push({ row: t.name, result: r.result, said: r.result === 'landed' ? name : r.failReason, pts, lay: +lay.toFixed(2), held: +(r.layHeld || 0).toFixed(2) });
+        let ok = true, got = `${r.result}${r.failReason ? ` (${r.failReason})` : ''}, called "${name || ''}", ${pts == null ? '-' : pts} points`;
+        if (t.want) { ok = r.result === 'landed' && name === t.want && inR(pts, t.pts); if (r.result === 'landed') { const base = name.replace(/^W2W /, '').replace(/^Tweaked |^(Switch |Heelside |Toeside )/, '$1'); bookHas.add(base); } }
+        else ok = r.result === 'bail' && (r.failReason || '').includes(t.fail);
+        if (t.lay === true) { ok = ok && lay >= 0.99; got += `, laid out to ${f2(lay)}`; } else if (t.lay === false) { ok = ok && lay === 0; got += `, laid out to ${f2(lay)}`; }
+        row(`bench: ${t.name}${t.want ? ` is "${t.want}" for ${t.pts[0]} to ${t.pts[1]}` : ` falls: ${t.fail}`}`, ok, got); }
+      [physics, gatherInput] = keep.phys; F.reset(); }   // eslint-disable-line no-global-assign
+
+    // ---- by hand: an ollie off flat water, the surface moves, the first ones in a trick list
+    { F.flat(); shown.length = 0; F.key('Space', true); F.tick(40); F.key('Space', false); F.until(() => R.state === 'air', 1); F.until(() => R.state !== 'air', 3); F.tick(5);
+      const n = shown.filter(s => !s[3]).map(s => s[0]).join(' | '); row('names: an ollie off flat water is called "Ollie"', n === 'Ollie', `called "${n}", ${R.state}`); bookHas.add('Ollie');
+      for (const [what, want, n, hold] of [['surface 180', 'Surface 180', 1, false], ['surface 360', 'Surface 360', 2, false], ['butter slide', 'Butter Slide', 1, true]]) { F.flat(1.5); shown.length = 0;
+        if (hold) { F.key('KeyE', true); F.tick(105); F.key('KeyE', false); } else for (let i = 0; i < n; i++) { const sw = R.switchStance; F.key('KeyE', true); F.until(() => Math.abs(R.slide) * FK_DEG > 92 && boardAcross() > 85, 3); F.key('KeyE', false); if (i < n - 1) F.until(() => R.switchStance !== sw, 3); }
+        F.tick(170); const said = shown.filter(s => !s[3]).map(s => s[0]).join(' | '); row(`names: a ${what} is called "${want}"`, said.includes(want), `called "${said}"`); bookHas.add(want); }
+      const missing = BOOK.map(b => b.name).filter(n => !bookHas.has(n) && !['Melon', 'Indy', 'Nose', 'Tail'].includes(n));
+      row('names: every name in the book is called by at least one scripted jump (or the by-hand rows)', !missing.length, missing.length ? `never produced on real physics: ${missing.join(', ')}` : 'all');
+      for (const g of ['Melon', 'Indy', 'Nose', 'Tail']) bookHas.add(g); }
+
+    // ---- the raley: off the keys, the thumbs and the pad, and not by accident
+    { const R0 = S.raley; hud(true); F.down(9, 4, 4); F.up(9); F.tick(2); pick('flick');   // (a first touch puts the touch layer up; Flick is the way in whose handle is a thumb)
+      // one scripted cut on a device, with the handle let out as a rider does it (keys: X held as the board leaves; thumb: dragged up as it loads, lifted at the lip; pad: the left trigger)
+      const cut = (dev, fps, o = {}) => { F.reset(); if (dev.name === 'pad') F.padOn(true); let phase = 'settle', n = 0, off = 0, res = 'no jump', lay = 0, held = 0, armed = null, out = false, pulled = false, lifted = false;   // (tick(1 / fps): the game takes whatever frame length it is given)
+        const tk = () => { dev.frame(); tick(1 / fps); F.t += 1000 / fps; if (F.each) F.each(); if (o.look) o.look(); };
+        for (let i = 0; i < fps * 30; i++) {
+          const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+          if (phase === 'settle') { if (++n > dev.settle * fps / 60) phase = 'out'; }
+          if (phase === 'out') { dev.steer(-1); if (R.pos.x < -(xc + 6)) { phase = 'coast'; dev.steer(0); } }
+          else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; dev.steer(o.edge == null ? 1 : o.edge); dev.load(true); } }
+          else if (phase === 'in') {
+            if (o.handle && dev.name === 'touch' && F.ptr[2] && !out) { const y0 = F.pad0[1], to = y0 - FLICK_SPEC.handle[1] * U * 1.1; if (F.ptr[2].y > to) F.move(2, F.ptr[2].x, Math.max(to, F.ptr[2].y - FLICK_SPEC.handle[1] * U * 1.1 / (0.5 * fps))); }
+            if (R.state === 'air') { dev.load(false); dev.steer(0); phase = 'air'; }
+            else if (R.vySurf > 1.5 && R.pos.x < 0) { if (o.handle && !o.late && dev.name !== 'touch') { dev.handle(-1); out = true; } dev.load(false); dev.steer(0); phase = 'off'; lifted = true; }
+          }
+          else if (phase === 'off') { if (R.state === 'air') phase = 'air'; else if (++off > 40 * fps / 60) break; }
+          if (phase === 'air') {
+            if (R.state !== 'air') { res = R.state === 'bail' ? 'bail' : 'landed'; break; }
+            if (armed === null) armed = R.layArm || R.layOn; lay = Math.max(lay, R.lay);
+            if (o.spin) dev.steer(R.airT < o.spin.charge ? o.spin.dir || 1 : 0);
+            if (o.handle && o.late && R.airT >= o.late && !out) { dev.handle(-1); out = true; }
+            if (o.handle && o.until != null && R.airT >= o.until && out && !pulled && !o.stay) { dev.handle(o.pull != null ? 1 : 0); pulled = true; }
+            if (o.handle && o.pull != null && R.airT >= o.pull && out) { dev.handle(1); }
+          }
+          tk();
+        }
+        held = R.layHeld; const called = shown.filter(s => !s[3]).map(s => s[0]).join(' | '), reason = shown.filter(s => s[3]).map(s => s[0]).join(' | ');
+        F.release(); F.tick(10); if (dev.name === 'pad') F.padOn(false); return { res, lay: +lay.toFixed(2), held: +held.toFixed(2), armed, called, reason, lifted }; };
+      go = (dev, fps, o) => { shown.length = 0; return cut(dev, fps, o); };
+      res.raley = {};
+      // handle left alone: no layout, whatever the device, whatever the speed of the frames
+      for (const dn of ['keys', 'touch', 'pad']) { const r = go(D[dn], 60, {}); res.raley['alone_' + dn] = r; row(`raley: ${dn}: the same cut with the handle left alone is a plain jump`, r.res === 'landed' && r.lay === 0 && !/Raley|S-Bend|Krypt/.test(r.called), `${r.res}, laid out ${r.lay}, called "${r.called}"`); }
+      for (const dn of ['keys', 'touch', 'pad']) { const r = go(D[dn], 60, { handle: true, until: 0.5, pull: 0.9 }); res.raley['out_' + dn] = r;
+        row(`raley: ${dn}: handle out at the lip on a hard heelside cut is a Raley, laid out and pulled back under`, r.res === 'landed' && r.lay >= 0.99 && /Raley/.test(r.called), `${r.res}${r.reason ? ` (${r.reason})` : ''}, laid out ${r.lay} for ${r.held} s, called "${r.called}"`); }
+      for (const fps of S.raley.fps.slice(1)) { const a = go(D.keys, fps, {}), r = go(D.keys, fps, { handle: true, until: 0.5, pull: 0.9 }); res.raley['out_keys_' + fps] = r;
+        row(`raley: keys at ${fps} fps: plain with the handle alone, a Raley with it out`, a.res === 'landed' && a.lay === 0 && r.res === 'landed' && r.lay >= 0.99 && /Raley/.test(r.called), `alone: ${a.res}, ${a.lay}; out: ${r.res}${r.reason ? ` (${r.reason})` : ''}, laid out ${r.lay} for ${r.held} s, "${r.called}"`); }
+      { const r = go(D.keys, 60, { handle: true, late: 0.4, until: 0.8 }); res.raley.late = r; row('raley: the handle let out too late (0.4 s into the air) is not one', r.lay === 0 && !/Raley/.test(r.called), `laid out ${r.lay}, called "${r.called}"`); }
+      { const r = go(D.pad, 60, { handle: true, edge: 0.6, until: 0.5, pull: 0.9 }); res.raley.easy = r; row('raley: an easy cut (60 percent of an edge from the stick) with the handle out is not one', r.lay === 0 && !/Raley/.test(r.called), `${r.res}, laid out ${r.lay}, armed ${r.armed}, called "${r.called}"`); }
+      { const r = go(D.keys, 60, { handle: true, edge: -1, until: 0.5, pull: 0.9 }); res.raley.toe = r; row('raley: a toeside cut with the handle out is not one', r.lay === 0 && !/Raley/.test(r.called), `${r.res}, laid out ${r.lay}, called "${r.called}"`); }
+      { F.flat(); F.key('Space', true); F.tick(40); F.key('KeyX', true); F.key('Space', false); F.until(() => R.state === 'air', 1); F.tick(30); const on = R.layOn || R.lay > 0; F.key('KeyX', false); F.until(() => R.state !== 'air', 3); F.tick(5);
+        row('raley: an ollie off flat water with the handle out is not one', !on, `laid out ${on}`); }
+      { const r = go(D.keys, 60, { handle: true, until: 0.5, pull: 0.9, spin: { charge: 0.3, dir: -1 } }); res.raley.sbend = r; row('raley: a raley with the spin wound in the other way is an S-Bend or a Raley to Blind, not a fall', r.res === 'landed' && r.lay >= 0.99, `${r.res}${r.reason ? ` (${r.reason})` : ''}, "${r.called}"`); }
+      // the numbers the trigger is held to
+      row(`raley: thresholds are in the ranges the spec gives (edge ${R0.edge[0]}-${R0.edge[1]}, handle ${R0.reach[0]}-${R0.reach[1]}, window ${R0.window[0]}-${R0.window[1]} s, hold ${R0.hold[0]}-${R0.hold[1]} s, fall over ${R0.land[0]}-${R0.land[1]})`,
+        inR(RALEY_EDGE, R0.edge) && inR(RALEY_REACH, R0.reach) && inR(RALEY_WINDOW, R0.window) && inR(RALEY_HOLD, R0.hold) && inR(RALEY_LAND, R0.land), `edge ${RALEY_EDGE}, load ${RALEY_LOAD}, handle ${RALEY_REACH}, window ${RALEY_WINDOW}, hold ${RALEY_HOLD}, fall ${RALEY_LAND}`); }
+
+    // ---- lines
+    { const L = LINE, sc0 = SESSION.score, mk = () => { lineClear(); L.said = ''; SESSION.score = 0; }, bank = () => { for (let i = 0; i < LINE_WINDOW * 60 + 30 && L.links > 0; i++) sessionStep(1 / 60); };
+      row('lines: the window and the steps are the spec\'s', inR(LINE_WINDOW, S.window) && LINE_MULT.join() === S.mult.join() && LINE_REPEAT.join() === S.repeat.join() && inR(LINE_SURF, S.window) && inR(LINE_SURF_MAX, S.surf), `window ${LINE_WINDOW} s, steps ${LINE_MULT.join(' ')}, repeat ${LINE_REPEAT.join(' ')}, surface tops up to ${LINE_SURF} s ${LINE_SURF_MAX} times`);
+      mk(); const p = ['A', 'B', 'C', 'D', 'E', 'F'].map(n => lineTrick(n, 1000, true)); const mults = []; mk(); for (const n of ['A', 'B', 'C', 'D', 'E', 'F']) { lineTrick(n, 1000, true); mults.push(L.mult); }
+      row('lines: three different tricks inside the window multiply as the table says, and it keeps going to the top step', mults.join() === S.mult.slice(1).concat([2]).join() && p.every(v => v === 1000), `x${mults.join(' x')}; each trick pays its own ${p.join(', ')} as it lands`);
+      mk(); for (const n of ['A', 'B', 'C']) lineTrick(n, 1000, true); const pot = L.pot, b0 = lineBonus(), s0 = SESSION.score; bank(); row('lines: the window lapsing banks the bonus (pot x (multiplier - 1)) and nothing else', SESSION.score - s0 === b0 && b0 === Math.round(pot * 0.5 / 10) * 10 && L.links === 0, `${pot} in the pot, bonus ${b0}, banked ${SESSION.score - s0}, line ${L.links ? 'still alive' : 'over'}`);
+      mk(); const same = [1, 2, 3, 4, 5, 6].map(() => lineTrick('A', 1000, true)); row('lines: the same trick again pays less each time and builds no multiplier', same[1] < same[0] && same[2] < same[1] && L.mult === 1 && L.links === 1 && same.reduce((a, b) => a + b, 0) <= 1000 * S.spamMax, `pays ${same.join(', ')}; multiplier x${L.mult}, ${L.links} link(s)`);
+      mk(); for (const n of ['A', 'B', 'C']) lineTrick(n, 1000, true); const sc1 = SESSION.score; const pre = lineBonus(); lineFall(); row('lines: a fall loses the line and what it had earned', L.links === 0 && L.pot === 0 && SESSION.score === sc1 && pre > 0, `${pre} lost, score ${SESSION.score - sc1} more, line ${L.links ? 'alive' : 'gone'}`);
+      mk(); const alone = lineTrick('Surface 180', 150, false); lineTrick('Surface 180', 150, false); row('lines: a surface move alone builds no line', alone === 150 && L.links === 0 && L.t === 0 && L.mult === 1, `paid ${alone}, ${L.links} links, clock ${L.t}`);
+      mk(); lineTrick('A', 1000, true); lineTrick('B', 1000, true); L.t = 0.5; const surf = []; for (let i = 0; i < 4; i++) { lineTrick('Surface 180', 150, false); surf.push(+L.t.toFixed(2)); L.t = 0.5; } row('lines: a surface move keeps a live line alive, a few times between airs, and adds no link', L.links === 2 && surf.slice(0, LINE_SURF_MAX).every(v => v >= LINE_SURF - 0.01) && surf.slice(LINE_SURF_MAX).every(v => v < LINE_SURF - 0.01), `clock after each: ${surf.join(', ')}; ${L.links} links`);
+      mk(); sessionStep(1 / 60); row('lines: no clock and no cost while there is no line', L.t === 0 && SESSION.score === 0, `clock ${L.t}`);
+      // three real jumps, back to back, on the keys: the window is long enough to land the next one
+      { F.reset(); shown.length = 0; mk(); const gaps = []; let landedAt = null;
+        const jump1 = (sd, spin) => { let phase = 'out', airSeen = false, t0 = F.t; for (let i = 0; i < 60 * 14; i++) { const d = boatZ - STERN_OFF - R.pos.z, xc = crestX(d);
+            if (phase === 'out') { D.keys.steer(-sd); if (-sd * R.pos.x > xc + 5) { phase = 'coast'; D.keys.steer(0); } }
+            else if (phase === 'coast') { if (R.state === 'riding' && Math.abs(R.vel.x) < 0.5) { phase = 'in'; D.keys.steer(sd); D.keys.load(true); } }
+            else if (phase === 'in') { if (R.state === 'air') { D.keys.load(false); D.keys.steer(0); phase = 'air'; } else if (R.vySurf > 1.5 && sd * R.pos.x < 0) { if (landedAt != null) gaps.push(+((simTime - landedAt)).toFixed(2)); D.keys.load(false); D.keys.steer(0); phase = 'off'; } }
+            else if (phase === 'off') { if (R.state === 'air') phase = 'air'; }
+            if (phase === 'air') { airSeen = true; if (R.state !== 'air') { landedAt = simTime; break; } D.keys.steer(spin && R.airT < spin.charge ? spin.dir : 0); }
+            F.tick(); } F.release(); return airSeen && R.state !== 'bail'; };
+        const ok1 = jump1(1, { charge: 0.12, dir: 1 }), ok2 = jump1(-1, { charge: 0.12, dir: -1 }), ok3 = jump1(1, { charge: 0.3, dir: 1 });
+        const names = shown.filter(s => !s[3]).map(s => s[0]);
+        row('lines: three real jumps in a row (a 180, a 180 the other way off the other edge, a 360) make a line of three', ok1 && ok2 && ok3 && L.links === 3 && L.mult === 1.5, `${names.join(' | ')}; ${L.links} links, x${L.mult}, clock ${f2(L.t)} s left; riding time between landing and the next lip: ${gaps.join(', ')} s (window ${LINE_WINDOW})`);
+        res.line = { names, links: L.links, mult: L.mult, gaps }; }
+      lineClear(); SESSION.score = sc0; }
+
+    // ---- goals and the trick list
+    { GOAL.on = [0, 1, 2]; GOAL.next = 3; GOAL.done = 0; const id0 = GOALS[0].id, first = goalHit(id0), again = goalHit(id0);
+      row('goals: three at a time from a fixed list, each ticked once and then replaced', GOAL.on.length === 3 && GOALS.length >= 8 && new Set(GOALS.map(g => g.id)).size === GOALS.length && first && !again && GOAL.on[0] === 3 && GOAL.done === 1 && !document.getElementById('goal').hidden && /\S/.test(document.getElementById('goal-done').textContent), `${first ? 'ticked' : 'did not tick'}, again ${again ? 'ticked twice' : 'ticked once'}, now ${GOAL.on.join(', ')} of ${GOALS.length}, callout "${document.getElementById('goal-done').textContent}"`);
+      let n = 0; GOAL.on = [0, 1, 2]; GOAL.next = 3; GOAL.done = 0; for (const g of GOALS) if (goalHit(g.id)) n++; row('goals: working through the whole list ticks each exactly once, then says so', n === GOALS.length && GOAL.on.every(v => v < 0), `${n} of ${GOALS.length} ticked, left ${GOAL.on.join(', ')}`);
+      // the trick list
+      for (const k of Object.keys(LANDED)) delete LANDED[k]; try { localStorage.removeItem('tyc-book'); } catch (_) { /* */ }
+      const open = () => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyT', key: 't', bubbles: true, cancelable: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyT', key: 't', bubbles: true, cancelable: true })); };
+      F.reset(); F.tick(2); open(); const keyOpen = bookEl.open, pausedOn = paused, count = bookEl.querySelectorAll('.tricks li').length; const t0 = simTime; F.tick(30); const still = simTime === t0;
+      open(); await new Promise(r => setTimeout(r, 20)); const keyShut = !bookEl.open && !paused;
+      row('trick list: T opens it and pauses the ride, T shuts it', keyOpen && pausedOn && still && keyShut, `open ${keyOpen}, paused ${pausedOn}, world ${still ? 'held still' : 'moved'}, T again ${keyShut ? 'shut it' : 'did not'}`);
+      row('trick list: every trick in the book is in it, by family, none ticked yet', count === BOOK.length && !bookEl.querySelector('.tricks li.on'), `${count} of ${BOOK.length} entries`);
+      const bk = document.getElementById('book-open'); bk.click(); const btn = bookEl.open, pz = paused; bookEl.close(); await new Promise(r => setTimeout(r, 20)); row('trick list: the HUD button opens it and pauses, closing lets go', btn && pz && !paused, `${btn ? 'opened' : 'did not open'}, ${pz ? 'paused' : 'not paused'}, then ${paused ? 'still paused' : 'running'}`);
+      const hands = []; for (let v = 0; v < 5; v++) { const lines = BOOK.map(b => howLine(b, v)); hands.push(lines); }
+      const lo = []; hands.forEach((ls, v) => ls.forEach((l, i) => { if (!/^\S.{12,}\.$/.test(l) || /—|–/.test(l) || /undefined|\[object/.test(l)) lo.push(`${['keys', 'touch', 'touch Simple', 'pad', 'pad Simple'][v]} ${BOOK[i].name}: "${l}"`); }));
+      row('trick list: each trick says how, for keys, thumbs and a pad, on Flick and Simple, in a sentence', !lo.length && hands.every((ls, v) => v === 0 || ls.join() !== hands[0].join()), lo.length ? lo.slice(0, 3).join('; ') : '5 wordings x ' + BOOK.length + ' tricks');
+      bookLand('Raley'); bookLand('FS 180'); const stored = (() => { try { return JSON.parse(localStorage.getItem('tyc-book') || '[]'); } catch (_) { return null; } })();
+      for (const k of Object.keys(LANDED)) delete LANDED[k]; bookLoad(); bookFill(); const ticked = [...bookEl.querySelectorAll('.tricks li.on')].map(e => e.dataset.trick);
+      row('trick list: a trick landed is ticked, and kept in the browser across a reload', stored && stored.includes('Raley') && ticked.length === 2 && ticked.includes('Raley') && LANDED.Raley, `kept ${JSON.stringify(stored)}, after a reload ticked ${ticked.join(', ')}`); }
+
+    // ---- the HUD: four things with numbers off, the rest behind the switch, and clear of the rider on the Filmer
+    { const vis = id => { const e = document.getElementById(id); return !!e && e.getClientRects().length > 0; };
+      setNumbers(false, false); F.reset(); F.tick(10); const was = ['line', 'rope', 'edge'].map(id => { const e = document.getElementById(id); e.textContent = 'x'; return e; }); F.tick(30); const stale = was.every(e => e.textContent === 'x');
+      const offOk = S.slim.every(vis) && S.numbers.every(id => !vis(id)); const shownOff = S.slim.filter(vis), hiddenOff = S.numbers.filter(id => !vis(id));
+      setNumbers(true, false); F.tick(30); const goneOn = S.numbers.filter(id => !vis(id) && !document.getElementById(id).closest('.static')),   // (the fixed lines drop out on a phone with or without the switch)
+         onOk = !goneOn.length && ['line', 'rope', 'edge'].every(id => document.getElementById(id).textContent !== 'x'); setNumbers(false, false);
+      row('hud: with numbers off, only the score, the Tricks button, the speed and the state line show', offOk, `showing ${shownOff.join(', ')}; behind the switch: ${hiddenOff.join(', ')}`);
+      row('hud: the read-outs are not written while they are hidden, and are there with the switch on', stale && onOk, `hidden ones ${stale ? 'left alone' : 'rewritten'}; with numbers on they ${onOk ? 'show and update' : 'do not' + (goneOn.length ? ' (not showing: ' + goneOn.join(', ') + ')' : '')}`);
+      const sw = document.getElementById('set-numbers'); row('hud: the numbers switch is in settings, off for a new player', !!sw && !sw.defaultChecked, sw ? `there, ${sw.defaultChecked ? 'on' : 'off'} as served` : 'missing');
+      // the Filmer, at the size the page is: over a spin, a raley and a ride with a live line and a goal showing, nothing of the HUD over the rider's box
+      const size = `${innerWidth}x${innerHeight}`; cam.mode = 3; cam.snap = true; setNumbers(false, false);
+      const C = { frames: 0, over: {}, deg: 0, degOver: 0, degMax: 0, last: '', yielded: 0 }, ids = ['degrees', 'linehud', 'goal', 'airline'];
+      const look = () => { const b = F.box(); C.frames++;
+        const chk = (name, el) => { if (!fkShown(el)) return; const r = el.getBoundingClientRect(); if (r.height >= 1 && fkOver(r, b)) C.over[name] = (C.over[name] || 0) + 1; };
+        for (const id of ids) chk(id, document.getElementById(id));
+        const dg = document.getElementById('degrees'); if (!dg.hidden) { C.deg++; if (dg.classList.contains('yield')) C.yielded++; const v = parseInt(document.getElementById('deg-n').textContent, 10); if (v > C.degMax) C.degMax = v; const nm = document.getElementById('deg-name').textContent; if (nm) C.last = nm; } };
+      lineClear(); lineTrick('A', 1000, true); lineTrick('B', 1000, true); goalSay('Land a spin', 'Next: Link a three trick line');
+      const a = go(D.keys, 60, { spin: { charge: 0.12, dir: 1 }, look }), lastA = C.last, degA = C.deg, maxA = C.degMax; C.last = ''; const b2 = go(D.keys, 60, { handle: true, until: 0.5, pull: 0.9, look });
+      row(`hud ${size}: the counter shows while a rotation turns, climbs past 90, and says the name it lands as`, a.res === 'landed' && degA > 5 && maxA >= 90 && lastA !== '' && a.called.endsWith(lastA), `${a.res}, ${degA} frames, up to ${maxA} degrees, last said "${lastA}", landed "${a.called}"`);
+      row(`hud ${size}: on the Filmer nothing this release adds to the HUD (the counter, the line, the goal, the state line) is over the rider`, C.frames > 100 && !Object.keys(C.over).length, `${C.frames} frames over a spin and a raley${Object.keys(C.over).length ? '; over the rider: ' + Object.entries(C.over).map(([k, v]) => `${k} in ${v}`).join(', ') : ''} (the counter went out of the way in ${C.yielded} of ${C.deg} frames it was up)`);
+      res.hud = { size, ...C, raley: b2.called };
+      lineClear(); HL.row.hidden = true; HL.goal.hidden = true; cam.mode = keep.mode; }
+  } catch (e) { bad.push(`checkTricks stopped: ${String(e && e.stack || e).split('\n').slice(0, 3).join(' / ')}`); }
+  finally {
+    F.each = null; F.release(); F.padOn(false); showTrick = keep.show; if (keep.fx !== null) lens.fx = keep.fx;   // eslint-disable-line no-global-assign
+    [physics, gatherInput] = keep.phys;   // eslint-disable-line no-global-assign
+    for (const k in keep.store) try { if (keep.store[k] == null) localStorage.removeItem(k); else localStorage.setItem(k, keep.store[k]); } catch (_) { /* */ }
+    pick(keep.store['tyc-controls'] === 'simple' ? 'simple' : 'flick'); try { if (keep.store['tyc-controls'] == null) localStorage.removeItem('tyc-controls'); } catch (_) { /* */ }
+    Object.assign(SESSION, keep.session); Object.assign(LINE, keep.line); GOAL.on = keep.goal.on; GOAL.next = keep.goal.next; GOAL.done = keep.goal.done; GOAL.sw = keep.goal.sw;
+    for (const k of Object.keys(LANDED)) delete LANDED[k]; for (const n of keep.landed) LANDED[n] = true; setNumbers(keep.numbers, false);
+    updateSessionHUD(); lineHUD(); document.getElementById('trick').className = keep.trick; hud(keep.hud !== 'hidden'); if (bookEl.open) bookEl.close();
+    for (const k in keys) keys[k] = false; boatZ = keep.bz; simTime = keep.st; resetRider(); cam.mode = keep.mode; cam.snap = true;
+    updateBoatVisual(1 / 60); updateRiderVisual(1 / 60); updateCamera(1 / 60, true);
+  }
+  return { bad, n: rows.length, failed: rows.filter(r => !r.ok).length, ...res, rows };
+}

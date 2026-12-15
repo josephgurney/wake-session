@@ -32,7 +32,8 @@ function setNumbers(v,save){
 const HL={mult:document.getElementById('line-mult'),say:document.getElementById('line-say'),bar:document.getElementById('line-bar'),row:document.getElementById('linehud'),
   goal:document.getElementById('goal'),goalDone:document.getElementById('goal-done'),goalNext:document.getElementById('goal-next'),
   deg:document.getElementById('degrees'),degN:document.getElementById('deg-n'),degName:document.getElementById('deg-name'),
-  barW:-1,sayT:-1,goalT:-1,degOn:false,degHid:false,degV:-1,n:0,x0:0,y0:0,x1:0,y1:0};
+  barW:-1,sayT:-1,goalT:-1,degOn:false,degHid:false,degV:-1,n:0,x0:0,y0:0,x1:0,y1:0,
+  airOn:false,airHid:false,an:0,ax0:0,ay0:0,ax1:0,ay1:0};   // (the state line is under the speed on a phone, where the rider can be: it goes while he is under it, as the counter does)
 const LINE_SAY=3, GOAL_SAY=4.5;   // s: how long a banked or lost line, and a ticked goal, stay up
 // the line's row: what it is worth while it is alive; lineSay puts a last word there when it ends
 function lineHUD(){
@@ -42,7 +43,11 @@ function lineHUD(){
 function lineSay(text){ HL.sayT=simTime; hudText(HL.mult,''); hudText(HL.say,text); HL.row.classList.add('over'); HL.row.hidden=false; HL.barW=-1; HL.bar.style.transform='scaleX(0)'; }
 function goalSay(done,next){ HL.goalT=simTime; hudText(HL.goalDone,done); hudText(HL.goalNext,next?'Next: '+next:'That is all of them'); HL.goal.hidden=false; HL.goal.classList.remove('tick'); void HL.goal.offsetWidth; HL.goal.classList.add('tick'); }
 let hudClock=0;
+function airYield(){ seeRider(); const over=onRider(HL.ax0,HL.ay0,HL.ax1,HL.ay1,HL.airHid); if(over!==HL.airHid){ HL.airHid=over; el.air.classList.toggle('yield',over); } }
 function updateHUD(dt){
+  // the counter stays where it is and the rider moves: so whether he is under it is asked every frame, the words only on the clock
+  if(HL.degOn&&!HL.deg.hidden){ seeRider(); const over=onRider(HL.x0,HL.y0,HL.x1,HL.y1,HL.degHid); if(over!==HL.degHid){ HL.degHid=over; HL.deg.classList.toggle('yield',over); } }
+  if(HL.airOn)airYield();
   hudClock+=dt; if(hudClock<0.08)return; hudClock=0;
   const sp=Math.hypot(R.vel.x,R.vel.z)*2.237; hudText(el.speed,String(Math.round(sp)));
   const st=R.state; let say='', degOn=false;
@@ -68,6 +73,8 @@ function updateHUD(dt){
     if(R.reach>0.2)say+=(say?' · ':'')+'handle in'; else if(R.reach<-0.2)say+=(say?' · ':'')+'handle out';
   }
   hudText(el.air,say);
+  if(say!==''){ if(--HL.an<0||!HL.airOn){ HL.an=12; const b=el.air.getBoundingClientRect(); HL.ax0=b.left; HL.ay0=b.top; HL.ax1=b.right; HL.ay1=b.bottom; } HL.airOn=true; airYield(); }
+  else if(HL.airOn){ HL.airOn=false; if(HL.airHid){ HL.airHid=false; el.air.classList.remove('yield'); } }
   // the counter sits where the callout comes up, and goes while the rider is under it
   if(degOn){ if(--HL.n<0||!HL.degOn){ HL.n=6; HL.deg.hidden=false; const b=HL.deg.getBoundingClientRect(); HL.x0=b.left; HL.y0=b.top; HL.x1=b.right; HL.y1=b.bottom; }
     seeRider(); const over=onRider(HL.x0,HL.y0,HL.x1,HL.y1,HL.degHid); if(over!==HL.degHid||!HL.degOn){ HL.degHid=over; HL.deg.classList.toggle('yield',over); } }
