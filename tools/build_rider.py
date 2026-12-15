@@ -773,7 +773,7 @@ def build(mpfb, which="A"):
         k = 1 - 0.28 * np.exp(-(d / 0.004) ** 2) * front - 0.06 * (d < 0) * front
         return shade4(len(p), k[:, None])
 
-    hoodie = top_region(waist_y - 0.12, neck_open(*fit["hoodie_neck"]), 1.93)
+    hoodie = top_region(waist_y - 0.05, neck_open(*fit["hoodie_neck"]), 1.93)
     shell(hoodie, lambda p, n: 0.015 + 0.006 * flare(p, 0.03, 0.12), hoodie_colour, "hoodie", 6, rim_colour=hem_rim)
     # the hood, down: a roll of cloth behind the neck, thickest at the nape and fading into the hoodie's back
     hood = largest_component(in_body & (y > neck_y - 0.15) & (y < neck_y + 0.03) & (P[:, 2] < nck[2] + 0.005) & (np.abs(P[:, 0]) < 0.13)
