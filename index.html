@@ -277,6 +277,18 @@ body.touch #settings .kbd-only{display:none}
 #rider .grp{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 #rider .sw,#rider .chip{box-sizing:border-box;min-width:44px;min-height:44px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;border:0;color:var(--ink)}
 #rider .sw{width:44px;height:44px;padding:0;border-radius:50%;background:var(--c);box-shadow:inset 0 0 0 2px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.28)}
+#rider .pairs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr))}
+#rider .pair{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;min-height:88px;min-width:54px;padding:9px 3px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:7px;color:var(--ink);font:700 15px/1.04 var(--display);cursor:pointer;overflow-wrap:anywhere}
+#rider .pair small{display:block;font:500 12px/1.35 var(--body,sans-serif);opacity:.8}
+#rider .pair i{display:block;width:59px;height:23px;position:relative;background:linear-gradient(var(--rim),var(--rim)) center 5px/10px 4px no-repeat;filter:drop-shadow(0 1px 2px #0008)}
+#rider .pair i:before,#rider .pair i:after{content:"";position:absolute;top:0;left:0;box-sizing:border-box;width:28px;height:23px;border:3px solid var(--rim);border-radius:25% 35% 48% 46%;background:linear-gradient(155deg,var(--edge),var(--glass) 55%,var(--edge))}
+#rider .pair i:after{left:auto;right:0;transform:scaleX(-1)}
+#rider .pair i.round:before,#rider .pair i.round:after{border-radius:50%;width:24px;left:3px;border-width:2px}
+#rider .pair i.round:after{left:auto;right:3px}
+#rider .pair i.shield:before{width:100%;border-radius:5px;clip-path:polygon(0 0,100% 0,95% 93%,62% 100%,53% 54%,47% 54%,38% 100%,5% 93%)}
+#rider .pair i.shield:after{display:none}
+#rider .pair[data-id=yellow] i:before{border-width:3px 0 0}
+#rider .sw.mirror{background:linear-gradient(145deg,var(--c2),var(--c) 65%,var(--c2))}
 #rider .sw.two{background:linear-gradient(135deg,var(--c) 0 62%,var(--c2) 62% 100%)}
 #rider .sw.big{width:54px;height:54px;min-width:54px;min-height:54px}
 #rider .sw.board{border-radius:8px;width:54px}
@@ -606,7 +618,7 @@ body.simple #flick-pad,body.flick #pad{display:none}
     <div class="card">
       <!-- the game's version: bump it with every change that lands on main, so a stale cache shows at a glance (the loader
            also puts it on the game scripts' addresses, so a static host never serves a stale part) -->
-      <div class="ver" title="Game version">v0.17.0</div>
+      <div class="ver" title="Game version">v0.17.2</div>
       <div class="presents"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>presents</span></div>
       <h1>Thursday <em>Yacht Club</em></h1>
       <div class="tagline">No Risk, No Story.</div>
@@ -764,7 +776,7 @@ function bootFail(msg) {
   wave(document.querySelector('#loader .w2'), 34, 3, 120, 40);
 })();
 </script>
-<script src="assets/rider.js"></script>
+<script src="assets/rider.js?v=v0.17.2"></script>
 <script src="assets/lobster-wordmark.js"></script>
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",

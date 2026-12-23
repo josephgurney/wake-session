@@ -3173,13 +3173,13 @@ const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(
 // tail, the lenses only when they should be there), and each worn garment's colours as the tables say; returns what is wrong, if anything
 function riderRules(L) {
   const { names } = riderShown(), has = n => names.includes(n), out = [], tops = ['vest', 'tee', 'wetsuit', 'hoodie'].filter(has), heads = ['helmet', 'cap', 'hat', 'hair', 'hairlong'].filter(has);
-  for (const n of ['skin', 'eyes', 'shorts', 'boots', 'frame']) if (!has(n)) out.push(`no ${n}`);
+  for (const n of ['skin', 'eyes', 'shorts', 'boots']) if (!has(n)) out.push(`no ${n}`);
   if (tops.length !== 1 || tops[0] !== L.top) out.push(`tops shown: ${tops.join('+') || 'none'}, want ${L.top}`);
   const wantHead = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
   if (heads.length !== 1 || heads[0] !== wantHead) out.push(`headwear shown: ${heads.join('+') || 'none'}, want ${wantHead}`);
   if (has('strap') !== (L.head === 'helmet')) out.push('the chin strap is wrong');
   if (has('hairtail') !== (L.head === 'long' && L.top !== 'hoodie')) out.push('the long hair tail is wrong');
-  if (has('lens') !== (L.lens !== 'none')) out.push('the lenses are wrong');
+
   const col = (n, hex) => { const u = LOOKP[n].material.userData; return u.tA && u.tA.value.equals(new THREE.Color(hex)); };
   const hx = (k, id, o = L) => lookOpts(k, o).find(e => e.id === id);
   const tc = hx('topc', L.topc), sh = hx('shorts', L.shorts), hc = hx('headc', L.headc), fr = hx('frame', L.frame), ln = hx('lens', L.lens);
@@ -3187,8 +3187,12 @@ function riderRules(L) {
   if (!col('shorts', sh.c) || !LOOKP.shorts.material.userData.tB.value.equals(new THREE.Color(sh.c2))) out.push(`shorts are not ${sh.n} with ${sh.c2}`);
   const hn = { helmet: 'helmet', cap: 'cap', hat: 'hat', short: 'hair', long: 'hairlong' }[L.head];
   if (!col(hn, hc.c)) out.push(`${hn} is not ${hc.n}`);
-  if (!col('frame', fr.c)) out.push(`the frames are not ${fr.n}`);
-  if (ln.c && !col('lens', ln.c)) out.push(`the lenses are not ${ln.n}`);
+  const frame = 'frame' + fr.shape, lens = 'lens' + fr.shape;
+  if (has(frame) !== !!ln.c || names.filter(n => n.startsWith('frame')).length !== Number(!!ln.c)) out.push('wrong Lobster frame');
+  if (names.filter(n => n.startsWith('lens')).length !== Number(!!ln.c) || has(lens) !== !!ln.c) out.push('wrong mirror');
+  if (!LOOKP[frame].geometry.attributes.uv) out.push('missing temple print');
+  if (ln.c && !col(frame, fr.c)) out.push(`the frames are not ${fr.n}`);
+  if (ln.c && !col(lens, ln.c)) out.push(`the lenses are not ${ln.n}`);
   const sk = hx('skin', L.skin), base = LOOKP.skin.material.userData.base, want = new THREE.Color(sk.c), def = new THREE.Color(RL_OPTS.skin[2].c);
   if (!base || Math.abs(base.r * def.r - want.r) > 1e-6 || Math.abs(base.b * def.b - want.b) > 1e-6) out.push(`the skin is not ${sk.n}`);
   return out;
@@ -3300,7 +3304,7 @@ export async function checkRider() {
       const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
       const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
       row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
-      row('the default rider is 37,996 triangles, as today', sh.tris === 37996, `${sh.tris} triangles`);
+      row('the default rider draws 39,304 triangles', sh.tris === 39304, `${sh.tris} triangles`);
     }
     // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
     const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
@@ -3309,6 +3313,7 @@ export async function checkRider() {
       for (const k of ['skin', 'top', 'topc', 'shorts', 'head', 'headc', 'frame', 'lens', 'board']) {
         const opts = k === 'headc' ? [...RL_HEADC.hard.map(o => [{ head: 'helmet' }, o]), ...RL_HEADC.hair.map(o => [{ head: 'short' }, o]), ...RL_HEADC.hair.slice(0, 1).map(o => [{ head: 'long' }, o])] : RL_OPTS[k].map(o => [{}, o]);
         per[k] = opts.map(([extra, o]) => Object.assign({}, DEF, { body: b }, extra, { [k]: o.id }));
+        if (k === 'frame') per[k] = RL_OPTS.frame.flatMap(f => RL_OPTS.lens.map(l => ({ ...DEF, body: b, frame: f.id, lens: l.id })));
       }
       cases.push([b, per]);
     }
@@ -3348,7 +3353,7 @@ export async function checkRider() {
       }
       row('40 random riders: the right parts and colours, either body', errs.length === 0, errs.length ? errs.slice(0, 2).join(' | ') : `40 of 40 (${swaps} body changes)`);
     }
-    row(`no look puts more than 1.25 x today's triangles on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
+    row(`no look puts more than 1.25 x the original triangle count on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
     await lookWear(DEF);
     // ---- saving: ids only; a stored value that is junk falls back to the default, field by field ----
     {
@@ -3422,7 +3427,7 @@ export async function checkRider() {
       document.getElementById('rider-open').click(); for (let i = 0; i < 6; i++) tick(1 / 60);
       const rb = document.getElementById('rider-body'), heads = [...rb.querySelectorAll('h3')].map(h => h.querySelector('img') ? 'Lobsters' : h.textContent.trim());
       const grp = k => [...rb.querySelectorAll(`.grp[data-g="${k}"] button`)], names = [...rEl.querySelectorAll('.acts button')].map(b => b.textContent.trim());
-      const want = ['Body', 'Skin', 'Top', 'Shorts', 'Head', 'Lobsters', 'Board'], counts = { body: 2, skin: 6, top: 4, topc: 6, shorts: 6, head: 5, headc: 6, frame: 6, lens: 7, board: 5 };
+      const want = ['Body', 'Skin', 'Top', 'Shorts', 'Head', 'Lobsters', 'Board'], counts = { body: 2, skin: 6, top: 4, topc: 6, shorts: 6, head: 5, headc: 6, frame: 6, lens: 9, board: 5 };
       const badCount = Object.keys(counts).filter(k => grp(k).length !== counts[k]), logo = rb.querySelector('h3 img[alt="Lobster Eyewear"]');
       const order = JSON.stringify(heads) === JSON.stringify(want);
       row(`the Rider screen has its rows in order: Body, Skin, Top, Shorts, Head, Lobsters (with the logo), Board, then Surprise me and Back to the crew look (${size})`, order && badCount.length === 0 && !!logo && names[0] === 'Surprise me' && names[1] === 'Back to the crew look', `${heads.join(', ')}; ${badCount.length ? 'swatch counts off: ' + badCount.join(', ') : 'swatch counts as the tables'}; ${names.join(' | ')}`);
@@ -3440,6 +3445,12 @@ export async function checkRider() {
       const inLeft = pts.every(([x, y, z]) => z < 1 && x > 0 && x < sheet.left && y > 0 && y < H);
       row(`the rider is whole in the left of the picture, beside the sheet (${size})`, inLeft, pts.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`).join(' | ') + ` (sheet from ${Math.round(sheet.left)})`);
       // drag the picture to turn the rider; every swatch applies and is saved; Surprise me and the crew look
+      const zoom = rb.querySelector('[data-act=zoom]');
+      zoom.click(); tick(1 / 60); camera.updateMatrixWorld();
+      const eye = RIG.eyeOffset.clone().applyMatrix4(RIG.bones.head.matrixWorld).project(camera);
+      const visible = RIDER_CAM.closeUp && eye.z < 1 && Math.abs(eye.y) < 0.5 && eye.x > -1 && (eye.x + 1) * W / 2 < sheet.left;
+      zoom.click(); tick(1 / 60);
+      row(`Lobster close-up centres the face beside the sheet and returns to the rider (${size})`, visible && !RIDER_CAM.closeUp, eye.toArray().join(', '));
       const y0 = RIDER_CAM.yaw, ev = (t, x, y) => rEl.dispatchEvent(new PointerEvent(t, { clientX: x, clientY: y, pointerId: 7, bubbles: true }));
       ev('pointerdown', 40, 200); ev('pointermove', 120, 200); ev('pointerup', 120, 200); const turned = RIDER_CAM.yaw - y0;
       rEl.querySelector('[data-act=left]').click();

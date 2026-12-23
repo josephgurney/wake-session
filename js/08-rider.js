@@ -370,11 +370,12 @@ const JD=makeJoints();
 //   aimF, aimN, aimU  where the arms aim the handle from the hips: ahead of the chest, toward the lead hip, up, m
 //   ext   how long the arms are (1 = the reach)      level  how far the shoulders stay level with the horizon (0..1)
 //   drop  the lead shoulder low (-) or high, rad
+// At cruise, sit back over the heels and reach forward with the lead shoulder slightly lower.
 const POSE_N=13, POSTURES=new Float32Array([
   /* heelside riding */  0.05,-0.02, 0.04, 0.30,-0.12,   0.00, 1.00, 0.40, 0.03,-0.02, 1.01, 0.8,  0,
   /* heelside loaded */  0.08,-0.04, 0.14, 0.34,-0.10,   0.05, 1.00, 0.34, 0.05,-0.05, 1.03, 0.8,  0,
-  /* flat riding     */  0.00, 0.00,-0.08, 0.30,-0.15,  -0.02, 0.70, 0.33, 0.00, 0.03, 0.94, 0.6,  0,
-  /* flat loaded     */  0.03,-0.02, 0.20, 0.36,-0.26,   0.06, 0.72, 0.30, 0.03,-0.03, 0.98, 0.6,  0,
+  /* flat riding     */  0.06,-0.035,0.04, 0.36,-0.21,   0.11, 0.62, 0.54, 0.08, 0.19, 0.99, 0.6, -0.06,
+  /* flat loaded     */  0.08,-0.05, 0.20, 0.38,-0.26,   0.14, 0.68, 0.44, 0.06, 0.10, 0.98, 0.6, -0.05,
   /* toeside riding  */ -0.10, 0.01,-0.10, 0.24, 0.10,  -0.15, 0.22, 0.22,-0.05, 0.02, 0.90, 0.5, -0.10,
   /* toeside loaded  */ -0.12,-0.01, 0.06, 0.28, 0.06,  -0.09, 0.25, 0.20,-0.06,-0.02, 0.93, 0.5, -0.10,
   /* in the air      */ -0.02, 0.03, 0.00, 0.30,-0.15,   0.00, 0.80, 0.26, 0.06, 0.02, 0.90, 0.35, 0]);
@@ -829,10 +830,11 @@ function setupRig(gltf){
   holder.rotation.y=-Math.PI/2; holder.add(model); // the model faces +z; the rider's chest faces -x, nose of the board on their left
   const info=(model.getObjectByName('Rider')||model).userData||{};
   R.body=String(info.body||'A').toLowerCase();
-  model.traverse(o=>{ if(o.isBone)R.bones[o.name]=o; if(o.isMesh){ o.castShadow=true; o.frustumCulled=false; riderMaterial(o); } });
+  model.traverse(o=>{ if(o.isBone)R.bones[o.name]=o; if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false; riderMaterial(o,info.neckY); } });
   if(!R.bones.Root||!R.bones.hand_l) return;
   (function walk(b,at){ R.rest[b.name]=V3().copy(b.position).add(at); R.wq[b.name]=new THREE.Quaternion(); R.wp[b.name]=V3();
     for(const ch of b.children) if(ch.isBone) walk(ch,R.rest[b.name]); })(R.bones.Root,V3());
+  R.eyeOffset=V3().fromArray(info.eyeCentre).sub(R.rest.head);
   const rest=R.rest, dir=(a,b)=>V3().subVectors(rest[b],rest[a]).normalize();
   for(const [a,b] of [['pelvis','spine_01'],['spine_01','spine_02'],['spine_02','spine_03'],['spine_03','neck_01'],['neck_01','head'],
     ['upperarm_l','lowerarm_l'],['lowerarm_l','hand_l'],['upperarm_r','lowerarm_r'],['lowerarm_r','hand_r'],
@@ -845,6 +847,8 @@ function setupRig(gltf){
     const h=rest['hand_'+s], f=dir('hand_'+s,'middle_01_'+s), k=dir('pinky_01_'+s,'index_01_'+s);
     const back=V3().crossVectors(f,k).normalize(); if(V3().subVectors(rest['thumb_02_'+s],h).dot(back)>0)back.negate(); R['back_'+s]=back;
     for(const fn of ['index','middle','ring','pinky','thumb']) R.curl[fn+'_'+s]=V3().crossVectors(dir(fn+'_01_'+s,fn+'_02_'+s),V3().copy(back).negate()).normalize();
+    // Oppose the fingers around the bar. Curling the thumb like a fifth finger points it at the water.
+    R.curl['thumb_'+s].crossVectors(dir('thumb_01_'+s,'thumb_02_'+s),dir('thumb_01_'+s,'index_02_'+s)).normalize();
     const ff=dir('foot_'+s,'ball_'+s); ff.y=0; R['footFwd_'+s]=ff.normalize();
   }
   // stand the model in the bindings: its own leg length, ankles at sole height on the board, feet centred across it
@@ -865,11 +869,11 @@ const toM=(v,out)=>out.copy(v).applyQuaternion(RIG.qInv); // rider space -> mode
 // stand-in for light scattering under it), a clearcoat on the helmet and the sunglasses. Water darkens and glosses skin and
 // fabric, and it dries off: dark is the colour multiplier when soaked.
 const RIDER_MAT={
-  skin:  {sheen:0.3,sheenRoughness:0.5,sheenColor:[0.85,0.42,0.32],clearcoat:0.04,clearcoatRoughness:0.35, wet:{roughness:0.26,clearcoat:0.5,dark:0.86}},
+  skin:  {sheen:0.16,sheenRoughness:0.65,sheenColor:[0.55,0.24,0.16],clearcoat:0.02,clearcoatRoughness:0.38, wet:{roughness:0.32,clearcoat:0.32,dark:0.88}},
   vest:  {sheen:0.6,sheenRoughness:0.7,sheenColor:[0.32,0.32,0.34], wet:{roughness:0.4,sheen:0.15,dark:0.62}},
   shorts:{sheen:0.5,sheenRoughness:0.6,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.42,sheen:0.12,dark:0.6}},
   strap: {sheen:0.4,sheenRoughness:0.6,sheenColor:[0.22,0.22,0.24], wet:{roughness:0.45,sheen:0.1,dark:0.8}},
-  helmet:{clearcoat:1,clearcoatRoughness:0.1}, frame:{clearcoat:0.6,clearcoatRoughness:0.15}, lens:{clearcoat:1,clearcoatRoughness:0.02}, boots:{},
+  helmet:{clearcoat:0.55,clearcoatRoughness:0.26}, frame:{roughness:0.29,clearcoat:0.5,clearcoatRoughness:0.18}, lens:{metalness:0.68,roughness:0.12,clearcoat:0.48,clearcoatRoughness:0.08}, boots:{roughness:0.57,wet:{roughness:0.36,dark:0.72}},
   // the rest of the wardrobe (js/18-rider-look.js shows one top and one thing on the head)
   tee:    {sheen:0.5,sheenRoughness:0.7,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.5,sheen:0.12,dark:0.6}},
   wetsuit:{sheen:0.3,sheenRoughness:0.5,sheenColor:[0.25,0.25,0.28],clearcoat:0.1,clearcoatRoughness:0.5, wet:{roughness:0.3,clearcoat:0.4,sheen:0.1,dark:0.8}},
@@ -881,12 +885,13 @@ const RIDER_MAT={
   hairtail:{sheen:0.6,sheenRoughness:0.45,sheenColor:[0.25,0.2,0.16], wet:{roughness:0.5,sheen:0.3,dark:0.7}},
   eyes:{}
 };
-function riderMaterial(o){
-  const src=o.material, spec=RIDER_MAT[src.name]; if(!spec)return;
+function riderMaterial(o,neckY){
+  const src=o.material, key=src.name.startsWith('frame')?'frame':src.name.startsWith('lens')?'lens':src.name;
+  const spec=RIDER_MAT[key]; if(!spec)return;
   const m=new THREE.MeshPhysicalMaterial({name:src.name,vertexColors:src.vertexColors,side:src.side,roughness:src.roughness,metalness:src.metalness});
   for(const k in spec){ if(k==='wet')continue; if(k==='sheenColor')m.sheenColor.setRGB(...spec[k]); else m[k]=spec[k]; }
   if(spec.wet){ m.userData.dry={roughness:m.roughness,clearcoat:m.clearcoat,sheen:m.sheen}; m.userData.wet=spec.wet; RIG.wetMats.push(m); }
-  if(typeof RL_TINTED!=='undefined'&&RL_TINTED.has(src.name))lookTintMat(m); // its colours are the rider's choice
+  if(typeof RL_TINTED!=='undefined'&&RL_TINTED.has(src.name))lookTintMat(m,neckY??(RIG.body==='b'?1.397:1.488)); // its colours are the rider's choice
   o.material=m; src.dispose();
 }
 function wetRider(){
@@ -896,7 +901,7 @@ function wetRider(){
 }
 function setWorld(name,q){ const b=RIG.bones[name]; RIG.wq[name].copy(q); b.quaternion.copy(_rq2.copy(RIG.wq[b.parent.name]).invert().multiply(q)); }
 function fk(name){ const b=RIG.bones[name]; return RIG.wp[name].copy(b.position).applyQuaternion(RIG.wq[b.parent.name]).add(RIG.wp[b.parent.name]); }
-const FINGER_CURL=[60,75,45], THUMB_CURL=[15,30,25]; // degrees each finger joint folds round the handle
+const FINGER_CURL=[60,75,45], THUMB_CURL=[24,32,24]; // degrees each finger joint folds round the handle
 // A forearm turns about 90° either way from the handshake position (pronation, supination) and no further. q is a bone's
 // world rotation; whatever it turns about its own length (axis, in its parent's frame) past `max` is left out.
 const FOREARM_TWIST=90*DEG, _tq=new THREE.Quaternion(), _tq2=new THREE.Quaternion();
