@@ -259,12 +259,19 @@ function riderHeadLate(on){
 // The Rider screen's camera (js/18-rider-look.js). It is not in CAMS, so the camera button and the checks that go round CAMS
 // never meet it: updateCamera uses it while the screen is open. It stands in front of the rider, a little round to one side
 // (yaw), and the rider sits in the picture's left (frac: the part of the width the sheet covers), so the sheet does not.
-const RIDER_CAM={on:false,id:'rider',name:'Rider',sub:'',fish:0,blur:0,focus:0,yaw:0.55,pitch:0.1,dist:4.2,fov:34,frac:0.33,aim:camRiderScreen};
+const RIDER_CAM={closeUp:false,on:false,id:'rider',name:'Rider',sub:'',fish:0,blur:0,focus:0,yaw:0.55,pitch:0.1,dist:4.2,fov:34,frac:0.33,aim:camRiderScreen};
 const _rcF=V3(), _rcC=V3(), _rcR=V3();
 function camRiderScreen(dt,snap){
   const B=camBody(false); _rcC.copy(B.hips).lerp(B.head,0.2);
   if(RIG.holder)RIG.holder.getWorldDirection(_rcF); else _rcF.set(0,0,-1); _rcF.y=0; if(_rcF.lengthSq()<1e-6)_rcF.set(0,0,-1); _rcF.normalize();   // the way the chest faces
-  const a=RIDER_CAM.yaw, ca=Math.cos(a), sa=Math.sin(a), d=RIDER_CAM.dist, p=RIDER_CAM.pitch;
+  const close=RIDER_CAM.closeUp&&RIG.ready;
+  if(close){
+    const head=RIG.bones.head;
+    head.getWorldDirection(_rcF); _rcF.y=0; _rcF.normalize();
+    _rcC.copy(RIG.eyeOffset).applyMatrix4(head.matrixWorld);
+  }
+  const a=RIDER_CAM.yaw, ca=Math.cos(a), sa=Math.sin(a), p=RIDER_CAM.pitch;
+  const d=close?Math.max(0.53,0.41/(camera.aspect*(1-RIDER_CAM.frac))):RIDER_CAM.dist;
   CT.pos.set(_rcC.x+(_rcF.x*ca+_rcF.z*sa)*d*Math.cos(p),_rcC.y+Math.sin(p)*d,_rcC.z+(_rcF.z*ca-_rcF.x*sa)*d*Math.cos(p));
   // look a little to the camera's right of the rider, which puts the rider left of the middle of the picture
   _rcR.set(CT.pos.z-_rcC.z,0,-(CT.pos.x-_rcC.x)).normalize();

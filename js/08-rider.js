@@ -834,6 +834,7 @@ function setupRig(gltf){
   if(!R.bones.Root||!R.bones.hand_l) return;
   (function walk(b,at){ R.rest[b.name]=V3().copy(b.position).add(at); R.wq[b.name]=new THREE.Quaternion(); R.wp[b.name]=V3();
     for(const ch of b.children) if(ch.isBone) walk(ch,R.rest[b.name]); })(R.bones.Root,V3());
+  R.eyeOffset=V3().fromArray(info.eyeCentre).sub(R.rest.head);
   const rest=R.rest, dir=(a,b)=>V3().subVectors(rest[b],rest[a]).normalize();
   for(const [a,b] of [['pelvis','spine_01'],['spine_01','spine_02'],['spine_02','spine_03'],['spine_03','neck_01'],['neck_01','head'],
     ['upperarm_l','lowerarm_l'],['lowerarm_l','hand_l'],['upperarm_r','lowerarm_r'],['lowerarm_r','hand_r'],
@@ -872,7 +873,7 @@ const RIDER_MAT={
   vest:  {sheen:0.6,sheenRoughness:0.7,sheenColor:[0.32,0.32,0.34], wet:{roughness:0.4,sheen:0.15,dark:0.62}},
   shorts:{sheen:0.5,sheenRoughness:0.6,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.42,sheen:0.12,dark:0.6}},
   strap: {sheen:0.4,sheenRoughness:0.6,sheenColor:[0.22,0.22,0.24], wet:{roughness:0.45,sheen:0.1,dark:0.8}},
-  helmet:{clearcoat:0.55,clearcoatRoughness:0.26}, frame:{clearcoat:0.6,clearcoatRoughness:0.15}, lens:{clearcoat:1,clearcoatRoughness:0.02}, boots:{roughness:0.57,wet:{roughness:0.36,dark:0.72}},
+  helmet:{clearcoat:0.55,clearcoatRoughness:0.26}, frame:{roughness:0.29,clearcoat:0.5,clearcoatRoughness:0.18}, lens:{metalness:0.68,roughness:0.12,clearcoat:0.48,clearcoatRoughness:0.08}, boots:{roughness:0.57,wet:{roughness:0.36,dark:0.72}},
   // the rest of the wardrobe (js/18-rider-look.js shows one top and one thing on the head)
   tee:    {sheen:0.5,sheenRoughness:0.7,sheenColor:[0.3,0.3,0.32], wet:{roughness:0.5,sheen:0.12,dark:0.6}},
   wetsuit:{sheen:0.3,sheenRoughness:0.5,sheenColor:[0.25,0.25,0.28],clearcoat:0.1,clearcoatRoughness:0.5, wet:{roughness:0.3,clearcoat:0.4,sheen:0.1,dark:0.8}},
@@ -885,7 +886,8 @@ const RIDER_MAT={
   eyes:{}
 };
 function riderMaterial(o,neckY){
-  const src=o.material, spec=RIDER_MAT[src.name]; if(!spec)return;
+  const src=o.material, key=src.name.startsWith('frame')?'frame':src.name.startsWith('lens')?'lens':src.name;
+  const spec=RIDER_MAT[key]; if(!spec)return;
   const m=new THREE.MeshPhysicalMaterial({name:src.name,vertexColors:src.vertexColors,side:src.side,roughness:src.roughness,metalness:src.metalness});
   for(const k in spec){ if(k==='wet')continue; if(k==='sheenColor')m.sheenColor.setRGB(...spec[k]); else m[k]=spec[k]; }
   if(spec.wet){ m.userData.dry={roughness:m.roughness,clearcoat:m.clearcoat,sheen:m.sheen}; m.userData.wet=spec.wet; RIG.wetMats.push(m); }

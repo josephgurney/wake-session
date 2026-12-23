@@ -16,7 +16,7 @@ then visit http://localhost:8000/.
 
 Keyboard, gamepad or touch. Sound and music start on the first input. On a phone, landscape works best.
 
-The version sits small in the top-right corner of the start card (`v0.17.1` at the moment, the `.ver` line in `index.html`). It goes up with every change that lands on main, so if the corner shows an older number than main, the browser is still holding an old copy: reload, or clear the cache. The loader puts the same number on the address of each game script (`js/01-core.js?v=v0.9.0`), so a new release never runs with a stale part from a cache.
+The version sits small in the top-right corner of the start card (`v0.17.2` at the moment, the `.ver` line in `index.html`). It goes up with every change that lands on main, so if the corner shows an older number than main, the browser is still holding an old copy: reload, or clear the cache. The loader puts the same number on the address of each game script (`js/01-core.js?v=v0.9.0`), so a new release never runs with a stale part from a cache.
 
 ## Controls
 
@@ -110,13 +110,21 @@ python tools/build_rider.py --mpfb ../mpfb2 --body B
 
 Body shape (gender, age, muscle, weight, height, proportions) and outfit colours are constants at the top of the script. In the game, the pose solver works out where the hips, chest, hands, feet and gaze should be, and `driveRig()` turns that into bone rotations, re-solving arms and legs on the model's own bone lengths so the hands stay on the handle and the boots on the board. If the model can't load, the game falls back to the primitive rider.
 
+## Lobster Eyewear (v0.17.2)
+
+Open **Rider** with **U**, scroll to the Lobster logo and choose **View close up**. Drag to turn the rider. Each pair comes with a matching mirror. Pick another lens to customise it or **No shades** to take the whole pair off. **View full rider** returns to the wider shot.
+
+The four shapes are modelled from [Lobster’s product photos](https://lobstereyewear.co.uk/collections/shop-all). The Arnold Schwarzenipper has separate rounded-square lenses, the Prawnography has round rims, the Dr Shakamoto has a framed shield and the Afternoon Side Quest has an open lower edge. The crew wear the black Arnolds, white Dr Shakamotos and teal Prawnography. Existing frame IDs are preserved, including `navy` for the blue Arnolds.
+
+[See the six pairs on both bodies](docs/lobster-eyewear.png) in a software render with approximate lighting. The game adds sky reflections and angle-dependent mirror colour. Each pair uses two visible meshes with the temple print mapped onto the frame.
+
 ## Your rider (v0.16)
 
-Press **U**, the Rider button beside Tricks, D-pad down, or "Change your rider" in Settings. The game pauses, the camera swings round to the rider and a sheet opens on the right (a third of the screen at 1024x768, half on a phone held sideways, where it scrolls). Rows: Body (A classic, B lighter), Skin (6), Top (vest, tee, wetsuit, hoodie, six colours), Shorts (6), Head (helmet, cap, bucket hat, short hair, long hair), Lobsters (six frames, six lenses or none, the Lobster logo, the biggest swatches), Board (five graphics), Surprise me and Back to the crew look. No typing, every swatch is at least 44 px. Drag the picture to turn the rider; on a pad the stick and D-pad move round the sheet.
+Press **U**, the Rider button beside Tricks, D-pad down, or "Change your rider" in Settings. The game pauses, the camera swings round to the rider and a sheet opens on the right (a third of the screen at 1024x768, half on a phone held sideways, where it scrolls). Rows: Body (A classic, B lighter), Skin (6), Top (vest, tee, wetsuit, hoodie, six colours), Shorts (6), Head (helmet, cap, bucket hat, short hair, long hair), Lobsters (six pairs, eight lens tints or no shades), Board (five graphics), Surprise me and Back to the crew look. No typing, every swatch is at least 44 px. Drag the picture to turn the rider; on a pad the stick and D-pad move round the sheet.
 
 The look is saved as ids in `localStorage` key `tyc-rider`, so a bad or old value falls back field by field. The default keeps the red vest, white helmet and pink shades. Code: `js/18-rider-look.js` (the tables, `LOOK`, `lookApply`, `lookWear`, save and load, the boards, the sheet); `js/08-rider.js` loads the parts; `js/13-camera.js` has `RIDER_CAM`.
 
-How it is built: `tools/build_rider.py` now writes each garment and head piece as its own skinned mesh in the same GLB, and `--body B` writes `assets/rider-b.glb` and `assets/rider-b.js`. Body B is only fetched when someone picks it. Garment colours ride in the vertex colours (RGB is the shade, alpha is how much of the second colour) and a small shader patch tints them from two shared uniforms, so a colour change makes no new materials and no garbage. Skin colour multiplies the skin material. Body A retains its bone lengths and foot measurements. The default look draws 37,224 triangles, down from 37,996. `checkRider` checks model size, triangle counts, swatches, random looks, saving, the rider screen and clothing fit in four poses.
+How it is built: `tools/build_rider.py` now writes each garment and head piece as its own skinned mesh in the same GLB, and `--body B` writes `assets/rider-b.glb` and `assets/rider-b.js`. Body B is only fetched when someone picks it. Garment colours ride in the vertex colours (RGB is the shade, alpha is how much of the second colour) and a small shader patch tints them from two shared uniforms, so a colour change makes no new materials and no garbage. Skin colour multiplies the skin material. Body A retains its bone lengths and foot measurements. The default look draws 39,304 triangles with the new glasses. `checkRider` checks model size, triangle counts, swatches, random looks, saving, the rider screen and clothing fit in four poses.
 
 Long hair and the hood ship **rigid**: they are skinned to the head, neck and spine and move with them, with no sprung bones. Sprung bones were left out rather than shipped half right.
 

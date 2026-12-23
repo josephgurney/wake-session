@@ -363,13 +363,13 @@ function crewSpecs(){
   const mate=V3(1,0,-0.55).normalize(), mL=V3().crossVectors(UP,mate), mH=V3(-0.73,0.70,-1.30);
   const onFloor=(h,f,l,s)=>V3().copy(h).addScaledVector(f,0.47).addScaledVector(l,s*0.11).setY(0.29);
   return [
-    {skin:[1,1,1], top:0x17181c, shorts:0x1f1b48, hair:0x2a1c12, phones:true, frame:0x141414, lens:0xe2a640, // DJ Poorly P, headphones on
+    {skin:[1,1,1], top:0x17181c, shorts:0x1f1b48, hair:0x2a1c12, phones:true, frame:'black', // DJ Poorly P, headphones on
      hips:V3(-0.53,0.66,0.06), up:V3(0,1,0.05), fwd:V3(0,0,1), ankles:[V3(-0.42,0.29,0.50),V3(-0.64,0.29,0.46)], toes:[V3(0.12,0,1),V3(-0.12,0,1)], kneePole:V3(0,0.5,1),
      wrists:[V3(-0.40,1.03,0.45),V3(-0.66,1.03,0.45)], elbowPoles:[V3(1,-1,-0.4),V3(-1,-1,-0.4)], curl:1, maxYaw:1.5, nod:0.16, phase:0},
-    {skin:[0.58,0.5,0.45], top:0xe6007e, shorts:0x15161a, hair:0x0d0b0a, frame:0x7b3fe4, lens:0xe2a640, // spotter, kneeling on the rear bench to watch
+    {skin:[0.58,0.5,0.45], top:0xe6007e, shorts:0x15161a, hair:0x0d0b0a, frame:'white', // spotter, kneeling on the rear bench to watch
      hips:V3(0.42,1.05,-2.24), up:V3(0,1,-0.5), fwd:V3(0,0,-1), ankles:[V3(0.31,0.70,-1.86),V3(0.53,0.70,-1.86)], toes:[V3(0,-0.6,1),V3(0,-0.6,1)], footUp:V3(0,-1,-0.4), kneePole:V3(0,-0.3,-1),
      wrists:[V3(0.32,1.07,-2.52),V3(0.52,1.07,-2.52)], elbowPoles:[V3(-1,-0.5,0.2),V3(1,-0.5,0.2)], curl:0.45, watch:true, maxYaw:1.2, nod:0.1, phase:0.7},
-    {skin:[1.12,1.05,1.0], top:0x00a5a0, shorts:0x5b636e, hair:0x5a3d22, cap:0x1f1b48, frame:0x00b2a9, lens:0xff7a1a, // a mate on the starboard bench, turned to watch
+    {skin:[1.12,1.05,1.0], top:0x00a5a0, shorts:0x5b636e, hair:0x5a3d22, cap:0x1f1b48, frame:'teal', // a mate on the starboard bench, turned to watch
      hips:mH, up:V3().copy(UP).addScaledVector(mate,-0.15), fwd:mate, ankles:[onFloor(mH,mate,mL,1),onFloor(mH,mate,mL,-1)], toes:[mate,mate], kneePole:V3().copy(mate).addScaledVector(UP,0.5),
      wristsAt:(kl,kr,up,f)=>[kl,kr].map(k=>V3().copy(k).addScaledVector(up,0.06).addScaledVector(f,-0.1)),
      elbowPoles:[V3().copy(mL).addScaledVector(UP,-0.8),V3().copy(mL).negate().addScaledVector(UP,-0.8)], curl:0.4, watch:true, maxYaw:1.3, nod:0.12, phase:1.3}];
@@ -411,11 +411,12 @@ function dressCrew(F,o){
   { const src=M.skin.material, m=new THREE.MeshPhysicalMaterial({name:'skin',vertexColors:true,roughness:src.roughness,sheen:0.3,sheenRoughness:0.5,clearcoat:0.04,clearcoatRoughness:0.35});
     m.sheenColor.setRGB(0.85,0.42,0.32); m.color.setRGB(...o.skin); src.dispose(); M.skin.material=m; }
   cloth(M.tee,o.top); cloth(M.shorts,o.shorts); cloth(M[headgear],o.cap||o.hair);
-  if(M.frame){ M.frame.material.dispose(); M.frame.material=new THREE.MeshPhysicalMaterial({color:o.frame,roughness:0.35,clearcoat:0.6,clearcoatRoughness:0.15}); }
-  if(M.lens){ M.lens.material.dispose(); M.lens.material=new THREE.MeshPhysicalMaterial({color:o.lens,roughness:0.05,metalness:0.85,clearcoat:1,clearcoatRoughness:0.02}); }
-  const g=M[headgear].geometry;
-  g.computeBoundingBox(); M.lens.geometry.computeBoundingBox();
-  const hb=g.boundingBox, lb=M.lens.geometry.boundingBox, at=V3().copy(F.rest.head);
+  const pair=lookFind('frame',o.frame);
+  for(const name of ['frame','lens'])riderMaterial(M[name+pair.shape]);
+  fitShades(M,o.frame);
+  const g=M[headgear].geometry, glass=M['lens'+pair.shape].geometry;
+  g.computeBoundingBox(); glass.computeBoundingBox();
+  const hb=g.boundingBox, lb=glass.boundingBox, at=V3().copy(F.rest.head);
   const onHead=(geo,mt,x,y,z,rx=0,ry=0,rz=0)=>{ const me=new THREE.Mesh(geo,mt); me.position.set(x-at.x,y-at.y,z-at.z); me.rotation.set(rx,ry,rz); me.castShadow=true; F.bones.head.add(me); return me; };
   if(o.phones){ // DJ headphones: a band over the top, a cup on each ear
     const hp=new THREE.MeshPhysicalMaterial({color:0x111214,roughness:0.45,clearcoat:0.5}), cx=(hb.min.x+hb.max.x)/2, cz=(hb.min.z+hb.max.z)/2-0.005, hw=(hb.max.x-hb.min.x)/2+0.004, ey=lb.min.y-0.012;

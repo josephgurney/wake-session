@@ -71,10 +71,15 @@ MATERIALS = {  # name: (roughness, metallic, double sided)
     "eyes": (0.4, 0.0, False), "tee": (0.88, 0.0, True), "wetsuit": (0.7, 0.0, True), "hoodie": (0.9, 0.0, True),
     "cap": (0.85, 0.0, True), "hat": (0.9, 0.0, True), "hair": (0.9, 0.0, True), "hairlong": (0.88, 0.0, True), "hairtail": (0.88, 0.0, True),
 }
+EYEWEAR = ("", "Round", "Sport", "Quest")
+for suffix in EYEWEAR[1:]:
+    for kind in ("frame", "lens"):
+        MATERIALS[kind+suffix] = MATERIALS[kind]
 # materials whose colour the game sets (js/18-rider-look.js): COLOR_0 is a multiplier on the garment's first colour and
 # its alpha says how much of the vertex is the second. The rest (skin, eyes, boots, strap) keep their baked colours.
 TINTED = {"shorts", "vest", "helmet", "frame", "lens", "tee", "wetsuit", "hoodie", "cap", "hat", "hair", "hairlong", "hairtail"}
 # the wardrobe's cut for each body, in metres, like VEST_FIT; body B is slighter, so its openings are
+TINTED.update(k for k in MATERIALS if k.startswith(("frame","lens")))
 FITS = {"A": {"vest": VEST_FIT, "tee_neck": (0.066, 0.004, 0.022, 0.085), "hoodie_neck": (0.075, 0.0, 0.045, 0.1)},
         "B": {"vest": dict(VEST_FIT, neck_w=0.066, neck_front=0.1, arm_x=0.108, arm_up=0.11, arm_down=0.085, arm_z=0.072),
               "tee_neck": (0.056, 0.004, 0.02, 0.078), "hoodie_neck": (0.064, 0.0, 0.04, 0.09)}}
@@ -368,6 +373,160 @@ def wake_boot(add, head, bix, side, sole, length):
 
 
 # ------------------------------------------------------------------ build
+def lobster_eyewear(add, eye, ear, joint, bones, style):
+    """Reference silhouettes from Lobster Eyewear. Work in mm about the midpoint of the eyes."""
+    sport = style in ("Sport", "Quest")
+    round_lens = style == "Round"
+    half = style == "Quest"
+    # Fit the frame to each head. Both bodies have similar eye spacing but different ear depths.
+    ex, ey, ez = (ear - eye) * 1000
+    width = ex - 7
+    depth = 33 if ex > 78 else 36
+    wrap = 36 if sport else 11
+    hinge = depth - wrap
+    arm_y = 10 if sport else 12
+    parts = {"frame": ([], [], []), "lens": ([], [], [])}
+
+    def front(x, y, offset=0):
+        t = x / width
+        return [x, y, depth - wrap * (0.72*t*t + 0.28*t**4) - 0.0015*y*y + offset]
+
+    def surface(name, rings, mix, loop=False, cap=False):
+        # Join cross-sections without splitting the normals at the seam.
+        points, faces, masks = parts[name]
+        start, count, size = len(points), len(rings), len(rings[0])
+        for i, ring in enumerate(rings):
+            points.extend(ring)
+            masks.extend([mix[i]]*size)
+            if i or loop:
+                for j in range(size):
+                    a = start + ((i-1) % count)*size
+                    b = start + i*size
+                    k = (j+1) % size
+                    faces.extend([[a+j, a+k, b+j], [a+k, b+k, b+j]])
+        if cap:
+            end = start + (count-1)*size
+            for j in range(1, size-1):
+                faces.extend([[start, start+j+1, start+j], [end, end+j, end+j+1]])
+
+    temples = []
+
+    def bar(path, loop=False, temple=False):
+        # Each station is (centre, half-height in the front plane, half-depth, rubber mask).
+        rings = []
+        centres = np.array([p[0] for p in path], dtype=float)
+        for i, (p, h, d, _) in enumerate(path):
+            tangent = centres[(i+1) % len(path) if loop else min(i+1,len(path)-1)] - centres[i-1 if i or loop else 0]
+            tangent /= np.linalg.norm(tangent)
+            # Keep the ear pieces upright even as they curve down behind the ears.
+            axis = np.array([1,0,0]) if temple else np.array([0,0,1])
+            up = np.cross(axis, tangent)
+            up /= np.linalg.norm(up)
+            side = np.cross(tangent, up)
+            bevel = [(1,.62),(.7,1),(-.7,1),(-1,.62),(-1,-.62),(-.7,-1),(.7,-1),(1,-.62)]
+            rings.append([p + up*(h*u) + side*(d*v) for u,v in bevel])
+        if temple:
+            start = len(parts["frame"][0])
+            temples.extend(range(start,start+len(rings)*len(rings[0])))
+        surface("frame", rings, [p[3] for p in path], loop, not loop)
+
+    if sport:
+        # Swept cylindrical shield with nose cut-out. The Quest has an open lower edge.
+        xs = [0, 4, 7, 9, 12, 15, 18, 22, 28, 35, 42, 49, 55, 60, 63, 66, 68, 70, 71, 72]
+        lower = [-1,-1,-3,-7,-17,-26,-29,-30,-30,-30,-30,-29,-28,-27,-26,-25,-24,-21,-13,11]
+        upper = [24,24,24,24,24,24,24,24,24,24,24,23,23,22,21,19,16,14,13,12]
+        cols = list(zip(xs,lower,upper))
+        cols = [(-x,y,z) for x,y,z in cols[:0:-1]] + cols
+        cols = [(x*width/72, y, z) for x,y,z in cols]
+        pts, tris, mask = parts["lens"]
+        for i,(x,lo,hi) in enumerate(cols):
+            for j in range(5):
+                y = lo + (hi-lo)*j/4
+                pts.append(front(x,y))
+                mask.append(0)
+                if i and j:
+                    a = len(pts)-7
+                    tris.extend([[a,a+5,a+6],[a,a+6,a+1]])
+        bar([(front(x,hi,0.5),1.65 if half else 2.1,2.4,0) for x,lo,hi in cols])
+        brow_end = len(parts["frame"][0])
+        bar([(front(x,lo),2.1 if abs(x)<17 else 1.45,2,1)
+             for x,lo,hi in cols if not half or abs(x)<17])
+    else:
+        # A rounded square with flared outer corners, or a circular panto lens.
+        for sign in (-1,1):
+            contour = []
+            for angle in np.linspace(0, 2*np.pi, 36, endpoint=False):
+                c,s = np.cos(angle),np.sin(angle)
+                if round_lens:
+                    x,y = 36 + 25*c, -4 + 24*s
+                else:
+                    power = lambda v: np.sign(v)*abs(v)**0.71
+                    x = 37 + 27*power(c)*(1+0.105*s) + 2*s
+                    y = -4 + 23*power(s) + 1.8*c
+                contour.append((x*sign,y))
+            bar([(front(x,y), 2.0 if round_lens else 2.5+0.85*max(0,y/19), 2.5,0)
+                 for x,y in contour], loop=True)
+            # Recessed, slightly convex mirror with a shared centre and concentric rings.
+            pts, tris, mask = parts["lens"]
+            centre = (36 if round_lens else 37)*sign
+            start = len(pts)
+            pts.append(front(centre,-4,1.4))
+            mask.append(0)
+            for k,r in enumerate([.33,.66,.985]):
+                base = len(pts)
+                for j,(x,y) in enumerate(contour):
+                    pts.append(front(centre+(x-centre)*r, -4+(y+4)*r, 1.4-2.1*r*r))
+                    mask.append(0)
+                    a,b = base+j, base+(j+1)%len(contour)
+                    if sign<0:
+                        a,b = b,a
+                    if not k:
+                        tris.append([start,a,b])
+                    else:
+                        n = len(contour)
+                        tris.extend([[a-n,a,b],[a-n,b,b-n]])
+        bar([(front(x, 10 - 0.023*x*x, -0.8), 2.8 if round_lens else 4, 2.6, 0)
+             for x in [-13,-10,-6,0,6,10,13]])
+
+    for sign in (-1,1):
+        # The return on the bridge reaches back to rest on the side of the nose.
+        bar([(front(sign*x,y,z-2.3 if sport else z),r,2.3,int(sport)) for x,y,z,r in
+             [(9,1,-1,2.3),(10,-3,-4,2.8),(11,-7,-6,2.5),(12,-10,-6,1.7)]])
+        # Hinges, tapered arms, then soft hooked tips. Rest each temple just above the ear.
+        if not sport:
+            at = 55 if round_lens else 62
+            bar([(front(sign*x, y), h, 2.7, 0) for x,y,h in
+                 [(at,10,3),(at+4,11,3.8),(width-3,12,4.3),(width,12,4)]])
+        sections = [(width,arm_y,hinge+2,4.6), (width+1,arm_y,hinge-4,5.2),
+                    (width+2,arm_y,hinge-12,5), (ex-3,arm_y-1,ez+39,4.4),
+                    (ex-3,ey+25,ez+18,3.5), (ex-4,ey+23,ez,3.3),
+                    (ex-5,ey+19,ez-9,3.2), (ex-6,ey+9,ez-19,3.4),
+                    (ex-6,ey+4,ez-24,2.8), (ex-6,ey+3,ez-25,1.6)]
+        bar([([sign*x,y,z],h,2.1 if i<4 else 1.8, int(sport and i>=4))
+             for i,(x,y,z,h) in enumerate(sections)], temple=True)
+
+    for kind,(points,faces,masks) in parts.items():
+        p,tri = np.array(points),np.array(faces)
+        if kind == "lens":
+            # Blue sky along the brow, warmer water below, and an edge shift in the mirror coating.
+            masks = np.clip(0.38 + p[:,1]*0.018 + 0.37*(p[:,0]/width)**2,0,1)
+        colours = shade4(len(p))
+        colours[:,3] = masks
+        if kind == "frame" and half:
+            # The yellow Afternoon Side Quest has a red brow over yellow arms.
+            colours[:brow_end,:3] = [1,0.05,0.12]
+        weights = np.zeros((len(p),bones))
+        weights[:,joint] = 1
+        add(kind+style, eye+p/1000, vertex_normals(p,tri), colours, weights, tri)
+        if kind == "frame":
+            # Both outside faces read left-to-right. No UVs cross the bridge.
+            x,y,z = p[temples].T
+            uv = np.full((len(p),2), -1.0, dtype=np.float32)
+            uv[temples,0] = 0.5 - np.sign(x)*(z-hinge+20)/26
+            uv[temples,1] = 0.5 + (y-arm_y+0.4)/4.93
+    return uv
+
+
 def build(mpfb, which="A"):
     body_set, fit = BODIES[which], FITS[which]
     VEST_FIT = fit["vest"]
@@ -801,9 +960,7 @@ def build(mpfb, which="A"):
             tb /= np.linalg.norm(tb)
             fitting(jaw[0][-1] + jaw[1][-1] * 0.004 - tb * 0.006, tb, jaw[1][-1], np.array([0.019, 0.005, 0.012]), jaw[2][-1])
 
-    # ---- sunglasses, Lobster style: a slim mirrored wraparound lens with a notch over the nose, a pink brow bar
-    #      along its top edge, and pink arms back to the ears. The lens wraps round to the temples but never closer to
-    #      the face than LENS_GAP, and the arms trace the side of the head, so nothing ends up buried in the skin ----
+    # Face samples for the cap brim.
     face = P[body_v][headw[body_v] > 0.5]
 
     def furthest(along, at, axis, lo, hi, sign=1):
@@ -813,43 +970,9 @@ def build(mpfb, which="A"):
         sel = face[(np.abs(face[:, other] - at) < 0.006) & (face[:, 1] > lo) & (face[:, 1] < hi)]
         return None if len(sel) == 0 else (sign * sel[:, axis]).max() * sign
 
-    LENS_GAP, ARM_GAP = 0.01, 0.003
-    span = np.linalg.norm(leye - reye)
-    half = span / 2 + 0.042
-    lpos, ltris, fpos, ftris, cols = [], [], [], [], 17
-    for i in range(cols):
-        t = -1 + 2 * i / (cols - 1)
-        x, z = t * half, eye_c[2] + 0.036 - 0.07 * t * t  # wraps back toward the temples
-        skin = furthest(2, x, 2, eye_c[1] - 0.025, eye_c[1] + 0.02)
-        if skin is not None:
-            z = max(z, skin + LENS_GAP)
-        top = eye_c[1] + 0.017 - 0.004 * t * t - 0.005 * np.exp(-(t / 0.1) ** 2)
-        bot = eye_c[1] - 0.02 + 0.019 * np.exp(-(t / 0.13) ** 2) + 0.006 * t ** 4  # two lenses joined by a bridge
-        lpos += [[x, bot, z], [x, top, z]]
-        fpos += [[x, top - 0.003, z + 0.002], [x, top + 0.005, z + 0.002]]
-    for i in range(cols - 1):
-        a = 2 * i
-        ltris += [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
-        ftris += [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
-    y0 = eye_c[1] + 0.011
-    for side in (-1, 1):  # arms: a ribbon from the end of the lens back past the ear, just off the side of the head
-        e = np.array(lpos[0 if side < 0 else 2 * cols - 2])
-        k = len(fpos)
-        x = e[0]
-        for j, z in enumerate(np.linspace(e[2], e[2] - 0.1, 8)):
-            skin = furthest(0, z, 0, y0 - 0.012, y0 + 0.02, side)
-            if skin is not None:
-                x = side * max(side * x, side * skin + ARM_GAP)  # only ever outward, so the arm stays straight-ish
-            fpos += [[x, y0, z], [x, y0 + 0.008, z]]
-            if j:
-                a = k + 2 * (j - 1)
-                ftris += [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
-    for name, pos, tris in (("lens", lpos, ltris), ("frame", fpos, ftris)):
-        pos, tris = np.array(pos), np.array(tris)
-        w = np.zeros((len(pos), len(order)), dtype=np.float32)
-        w[:, bix["head"]] = 1
-        add_part(name, pos, vertex_normals(pos, tris), shade4(len(pos)), w, tris)
-
+    temple_uv = {}
+    for style in EYEWEAR:
+        temple_uv["frame"+style] = lobster_eyewear(add_part, eye_c, ear, bix["head"], len(order), style)
 
     # ================= v0.16: the rest of the wardrobe =================
     # Each of these grows out of the same body surface as the vest does, so it bends with the skin it covers. A top is
@@ -1043,14 +1166,14 @@ def build(mpfb, which="A"):
     add_part("eyes", *eyes)
 
     # numbers the game's pose code uses to put the soles on the board
-    extras = {"ankleHeight": float(head["foot_l"][1]), "toeReach": float(fwd.max()), "heelReach": float(-fwd.min()),
+    extras = {"eyeCentre": eye_c.tolist(), "ankleHeight": float(head["foot_l"][1]), "toeReach": float(fwd.max()), "heelReach": float(-fwd.min()),
               "soleDepth": float(-parts["boots"][0][:, 1].min()),  # how far the boots' soles stand below the feet
               "neckY": float(neck_y), "height": float(P[body_v, 1].max()), "body": which, "source": "MakeHuman base mesh (CC0) via MPFB2, built by tools/build_rider.py"}
-    return order, rig, head, parts, extras
+    return order, rig, head, parts, extras, temple_uv
 
 
 # ------------------------------------------------------------------ glTF writer
-def write_glb(path, order, rig, head, parts, extras):
+def write_glb(path, order, rig, head, parts, extras, temple_uv):
     buf = bytearray()
     views, accessors = [], []
 
@@ -1113,6 +1236,8 @@ def write_glb(path, order, rig, head, parts, extras):
             "WEIGHTS_0": add(q.astype(np.uint8), 5121, "VEC4", 34962, norm=True)},
             "indices": add(tris.astype(np.uint16).reshape(-1), 5123, "SCALAR", 34963),
             "material": len(materials) - 1}
+        if mat in temple_uv:
+            prim["attributes"]["TEXCOORD_0"] = add(temple_uv[mat], 5126, "VEC2", 34962)
         meshes.append({"name": mat, "primitives": [prim]})
         nodes.append({"name": mat, "mesh": len(meshes) - 1, "skin": 0})
         nodes[0]["children"].append(len(nodes) - 1)
@@ -1171,9 +1296,9 @@ if __name__ == "__main__":
     args = ap.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    order, rig, head, parts, extras = build(args.mpfb, args.body)
+    order, rig, head, parts, extras, temple_uv = build(args.mpfb, args.body)
     stem, var = ("rider", "WAKE_RIDER_GLB") if args.body == "A" else ("rider-" + args.body.lower(), "WAKE_RIDER_GLB_" + args.body)
-    glb = write_glb(out / (stem + ".glb"), order, rig, head, parts, extras)
+    glb = write_glb(out / (stem + ".glb"), order, rig, head, parts, extras, temple_uv)
     packed = write_js(out / (stem + ".js"), var, glb, "the rider model (assets/" + stem + ".glb), deflated and as base64,")
     tri = sum(len(p[4]) for p in parts.values())
     print(f"body {args.body}: {len(order)} bones, {tri} triangles, {len(glb) / 1024:.0f} KB glb, {packed / 1024:.0f} KB deflated; height {extras['height']:.2f} m")

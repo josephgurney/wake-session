@@ -18,10 +18,18 @@ const RL_OPTS={
   shorts:[{id:'navy',n:'Navy',c:'#16304f',c2:'#00b298'},{id:'black',n:'Black',c:'#16171a',c2:'#e6007e'},{id:'pink',n:'Hot pink',c:'#e6007e',c2:'#1f1b48'},
     {id:'yellow',n:'Yellow',c:'#ffed00',c2:'#1f1b48'},{id:'teal',n:'Teal',c:'#00a5a0',c2:'#ffffff'},{id:'red',n:'Red',c:'#c81d25',c2:'#ffed00'}],
   head:[{id:'helmet',n:'Helmet'},{id:'cap',n:'Cap'},{id:'hat',n:'Bucket hat'},{id:'short',n:'Short hair'},{id:'long',n:'Long hair'}],
-  frame:[{id:'pink',n:'Pink',c:'#e6007e'},{id:'black',n:'Black',c:'#141518'},{id:'navy',n:'Navy',c:'#1f1b48'},
-    {id:'yellow',n:'Yellow',c:'#ffed00'},{id:'white',n:'White',c:'#f4f4f2'},{id:'teal',n:'Teal',c:'#00b2a9'}],
-  lens:[{id:'orange',n:'Orange',c:'#ff7a1a'},{id:'silver',n:'Silver',c:'#c9ced6'},{id:'blue',n:'Blue',c:'#2a7fff'},
-    {id:'green',n:'Green',c:'#27c46b'},{id:'pink',n:'Pink',c:'#ff5fb0'},{id:'grey',n:'Grey',c:'#2b2e36'},{id:'none',n:'None'}],
+  // Preserve the saved frame IDs. Selecting a pair fits its matching mirror first.
+  frame:[
+    {id:'pink',n:'Arnold Schwarzenipper · Pink',c:'#e6007e',shape:'',mirror:'orange'},
+    {id:'black',n:'Arnold Schwarzenipper · Black',c:'#141518',shape:'',mirror:'gold'},
+    {id:'navy',n:'Arnold Schwarzenipper · Blue',c:'#1948cc',shape:'',mirror:'blue'},
+    {id:'yellow',n:'Afternoon Side Quest · Yellow',c:'#ffed00',shape:'Quest',mirror:'orange'},
+    {id:'white',n:'Dr Shakamoto · White',c:'#f4f4f2',shape:'Sport',mirror:'fire'},
+    {id:'teal',n:'Prawnography · Teal',c:'#35d6dd',shape:'Round',mirror:'pink'}],
+  lens:[{id:'orange',n:'Orange',c:'#ff7a1a',c2:'#ee195b'},{id:'silver',n:'Silver',c:'#eaf5ff',c2:'#647296'},
+    {id:'blue',n:'Blue',c:'#2a7fff',c2:'#88e8ff'},{id:'green',n:'Green',c:'#27c46b',c2:'#18cae9'},
+    {id:'pink',n:'Pink',c:'#ff5fb0',c2:'#ffb637'},{id:'grey',n:'Grey',c:'#2b2e36',c2:'#73869b'},
+    {id:'gold',n:'Gold',c:'#ffb61f',c2:'#fc671e'},{id:'fire',n:'Fire red',c:'#fd223f',c2:'#ff9921'},{id:'none',n:'No shades'}],
   board:[{id:'crew',n:'Crew'},{id:'navy',n:'Navy'},{id:'yellow',n:'Yellow'},{id:'pink',n:'Pink'},{id:'wave',n:'Waves'}]
 };
 // the colours of the thing worn on the head: the helmet, cap and hat share a set; hair has its own
@@ -54,7 +62,9 @@ LOOK=lookLoad();
 
 // ---------- colour: a garment's vertex colours are a shade, and alpha is the share of its second colour ----------
 // (see TINTED in tools/build_rider.py); the two colours are uniforms the material shares with its shader
-const RL_TINTED=new Set(['shorts','vest','helmet','frame','lens','tee','wetsuit','hoodie','cap','hat','hair','hairlong','hairtail']);
+const RL_SHAPES=[...new Set(RL_OPTS.frame.map(o=>o.shape))];
+const RL_TINTED=new Set(['shorts','vest','helmet','tee','wetsuit','hoodie','cap','hat','hair','hairlong','hairtail']);
+for(const shape of RL_SHAPES){ RL_TINTED.add('frame'+shape); RL_TINTED.add('lens'+shape); }
 // Project the sponsor print in the rest pose so it bends with the shirt. One texture shared
 // across all tops and both bodies, using the same local image as the board and boat.
 let kitPrint;
@@ -80,6 +90,7 @@ const KIT_PRINT_GLSL=`
 function lookTintMat(m,neckY){
   const A={value:new THREE.Color(1,1,1)}, B={value:new THREE.Color(1,1,1)}; m.userData.tA=A; m.userData.tB=B;
   const print=['vest','tee','wetsuit','hoodie'].includes(m.name);
+  const frame=m.name.startsWith('frame'), lens=m.name.startsWith('lens');
   const panel=m.name==='shorts'||m.name==='vest';
   m.onBeforeCompile=sh=>{
     sh.uniforms.uTintA=A; sh.uniforms.uTintB=B;
@@ -89,6 +100,23 @@ function lookTintMat(m,neckY){
       sh.vertexShader='varying vec3 vKit;\nuniform float uNeckY;\n'+sh.vertexShader.replace('#include <begin_vertex>',
         '#include <begin_vertex>\nvKit=position-vec3(0.0,uNeckY,0.0);');
       sh.fragmentShader='varying vec3 vKit;\nuniform sampler2D uKitPrint;\n'+sh.fragmentShader;
+    }
+    if(frame){
+      sh.uniforms.uKitPrint={value:kitWordmark()};
+      sh.vertexShader='varying vec2 vTemple;\n'+sh.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvTemple=uv;');
+      sh.fragmentShader='varying vec2 vTemple;\nuniform sampler2D uKitPrint;\n'+sh.fragmentShader;
+    }
+    if(lens){
+      // Keep the sky environment reflection. A thin interference coating shifts
+      // towards the secondary tint at grazing angles and catches the horizon.
+      sh.fragmentShader=sh.fragmentShader.replace('#include <opaque_fragment>',`
+        vec3 eyeRay=normalize(vViewPosition);
+        float angle=1.0-abs(dot(normal,eyeRay));
+        vec3 ray=reflect(-eyeRay,normal);
+        float band=1.0-smoothstep(0.0,0.11,abs(ray.y-0.15));
+        outgoingLight+=diffuseColor.rgb*0.22+uTintB*angle*0.48+vec3(0.12,0.15,0.18)*band;
+        #include <opaque_fragment>`);
     }
     // The baked mask is soft on coarse parts like the thighs. Sharpen the panel edges
     // and add a thin welt on the seam, filtering it down to a pixel in distant views.
@@ -105,9 +133,14 @@ function lookTintMat(m,neckY){
       #elif defined( USE_COLOR )
         diffuseColor.rgb*=vColor.rgb*uTintA;
       #endif
-      ${print?KIT_PRINT_GLSL:''}`);
+      ${print?KIT_PRINT_GLSL:''}
+      ${frame?`
+        vec4 logo=texture2D(uKitPrint,vTemple);
+        vec2 ok=step(vec2(0.0),vTemple)*step(vTemple,vec2(1.0));
+        vec3 ink=mix(vec3(1.0,0.76,0.28),vec3(0.09,0.045,0.16),step(0.47,uTintA.g));
+        diffuseColor.rgb=mix(diffuseColor.rgb,ink,logo.a*logo.r*(1.0-logo.b)*ok.x*ok.y);`:''}`);
   };
-  m.customProgramCacheKey=()=>'rider-tint-'+Number(print)+Number(panel);
+  m.customProgramCacheKey=()=>'rider-tint-'+Number(print)+Number(panel)+Number(frame)+Number(lens);
 }
 const _lkA=new THREE.Color(), _lkB=new THREE.Color(), _lkS=new THREE.Color(), _lkD=new THREE.Color();
 let LOOKP=null; // part name -> mesh, for the model on the rider
@@ -118,6 +151,20 @@ function lookTint(name,a,b){
 }
 function lookShow(name,on){ const me=LOOKP&&LOOKP[name]; if(me)me.visible=!!on; }
 
+// Crew and player use the same frames, rubber trims and mirror coating.
+function fitShades(parts,frameId,lensId){
+  const f=lookFind('frame',frameId)||RL_OPTS.frame[0], l=lookFind('lens',lensId||f.mirror)||RL_OPTS.lens[0];
+  for(const suffix of RL_SHAPES){
+    const frame=parts['frame'+suffix], lens=parts['lens'+suffix];
+    frame.visible=suffix===f.shape&&l.id!=='none';
+    lens.visible=frame.visible;
+    if(!frame.visible)continue;
+    const rim=frame.material.userData, mirror=lens.material.userData;
+    rim.tA.value.set(f.c); rim.tB.value.set('#191924');
+    mirror.tA.value.set(l.c); mirror.tB.value.set(l.id==='orange'&&f.id==='yellow'?'#ffeb68':l.c2);
+  }
+}
+
 // show the look on the rider: which parts, their colours, the skin
 function lookApply(L=LOOK){
   if(!LOOKP)return false;
@@ -126,14 +173,12 @@ function lookApply(L=LOOK){
   lookShow('helmet',head==='helmet'); lookShow('strap',head==='helmet');
   lookShow('cap',head==='cap'); lookShow('hat',head==='hat'); lookShow('hair',head==='short');
   lookShow('hairlong',head==='long'); lookShow('hairtail',head==='long'&&top!=='hoodie');
-  lookShow('skin',true); lookShow('eyes',true); lookShow('shorts',true); lookShow('boots',true); lookShow('frame',true);
-  lookShow('lens',L.lens!=='none');
+  lookShow('skin',true); lookShow('eyes',true); lookShow('shorts',true); lookShow('boots',true);
   const tc=lookFind('topc',L.topc,L)||RL_TOPC[0]; lookTint(top,tc.c,RL_FIXED[top]||tc.c);
   const sh=lookFind('shorts',L.shorts,L)||RL_OPTS.shorts[0]; lookTint('shorts',sh.c,sh.c2);
   const hc=lookFind('headc',L.headc,L)||lookHeadColours(head)[0];
   lookTint('helmet',hc.c); lookTint('cap',hc.c); lookTint('hat',hc.c); lookTint('hair',hc.c); lookTint('hairlong',hc.c); lookTint('hairtail',hc.c);
-  const fr=lookFind('frame',L.frame,L)||RL_OPTS.frame[0]; lookTint('frame',fr.c);
-  const ln=lookFind('lens',L.lens,L)||RL_OPTS.lens[0]; if(ln.c)lookTint('lens',ln.c);
+  fitShades(LOOKP,L.frame,L.lens);
   // the skin's colours are baked in at the default tone; a tone is that colour scaled to it
   const sk=lookFind('skin',L.skin,L)||RL_OPTS.skin[2], sm=LOOKP.skin&&LOOKP.skin.material;
   if(sm){ _lkS.set(sk.c); _lkD.set(RL_OPTS.skin[2].c); sm.userData.base=sm.userData.base||new THREE.Color();
@@ -193,9 +238,10 @@ async function lookWear(next){
   else lookApply();
   return LOOK;
 }
-// a random look, from a seeded or plain random: every row, every choice in it
+// Random looks start with a matching frame and mirror, just like a manual choice.
 function lookRandom(rnd=Math.random){
-  const o={}; for(const k of RL_KEYS){ if(k==='headc')continue; const a=RL_OPTS[k]; o[k]=a[Math.floor(rnd()*a.length)%a.length].id; }
+  const o={}; for(const k of RL_KEYS){ if(k==='headc'||k==='lens')continue; const a=RL_OPTS[k]; o[k]=a[Math.floor(rnd()*a.length)%a.length].id; }
+  o.lens=lookFind('frame',o.frame).mirror;
   const h=lookHeadColours(o.head); o.headc=h[Math.floor(rnd()*h.length)%h.length].id; return o;
 }
 
@@ -211,6 +257,13 @@ const rlSwatch=(k,o,cls)=>`<button type="button" role="radio" aria-checked="fals
 const rlChip=(k,o)=>`<button type="button" role="radio" aria-checked="false" class="chip" data-k="${k}" data-id="${o.id}">${rlEsc(o.n)}</button>`;
 const rlGroup=(k,html,label,cls)=>`<div class="grp ${cls||''}" role="radiogroup" aria-label="${rlEsc(label||RL_ROW_NAMES[k])}" data-g="${k}">${html}</div>`;
 const rlHeadColours=()=>rlGroup('headc',lookHeadColours(LOOK.head).map(o=>rlSwatch('headc',o)).join(''),lookHairy(LOOK.head)?'Hair colour':'Colour');
+function rlPair(o){
+  const [name,colour]=o.n.split(' · ');
+  const shape=o.shape==='Round'?'round':o.shape?'shield':'square';
+  const tint=lookFind('lens',o.mirror);
+  return `<button type="button" role="radio" class="pair" aria-checked="false" data-k="frame" data-id="${o.id}" style="--rim:${o.c};--glass:${tint.c};--edge:${tint.c2}">
+    <i aria-hidden="true" class="${shape}"></i><span>${rlEsc(name)} <small>${rlEsc(colour)}</small></span></button>`;
+}
 function riderBuild(){
   const O=RL_OPTS, sw=(k,cls)=>O[k].map(o=>rlSwatch(k,o,cls)).join(''), chips=k=>O[k].map(o=>rlChip(k,o)).join('');
   riderBody.innerHTML=
@@ -220,8 +273,9 @@ function riderBuild(){
     `<h3>Shorts</h3>${rlGroup('shorts',sw('shorts','sw two'))}`+
     `<h3>Head</h3>${rlGroup('head',chips('head'))}<div id="rider-headc">${rlHeadColours()}</div>`+
     `<h3 class="lobsters"><img src="assets/lobster-logo.svg" alt="Lobster Eyewear" width="692" height="349"><span>Proper shades</span></h3>`+
-    `<p class="sub">Frames</p>${rlGroup('frame',sw('frame','sw big'),'Frame colour')}`+
-    `<p class="sub">Lenses</p>${rlGroup('lens',O.lens.map(o=>rlSwatch('lens',o,o.c?'sw big':'chip big')).join(''),'Lens colour')}`+
+    `<div class="grp"><button type="button" class="chip" data-act="zoom" aria-pressed="false">View close up</button></div>`+
+    `<p class="sub">Choose a pair</p>${rlGroup('frame',O.frame.map(rlPair).join(''),'Lobster sunglasses','pairs')}`+
+    `<p class="sub">Lenses</p>${rlGroup('lens',O.lens.map(o=>rlSwatch('lens',o,o.c?'sw big mirror':'chip big')).join(''),'Lens colour')}`+
     `<h3>Board</h3>${rlGroup('board',O.board.map(o=>rlSwatch('board',Object.assign({c:RL_BOARD_DOT[o.id][0],c2:RL_BOARD_DOT[o.id][1]},o),'sw two board')).join(''),'Board graphic')}`;
 }
 const RL_BOARD_DOT={crew:['#1d8fe3','#111317'],navy:['#1f1b48','#ffed00'],yellow:['#ffed00','#1f1b48'],pink:['#e6007e','#1f1b48'],wave:['#1f1b48','#e6007e']};
@@ -241,8 +295,12 @@ function riderMove(dr,dc){
 let riderChain=Promise.resolve(), riderBusy=0;   // a change at a time, in the order they were asked for (a body can take a moment to arrive)
 function riderSet(patch){ riderBusy++; riderChain=riderChain.then(()=>lookWear(patch)).then(()=>{ lookSave(); riderMark(); }).catch(e=>console.warn('rider look:',e)).then(()=>{ riderBusy--; }); return riderChain; }
 riderEl.addEventListener('click',e=>{
-  const b=e.target.closest&&e.target.closest('button[data-k]'); if(b){ riderSet({[b.dataset.k]:b.dataset.id}); return; }
+  const b=e.target.closest&&e.target.closest('button[data-k]'); if(b){ const {k,id}=b.dataset;
+    if(k!=='frame'&&k!=='lens'&&RIDER_CAM.closeUp)riderZoom(false);
+    riderSet(k==='frame'?{frame:id,lens:lookFind(k,id).mirror}:{[k]:id}); return; }
   const t=e.target.closest&&e.target.closest('[data-act]'); if(!t)return;
+  if(t.dataset.act==='zoom'){ riderZoom(!RIDER_CAM.closeUp); return; }
+  if(t.dataset.act==='surprise'||t.dataset.act==='crew')riderZoom(false);
   if(t.dataset.act==='surprise')riderSet(lookRandom());
   else if(t.dataset.act==='crew')riderSet(Object.assign({},RL_DEFAULT));
   else if(t.dataset.act==='left')RIDER_CAM.yaw+=0.35; else if(t.dataset.act==='right')RIDER_CAM.yaw-=0.35;
@@ -274,6 +332,13 @@ function riderPad(){
   }
   requestAnimationFrame(riderPad);
 }
+function riderZoom(on){
+  const button=riderBody.querySelector('[data-act="zoom"]');
+  button.textContent=on?'View full rider':'View close up';
+  button.setAttribute('aria-pressed',String(on));
+  RIDER_CAM.closeUp=on; RIDER_CAM.yaw=on?0.22:0.55; RIDER_CAM.pitch=on?0.02:0.1;
+  cam.snap=true;
+}
 function openRider(){
   if(riderEl.open||settingsEl.open||bookEl.open||!started||!booted)return;
   for(const k in keys)keys[k]=false; for(const k in R.grabHeld)R.grabHeld[k]=false; R.loading=false; R.popRequest=false;
@@ -281,7 +346,7 @@ function openRider(){
   if(!riderBody.firstChild)riderBuild();
   riderMark(); riderGrid();
   paused=true; document.body.classList.add('riderscreen'); riderEl.showModal(); riderBody.scrollTop=0;
-  RIDER_CAM.yaw=0.55; RIDER_CAM.pitch=0.1; RIDER_CAM.frac=clamp(riderEl.getBoundingClientRect().width/innerWidth,0.2,0.6); RIDER_CAM.on=true; cam.snap=true;
+  riderZoom(false); RIDER_CAM.frac=clamp(riderEl.getBoundingClientRect().width/innerWidth,0.2,0.6); RIDER_CAM.on=true; cam.snap=true;
   riderPadPrev.fill(1); // a button already down is not a press
   if(!riderPadOn){ riderPadOn=true; requestAnimationFrame(riderPad); }
   const f=riderBody.querySelector('[aria-checked="true"]'); if(f)f.focus({preventScroll:true});
