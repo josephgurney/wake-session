@@ -3300,7 +3300,7 @@ export async function checkRider() {
       const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
       const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
       row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
-      row('the default rider is 37,996 triangles, as today', sh.tris === 37996, `${sh.tris} triangles`);
+      row('the default rider draws 37,224 triangles', sh.tris === 37224, `${sh.tris} triangles`);
     }
     // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
     const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
@@ -3348,7 +3348,7 @@ export async function checkRider() {
       }
       row('40 random riders: the right parts and colours, either body', errs.length === 0, errs.length ? errs.slice(0, 2).join(' | ') : `40 of 40 (${swaps} body changes)`);
     }
-    row(`no look puts more than 1.25 x today's triangles on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
+    row(`no look puts more than 1.25 x the original triangle count on the rider (${Math.round(TRI_MAX).toLocaleString()})`, worst.tris <= TRI_MAX, `most seen ${worst.tris.toLocaleString()} (${(worst.tris / 37996).toFixed(2)} x) with ${JSON.stringify(worst.L)}; ${seen} looks walked`);
     await lookWear(DEF);
     // ---- saving: ids only; a stored value that is junk falls back to the default, field by field ----
     {

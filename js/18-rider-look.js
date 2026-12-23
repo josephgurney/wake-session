@@ -55,14 +55,59 @@ LOOK=lookLoad();
 // ---------- colour: a garment's vertex colours are a shade, and alpha is the share of its second colour ----------
 // (see TINTED in tools/build_rider.py); the two colours are uniforms the material shares with its shader
 const RL_TINTED=new Set(['shorts','vest','helmet','frame','lens','tee','wetsuit','hoodie','cap','hat','hair','hairlong','hairtail']);
-function lookTintMat(m){
+// Project the sponsor print in the rest pose so it bends with the shirt. One texture shared
+// across all tops and both bodies, using the same local image as the board and boat.
+let kitPrint;
+function kitWordmark(){
+  if(!kitPrint){
+    kitPrint=new THREE.Texture(LOBSTER_IMG);
+    kitPrint.colorSpace=THREE.SRGBColorSpace;
+    kitPrint.anisotropy=4;
+    if(lobsterOk())kitPrint.needsUpdate=true;
+    else LOBSTER_IMG.addEventListener('load',()=>{kitPrint.needsUpdate=true;},{once:true});
+  }
+  return kitPrint;
+}
+const KIT_PRINT_GLSL=`
+  // Centred across the back, small on the left chest. The lobsters face out on both sides.
+  float rear=1.0-step(0.0,vKit.z);
+  float width=mix(0.083,0.17,rear);
+  vec2 inkUV=vec2(mix(vKit.x-0.072,-vKit.x,rear), (vKit.y+0.112)*5.28)/width+0.5;
+  vec4 ink=texture2D(uKitPrint,inkUV);
+  vec2 inside=step(vec2(0.0),inkUV)*step(inkUV,vec2(1.0));
+  diffuseColor.rgb=mix(diffuseColor.rgb, diffuse*ink.rgb, ink.a*inside.x*inside.y);
+`;
+function lookTintMat(m,neckY){
   const A={value:new THREE.Color(1,1,1)}, B={value:new THREE.Color(1,1,1)}; m.userData.tA=A; m.userData.tB=B;
+  const print=['vest','tee','wetsuit','hoodie'].includes(m.name);
+  const panel=m.name==='shorts'||m.name==='vest';
   m.onBeforeCompile=sh=>{
     sh.uniforms.uTintA=A; sh.uniforms.uTintB=B;
-    sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nuniform vec3 uTintA;\nuniform vec3 uTintB;')
-      .replace('#include <color_fragment>','#if defined( USE_COLOR_ALPHA )\ndiffuseColor.rgb*=vColor.rgb*mix(uTintA,uTintB,vColor.a);\n#elif defined( USE_COLOR )\ndiffuseColor.rgb*=vColor.rgb*uTintA;\n#endif');
+    if(print){
+      sh.uniforms.uKitPrint={value:kitWordmark()};
+      sh.uniforms.uNeckY={value:neckY};
+      sh.vertexShader='varying vec3 vKit;\nuniform float uNeckY;\n'+sh.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvKit=position-vec3(0.0,uNeckY,0.0);');
+      sh.fragmentShader='varying vec3 vKit;\nuniform sampler2D uKitPrint;\n'+sh.fragmentShader;
+    }
+    // The baked mask is soft on coarse parts like the thighs. Sharpen the panel edges
+    // and add a thin welt on the seam, filtering it down to a pixel in distant views.
+    const edge=panel?`
+      float aa=clamp(fwidth(blend)*0.7,0.015,0.45);
+      float welt=1.0-smoothstep(0.0,0.045+aa,abs(blend-0.43));
+      blend=smoothstep(0.5-aa,0.5+aa,blend);
+      diffuseColor.rgb*=1.0-0.54*welt;`:'';
+    sh.fragmentShader='uniform vec3 uTintA;\nuniform vec3 uTintB;\n'+sh.fragmentShader.replace('#include <color_fragment>',`
+      #if defined( USE_COLOR_ALPHA )
+        float blend=vColor.a;
+        ${edge}
+        diffuseColor.rgb*=vColor.rgb*mix(uTintA,uTintB,blend);
+      #elif defined( USE_COLOR )
+        diffuseColor.rgb*=vColor.rgb*uTintA;
+      #endif
+      ${print?KIT_PRINT_GLSL:''}`);
   };
-  m.customProgramCacheKey=()=>'rider-tint';
+  m.customProgramCacheKey=()=>'rider-tint-'+Number(print)+Number(panel);
 }
 const _lkA=new THREE.Color(), _lkB=new THREE.Color(), _lkS=new THREE.Color(), _lkD=new THREE.Color();
 let LOOKP=null; // part name -> mesh, for the model on the rider
@@ -152,13 +197,6 @@ async function lookWear(next){
 function lookRandom(rnd=Math.random){
   const o={}; for(const k of RL_KEYS){ if(k==='headc')continue; const a=RL_OPTS[k]; o[k]=a[Math.floor(rnd()*a.length)%a.length].id; }
   const h=lookHeadColours(o.head); o.headc=h[Math.floor(rnd()*h.length)%h.length].id; return o;
-}
-
-// the crew are the same model: they keep the vest, the helmet that is their haircut and the plain parts, and none of the new garments
-const RL_CREW_HIDE=['tee','wetsuit','hoodie','cap','hat','hair','hairlong','hairtail'];
-if(typeof addCrew==='function'){
-  const addCrewPlain=addCrew;
-  addCrew=function(model,o){ model.traverse(x=>{ if(x.isMesh&&RL_CREW_HIDE.includes(x.material.name))x.visible=false; }); return addCrewPlain(model,o); };
 }
 
 // ---------- the Rider screen ----------

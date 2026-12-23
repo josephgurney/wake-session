@@ -8,8 +8,8 @@ What it does, in order:
   1. loads the MakeHuman base mesh and morphs it with MPFB2's body targets (gender, age, muscle, weight, height,
      proportions) using the same weighting MPFB2 itself uses;
   2. fits MPFB2's 53-bone "game engine" skeleton to the morphed body and takes its skin weights;
-  3. grows board shorts, a gilet-style impact vest and boots out of the body surface (so they bend exactly like the
-     skin), and deletes the skin they hide; grows a helmet out of the scalp, lays a chin strap on the skin, and adds
+  3. grows board shorts and a gilet-style vest out of the body surface, fits wake boots to the feet
+     and deletes the skin they hide; grows a helmet out of the scalp, lays a chin strap on the skin, and adds
      a pair of Lobster sunglasses on the head bone;
   4. grows the rest of the wardrobe the same way (v0.16, "Your rider"): a tee, a long-sleeve wetsuit top, a hoodie,
      a cap, a bucket hat, short hair and long hair. Each is its own primitive (its own material name); the game shows
@@ -53,12 +53,9 @@ def srgb(hex_):
 
 # ---- outfit ----
 SKIN = srgb("#c99272")
-SHORTS, SHORTS_STRIPE, WAISTBAND = srgb("#16304f"), srgb("#00b298"), srgb("#0b1626")
 VEST, VEST_SIDE, VEST_SEAM, VEST_TRIM = srgb("#c81d25"), srgb("#1b1d22"), srgb("#6e0e14"), srgb("#141518")
-BOOT, BOOT_MESH, BOOT_TRIM, BOOT_SOLE = srgb("#151619"), srgb("#4a4e55"), srgb("#8fe31a"), srgb("#0e0f11")  # neon green, as the board
-HELMET = srgb("#f6f6f4")
+BOOT_TRIM = srgb("#8fe31a")
 STRAP, BUCKLE = srgb("#141518"), srgb("#26282d")
-FRAME, LENS = srgb("#e6007e"), srgb("#ff7a1a")  # Lobster neon pink frame, orange mirror lens
 EYE = srgb("#d8d4cf")
 # the vest's cut, in metres: the neckline (how far below the base of the neck at the back, how much lower at the front,
 # the opening's half width and how far forward it reaches) and each armhole (centre this far below the shoulder joint,
@@ -277,6 +274,99 @@ def box(centre, ax, ay, half):
     return np.array(pos), np.array(nrm), np.array(tris)
 
 
+def complexion(pos, normal, eye, head, which):
+    """Paint in bind space, relative to each face. Skin swatches scale the result together."""
+    x, y, z = pos.T
+    u, v = np.abs(x), y - eye[1]
+    def spot(cx, cy, sx, sy):
+        return np.exp(-((u - cx) / sx)**2 - ((v - cy) / sy)**2)
+
+    face = smoothstep(eye[2] - 0.02, eye[2] + 0.005, z)
+    col = np.tile(SKIN, (len(y), 1))
+    # Warmth at the cheeks, nose, ears and joints. Deeper colour at the eye sockets and under the chin.
+    flush = spot(0.047, -0.024, 0.022, 0.023) + spot(0, -0.039, 0.014, 0.013)
+    flush += spot(0.078, -0.014, 0.016, 0.035)
+    for joint in ('lowerarm_l', 'calf_l', 'hand_l'):
+        j = head[joint]
+        flush += 0.66 * np.exp(-((u-j[0])**2 + (y-j[1])**2 + (z-j[2])**2) / 0.005)
+    col *= 1 + flush[:, None] * np.array([0.045, -0.15, -0.13])
+    shade = 1 - 0.38 * face * spot(eye[0], 0.001, 0.025, 0.014)
+    shade -= 0.32 * spot(0, -0.117, 0.063, 0.027)
+    shade -= 0.25 * np.exp(-((y - head["calf_l"][1] - 0.06) / 0.04)**2)
+    shade -= 0.31 * np.exp(-((y - 0.23) / 0.038)**2)
+    col *= shade[:, None]
+    # A cool five o'clock shadow, tapering down from the sideburns.
+    if which == 'A':
+        beard = smoothstep(-0.042 + 0.45*u, -0.077 + 0.45*u, v) * smoothstep(-0.131, -0.108, v)
+        col = paint(col, col * [0.56, 0.63, 0.75], beard * face * (0.61 + 0.06*np.sin(4000*u+732*v)))
+    lip_y = -0.068 if which == 'A' else -0.061
+    lip = spot(0, lip_y, 0.023, 0.007) * face
+    col = paint(col, col * [0.9, 0.49, 0.58], lip)
+    brow_y = 0.014 + 0.005 * np.cos(75*(u-0.036))
+    brow = np.exp(-((v-brow_y)/0.004)**2) * smoothstep(0.008, 0.017, u) * smoothstep(0.056, 0.043, u)
+    col = paint(col, srgb('#291b19'), np.minimum(1, brow*1.35)*face)
+    return col * (0.91 + 0.09*normal[:, 1:2])
+
+
+def wake_boot(add, head, bix, side, sole, length):
+    """Cross sections in mm from the heel to the toe. The sole follows the plate rigidly.
+    Blend the tongue, straps and cuff up the shin together, with a return inside the liner."""
+    foot = head['foot_'+side]
+    forward = head['ball_'+side] - foot
+    forward[1] = 0
+    forward /= np.linalg.norm(forward)
+    right = np.cross([0., 1., 0.], forward)
+    centre = foot + forward * length
+    calf = head['calf_'+side]
+    count = 24
+    ang = np.arange(count) * (2*np.pi/count)
+    rounded = lambda a: np.sign(a) * np.abs(a)**0.68
+    x, z = rounded(np.sin(ang)), rounded(np.cos(ang))
+    # height, half-width, rear, front, colour. Finer rings give the sole and ankle bands a crisp edge.
+    profile = [
+        (0,58,-145,145,'13171b'),(5,63,-150,150,'111316'),(12,64,-151,151,'343b41'),
+        (14,64,-151,151,'a5bc71'),(17,64,-151,151,'a5bc71'),(20,63,-150,150,'16191c'),
+        (33,63,-149,149,'24282c'),(39,62,-148,147,'111519'),(48,60,-147,144,'15191d'),
+        (61,58,-146,132,'454c52'),(71,56,-145,103,'24272a'),(85,55,-143,55,'24282b'),
+        (95,56,-141,27,'101316'),(99,59,-143,24,'3c454b'),(123,58,-141,7,'30383e'),
+        (126,55,-139,1,'101316'),(141,55,-138,-1,'13161a'),(152,57,-139,-2,'242a30'),
+        (156,60,-142,1,'14181a'),(181,61,-142,0,'24272a'),(184,59,-139,-2,'0d1114'),
+        (192,58,-138,-3,'465056'),(199,60,-140,-1,'191c20'),(211,60,-140,-1,'13171a'),
+        (216,57,-137,-4,'222932'),(218,53,-134,-7,'889d50'),(218,48,-129,-12,'17191b'),
+        (204,44,-125,-16,'0b0d10'),(136,40,-121,-20,'08090a')]
+    rows, weights, colours, faces = [], [], [], []
+    for j,(h,w,back,front,colour) in enumerate(profile):
+        Y = h/1000 - sole
+        f = smoothstep(0.035, 0.176, Y)
+        offset = (calf-foot) * ((Y-foot[1])/(calf[1]-foot[1]))
+        offset[1] = 0
+        mid = (back+front)/2000
+        p = (centre + f*(offset - forward*(mid+length)) + [0,Y-foot[1],0]
+             + np.outer(x*w/1000, right) + np.outer(mid+z*(front-back)/2000, forward))
+        wt = np.zeros((count, len(bix)))
+        wt[:, bix['foot_'+side]], wt[:, bix['calf_'+side]] = 1-f, f
+        c = np.tile(srgb('#'+colour), (count, 1))
+        if 8 <= j < 22:
+            if j in (13,14,18,19):
+                c[(z > 0.34) & (np.abs(x) > 0.8)] = srgb('#80868c')
+                c[(z > 0.95)] = srgb('#52585d')
+            else:
+                c[z > 0.72] = srgb('#111316')
+                c[z < -0.95] = srgb('#373e43')
+        if j in (21,22,23):
+            c[z < -0.98] = BOOT_TRIM
+        rows.append(p)
+        weights.append(wt)
+        colours.append(c)
+        if j:
+            for i in range(count):
+                a, b = (j-1)*count+i, (j-1)*count+(i+1)%count
+                faces.extend([[a,b,a+count],[b,b+count,a+count]])
+    faces.extend([[0,i+1,i] for i in range(1,count-1)])
+    p, tri = np.vstack(rows), np.array(faces)
+    add('boots', p, vertex_normals(p, tri), np.vstack(colours), np.vstack(weights), tri)
+
+
 # ------------------------------------------------------------------ build
 def build(mpfb, which="A"):
     body_set, fit = BODIES[which], FITS[which]
@@ -373,17 +463,15 @@ def build(mpfb, which="A"):
     skin_q = body_q[~hidden[body_q].all(1)]
     eye_q = quads[np.isin(fgroup, ["helper-l-eye", "helper-r-eye"])]
 
-    parts = {}  # material -> [positions, normals, colours, weights, triangles, shell offsets or None]
+    parts = {}  # material -> [positions, normals, colours, weights, triangles]
 
-    def add_part(mat, pos, nrm, col, w, tris, off=None):
+    def add_part(mat, pos, nrm, col, w, tris):
         if mat in parts:
-            p0, n0, c0, w0, t0, o0 = parts[mat]
-            if o0 is not None or off is not None:
-                o0 = np.vstack([np.zeros_like(p0) if o0 is None else o0, np.zeros_like(pos) if off is None else off])
+            p0, n0, c0, w0, t0 = parts[mat]
             parts[mat] = [np.vstack([p0, pos]), np.vstack([n0, nrm]), np.vstack([c0, col]), np.vstack([w0, w]),
-                          np.vstack([t0, tris + len(p0)]), o0]
+                          np.vstack([t0, tris + len(p0)])]
         else:
-            parts[mat] = [pos, nrm, col, w, tris, off]
+            parts[mat] = [pos, nrm, col, w, tris]
 
     def submesh(quads_sel, pos=None, col=None):
         """Re-index a set of base-mesh quads into a compact mesh (positions/normals/weights from the base mesh)."""
@@ -394,17 +482,28 @@ def build(mpfb, which="A"):
         pp = (P if pos is None else pos)[used]
         return used, pp, tris
 
+    leye = P[sorted(gverts["joint-l-eye"])].mean(0)
     # body skin (and eyeballs behind the glasses)
     used, pp, tris = submesh(skin_q)
-    add_part("skin", pp, N[used], np.tile(SKIN, (len(used), 1)), W[used], tris)
+    add_part("skin", pp, N[used], complexion(pp, N[used], leye, head, which), W[used], tris)
     used, pp, tris = submesh(eye_q)
-    eyes = (pp, vertex_normals(pp, tris), np.tile(EYE, (len(used), 1)), W[used], tris)   # added at the end, as its own part
+    # Subdivide the eyeballs only. The concentric colour bands sit behind the eyelids and scale with the eye.
+    eq = np.searchsorted(used, eye_q)
+    ew = W[used]
+    eq, pp, _, ew = subdivide(eq, pp, vertex_normals(pp, quads_to_tris(eq)), ew)
+    tris = quads_to_tris(eq)
+    eye = pp[pp[:, 0] > 0].mean(0)
+    ex, ey, ez = np.abs(pp[:, 0])-eye[0], pp[:, 1]-eye[1], pp[:, 2]-eye[2]
+    radius = np.hypot(ex, ey)
+    ec = np.tile(EYE, (len(pp),1)) * (0.76 - 0.38*smoothstep(0, 0.006, ey))[:,None]
+    for r, colour in [(0.0066,'#2c201b'), (0.005,'#70482e'), (0.0036,'#130f0e')]:
+        ec[(radius < r) & (ez > 0)] = srgb(colour)
+    eyes = (pp, vertex_normals(pp, tris), ec, ew, tris)
 
     # ---- clothing shells: the body surface pushed out along its normals, smoothed, with a thick rim ----
-    def shell(region, thickness, colour_fn, mat, smooth_iters, subdiv=0, detail=None, rim_colour=None, stiff=0, last=0, info=None):
+    def shell(region, thickness, colour_fn, mat, smooth_iters, subdiv=0, detail=None, rim_colour=None, stiff=0, info=None):
         """colour_fn(skin position, skin normal, garment position) colours each vertex. subdiv splits each quad that
-        many times first. last builds the shell over a copy of the body smoothed that many times, like a boot over its
-        last, so the toes soften into a toe box. stiff shrink-wraps it that many times (plain smoothing, held off the
+        many times first. stiff shrink-wraps it that many times (plain smoothing, held off the
         skin), so it bridges the hollows like stiff foam instead of showing the muscles under it. detail(base, normal)
         gives how far to press each vertex back in after smoothing (seams, quilting). rim_colour, if given, colours the
         folded edge of every opening. A tinted garment's colour_fn (and rim_colour) give four numbers per vertex: the
@@ -435,14 +534,6 @@ def build(mpfb, which="A"):
         border[list(loop)] = True
         both = np.vstack([E, E[:, ::-1]])
         deg = np.bincount(both[:, 0], minlength=len(base))[:, None]
-        for _ in range(last):
-            avg = np.zeros_like(base)
-            np.add.at(avg, both[:, 0], base[both[:, 1]])
-            step = 0.5 * (avg / np.maximum(deg, 1) - base)
-            step[border] = 0
-            base = base + step
-        if last:
-            n0 = vertex_normals(base, quads_to_tris(lq))
         t = thickness(base, n0)
         pos = base + n0 * t[:, None]
         # 1) iron each opening's edge loop into a smooth curve (selecting whole quads leaves stair-steps)
@@ -511,21 +602,23 @@ def build(mpfb, which="A"):
         col = np.vstack([col, *rc])
         if rim:
             tris = np.vstack([tris, np.array(rim, dtype=int)])
-        # how far out from the skin each vertex stands, along the skin's normal, goes along as an extra attribute so
-        # the crew can thin a garment down (only the outward part: the sideways moves that smoothed the edges stay)
-        nn = np.vstack([n0, n0[rv], n0[rv]])
-        out = nn * ((pos - np.vstack([base, base[rv], base[rv]])) * nn).sum(1, keepdims=True)
-        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris, out if mat in ('shorts', 'vest', 'boots', 'helmet') else None)
+        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris)
 
     def shorts_thickness(p, n):
-        flare = smoothstep(hem_y + 0.14, hem_y, p[:, 1])  # board shorts hang loose toward the hem
-        return 0.011 + 0.028 * flare
+        x, y, z = p.T
+        drape = smoothstep(waist_y-0.12, hem_y, y)
+        folds = np.sin(63*x + 27*z + 9*y) + 0.6*np.sin(73*y - 41*z + 56*np.abs(x))
+        return 0.009 + drape*(0.031 + 0.006*folds)
 
     def shorts_colour(p, n, q):
-        c = np.tile(SHORTS, (len(p), 1))
-        side = smoothstep(0.72, 0.86, n[:, 0] * np.sign(p[:, 0])) * smoothstep(waist_y - 0.05, waist_y - 0.08, p[:, 1])
-        c = paint(c, SHORTS_STRIPE, side)  # a panel down the outer thigh
-        return encode(paint(c, WAISTBAND, smoothstep(waist_y - 0.045, waist_y - 0.03, p[:, 1])), SHORTS, SHORTS_STRIPE, side)
+        x, y, z = q.T
+        h = y-hem_y
+        # A diagonal colour block on one leg, with a smaller return on the other.
+        line = h - 0.42*z - np.where(x > 0, 0.078, 0.022)
+        panel = smoothstep(0.016, -0.012, line)
+        seams = 0.32*np.exp(-((line-0.025)/0.016)**2) + 0.43*np.exp(-(h/0.012)**2)
+        shade = (0.94 - seams) * (1-0.5*smoothstep(waist_y-0.12,waist_y-0.035,y))
+        return shade4(len(p), shade[:,None], panel)
 
     # the vest: closed-cell foam panels in neoprene, thickest front and back, thinner down the sides and over the
     # shoulders. A smooth yoke over the chest and shoulders, then three quilted rows to the hem, side panels in a darker
@@ -534,7 +627,7 @@ def build(mpfb, which="A"):
     rows = chest_y - (chest_y - hem_v) * np.arange(3) / 3  # the seam above each row
 
     def vest_thickness(p, n):
-        return 0.026 - 0.009 * smoothstep(0.55, 0.85, np.abs(n[:, 0])) - 0.01 * smoothstep(0.45, 0.85, n[:, 1])
+        return 0.031 - 0.01 * smoothstep(0.55, 0.85, np.abs(n[:, 0])) - 0.01 * smoothstep(0.45, 0.85, n[:, 1])
 
     def vest_seams(p, n):
         """0..1 per vertex: how much each is on a stitched seam (the rows, the side panels' edges, the zip)."""
@@ -545,43 +638,81 @@ def build(mpfb, which="A"):
 
     def vest_colour(p, n, q):
         ws, zw = smoothstep(0.66, 0.74, np.abs(n[:, 0])), smoothstep(0.012, 0.006, np.abs(p[:, 0])) * (n[:, 2] > 0.3)
+        # Broad contrasting shoulder yoke, side panels and a reinforced lower belt.
+        height = (q[:,1]-hem_v)/(neck_y-hem_v)
+        yoke = smoothstep(0.68, 0.72, height - 0.45*np.abs(q[:,0]))
+        belt = smoothstep(0.125, 0.098, height)
+        ws = np.maximum.reduce([ws, yoke, belt])
         c = paint(np.tile(VEST, (len(p), 1)), VEST_SIDE, ws)
         c = paint(c, VEST_SEAM, 0.75 * vest_seams(p, n) * smoothstep(0.75, 0.6, np.abs(n[:, 0])))
         c = paint(c, VEST_TRIM, zw)  # zip tape
         return encode(c, VEST, VEST_SIDE, ws + (1 - ws) * zw)   # the side panels and the tape are the dark second colour
 
-    def boot_thickness(p, n):  # a thicker sole, and a roomier toe box
-        return 0.022 + 0.008 * (p[:, 1] < 0.03) + 0.008 * smoothstep(0.05, 0.12, p[:, 2] - head["foot_l"][2])
-
-    def boot_colour(p, n, q):
-        """Black wake boots after the reference, laid out on the finished boot so the edges run clean: a grey mesh
-        panel each side of the ankle, a grey tongue under black lace bars, a neon green liner showing round the cuff
-        and a neon green edge round the sole."""
-        ft = head["foot_l"]
-        lx, fz, y_ = np.abs(q[:, 0]) - ft[0], q[:, 2] - ft[2], q[:, 1]  # out from the middle of the foot, forward of the ankle
-        band = lambda v, a, b, e=0.005: smoothstep(a - e, a + e, v) * smoothstep(b + e, b - e, v)
-        c = np.tile(BOOT, (len(p), 1))
-        c = paint(c, BOOT_MESH, smoothstep(0.03, 0.04, np.abs(lx)) * band(y_, 0.035, ankle_y + 0.06) * band(fz, -0.03, 0.08))
-        tongue = band(lx, -0.028, 0.028) * band(y_, ankle_y - 0.02, ankle_y + 0.14) * smoothstep(0.02, 0.04, fz)
-        bars = smoothstep(0.55, 0.8, np.abs(np.sin((y_ - ankle_y) / 0.028 * np.pi)))
-        c = paint(c, BOOT_MESH, tongue * (1 - bars))
-        c = paint(c, BOOT_TRIM, smoothstep(ankle_y + 0.15, ankle_y + 0.16, y_))
-        return paint(c, BOOT_TRIM, band(y_, -0.024, -0.008, 0.004))
-
     shell(shorts, shorts_thickness, shorts_colour, "shorts", 6)
-    shell(vest, vest_thickness, vest_colour, "vest", 4, subdiv=1, stiff=60, detail=lambda p, n: 0.009 * vest_seams(p, n),
+    shell(vest, vest_thickness, vest_colour, "vest", 4, subdiv=1, stiff=60, detail=lambda p, n: 0.006 * vest_seams(p, n),
           rim_colour=np.append(VEST_TRIM / VEST_SIDE, 1.0))
-    shell(boots, boot_thickness, boot_colour, "boots", 25, last=12, rim_colour=BOOT_TRIM)
+    # Preserve the original plate contact height: part of the pose solver's contract.
+    sole = {"A": 0.035545936830229954, "B": 0.035214321222797704}[which]
+    fl = in_body & (wsum("foot_l", "ball_l") > 0.5)
+    fwd = P[fl, 2] - head["foot_l"][2]
+    for side in ("l", "r"):
+        wake_boot(add_part, head, bix, side, sole, (fwd.max() + fwd.min())/2)
 
-    # ---- helmet: the scalp pushed out and smoothed into a shell, rim above the brow, lower at the back. Solid white ----
-    leye = P[sorted(gverts["joint-l-eye"])].mean(0)
+    # ---- helmet: the scalp pushed out and smoothed into a shell, dark liner above the brow, lower at the back ----
     reye = P[sorted(gverts["joint-r-eye"])].mean(0)
     eye_c = (leye + reye) / 2
     headw = W[:, bix["head"]]
     rim_y = lambda z: eye_c[1] + 0.045 - 0.075 * smoothstep(eye_c[2], eye_c[2] - 0.16, z)  # lower toward the back
     scalp = in_body & (headw > 0.9) & (y > rim_y(P[:, 2]))
-    shell(scalp, lambda p, n: np.full(len(p), 0.03), lambda p, n, q: shade4(len(p)), "helmet", 40,
-          rim_colour=np.array([0.86, 0.86, 0.86, 0.0]))
+    shell(scalp, lambda p, n: np.full(len(p), 0.024), lambda p, n, q: shade4(len(p)), "helmet", 40,
+          rim_colour=np.array([0.013, 0.013, 0.015, 0.0]))
+
+    # Inset-look vent trim. Project each oval onto the actual shell, including on the smaller head.
+    # They belong to the helmet mesh, sharing its draw call, head weights and swatch.
+    hp, _, _, _, ht = parts["helmet"]
+    origin = np.array([0, eye_c[1]+0.026, eye_c[2]-0.079])
+    ha, hb, hc = hp[ht].transpose(1, 0, 2) - origin
+    edge1, edge2 = hb-ha, hc-ha
+    plane = np.cross(edge1, edge2)
+    dot = lambda a,b: np.sum(a*b, axis=-1)
+
+    def project(d):
+        dist = dot(plane, ha) / (plane @ d + 1e-15)
+        delta = dist[:,None]*d - ha
+        u = dot(plane, np.cross(delta, edge2))
+        v = dot(plane, np.cross(edge1, delta))
+        hit = (u >= 0) & (v >= 0) & (u+v <= dot(plane,plane)) & (dist > 0)
+        return origin + d*dist[hit].max()
+
+    def vent(ray, along, width, height):
+        axis = np.array(ray)/np.linalg.norm(ray)
+        across = np.cross(axis,along)
+        across /= np.linalg.norm(across)
+        tangent = np.cross(across,axis)
+        ring = 12
+        pts, faces, shade = [project(axis)+0.0014*axis], [], [0.006]
+        for i, (radius, lift, tone) in enumerate([(0.78,0.0019,0.006),(1,0.0008,0.13)]):
+            for j in range(ring):
+                a = j*np.pi*2/ring
+                d = axis + radius*(width*np.cos(a)*tangent + height*np.sin(a)*across)
+                pts.append(project(d)+lift*axis)
+                shade.append(tone)
+                k, m = 1+i*ring+j, 1+i*ring+(j+1)%ring
+                if i:
+                    faces.extend([[k-ring,k,m],[k-ring,m,m-ring]])
+                else:
+                    faces.append([0,k,m])
+        pts, faces = np.array(pts), np.array(faces)
+        w = np.zeros((len(pts), len(order)))
+        w[:,bix['head']] = 1
+        add_part('helmet', pts, vertex_normals(pts,faces), shade4(len(pts),np.array(shade)[:,None]), w, faces)
+
+    for sign in (1,-1):
+        for z in (-0.48,0.16):
+            vent([sign,0.36,z], [0,0,1], 0.155,0.067)
+        for z in (-0.42,0.46):
+            vent([sign*0.38,1,z], [0,0,1], 0.19,0.072)
+        vent([sign*0.32,0.23,-1], [1,0,0], 0.145,0.065)
 
     # ---- chin strap: black webbing in a Y round each ear (one strap in front of it, one behind) meeting at a slider
     #      under the lobe, then down along the jaw to a side-release buckle under the chin. The straps start up under
@@ -752,8 +883,22 @@ def build(mpfb, which="A"):
     hem_rim = np.array([0.8, 0.8, 0.8, 0.0])
     chest_y2 = head["spine_03"][1] + 0.11
 
-    tee = top_region(waist_y - 0.09, neck_open(*fit["tee_neck"]), 0.55)
-    shell(tee, lambda p, n: 0.0075 + 0.006 * flare(p, 0.03, 0.09), lambda p, n, q: shade4(len(p)), "tee", 6, rim_colour=hem_rim)
+    # Cloth hangs from the shoulders and bunches above the hem. Folds run diagonally
+    # into the side seams. Keep the hem outside the waistband, including in a crouch.
+    def drape(p, n):
+        x,y,z = p.T
+        lower = smoothstep(waist_y+0.28, waist_y-0.06, y)
+        sleeve = smoothstep(0.095, 0.157, np.abs(x)) * smoothstep(waist_y+0.04,waist_y+0.17,y)
+        fold = np.sin(65*y+24*x+31*z) + 0.63*np.sin(83*x-10*y+24*z)
+        body = 0.0075 + lower*(0.022 + 0.005*fold)
+        return body*(1-sleeve) + 0.0075*sleeve - 0.002*smoothstep(chest_y2-0.06, chest_y2, y)
+
+    def cloth(p,n,q):
+        shade = 0.9+0.08*np.sin(65*p[:,1]+24*p[:,0]+31*p[:,2])
+        return shade4(len(p), shade[:,None])
+
+    tee = top_region(waist_y - 0.112, neck_open(*fit["tee_neck"]), 0.59)
+    shell(tee, drape, cloth, "tee", 6, rim_colour=hem_rim)
 
     def wet_colour(p, n, q):
         side = smoothstep(0.6, 0.72, np.abs(n[:, 0])) * (p[:, 1] < chest_y2)
@@ -765,7 +910,7 @@ def build(mpfb, which="A"):
         return out
 
     wetsuit = top_region(waist_y - 0.09, None, 1.93, neck_w=0.8)
-    shell(wetsuit, lambda p, n: np.full(len(p), 0.0055), wet_colour, "wetsuit", 6, rim_colour=hem_rim)
+    shell(wetsuit, lambda p, n: np.full(len(p), 0.0055 + 0.014*flare(p, -0.04, 0.06)*smoothstep(0.20,0.13,np.abs(p[:,0]))), wet_colour, "wetsuit", 6, rim_colour=hem_rim)
 
     def hoodie_colour(p, n, q):
         d = np.maximum(np.abs(p[:, 0]) - 0.11, np.abs(p[:, 1] - waist_y) - 0.085)   # the kangaroo pocket's outline
@@ -774,7 +919,11 @@ def build(mpfb, which="A"):
         return shade4(len(p), k[:, None])
 
     hoodie = top_region(waist_y - 0.05, neck_open(*fit["hoodie_neck"]), 1.93)
-    shell(hoodie, lambda p, n: 0.015 + 0.006 * flare(p, 0.03, 0.12), hoodie_colour, "hoodie", 6, rim_colour=hem_rim)
+    def fleece(p, n):
+        sleeve = smoothstep(0.14, 0.20, np.abs(p[:, 0]))
+        return np.maximum(0.010, drape(p, n) + 0.002) * (1-sleeve) + 0.013*sleeve
+
+    shell(hoodie, fleece, hoodie_colour, "hoodie", 6, rim_colour=hem_rim)
     # the hood, down: a roll of cloth behind the neck, thickest at the nape and fading into the hoodie's back
     hood = largest_component(in_body & (y > neck_y - 0.15) & (y < neck_y + 0.03) & (P[:, 2] < nck[2] + 0.005) & (np.abs(P[:, 0]) < 0.13)
                              & (arm < 0.45) & (headw < 0.5), body_q)
@@ -855,25 +1004,48 @@ def build(mpfb, which="A"):
     scalp_hair = in_body & (headw > 0.5) & (y > eye_c[1] - 0.12)
     hair_rim = (lambda x, z: eye_c[1] + 0.052 - 0.07 * smoothstep(0.035, 0.07, np.abs(x)) - 0.11 * smoothstep(eye_c[2] - 0.02, eye_c[2] - 0.15, z))
     hair_edge = np.array([0.9, 0.9, 0.9, 0.0])
-    shell(largest_component(scalp_hair & (y > hair_rim(P[:, 0], P[:, 2])) & ~near_ear, body_q), lambda p, n: np.full(len(p), 0.011),
+    shell(largest_component(scalp_hair & (y > hair_rim(P[:, 0], P[:, 2])) & ~near_ear, body_q), lambda p, n: 0.008 + 0.016*smoothstep(eye_c[1]+0.025, eye_c[1]+0.105, p[:,1]) + 0.004*np.sin(130*p[:,0]+85*p[:,2]),
           hair_shade, "hair", 20, stiff=5, rim_colour=hair_edge)
-    # long hair: the same scalp (parted a little higher), tucked behind the ears, and a curtain down the back. The curtain
-    # below the neck is its own part (hairtail), so a hood can take it
+    # Part the long hair slightly higher, tucking it behind the ears.
     long_rim = (lambda x, z: eye_c[1] + 0.06 - 0.06 * smoothstep(0.04, 0.075, np.abs(x)) - 0.17 * smoothstep(eye_c[2] - 0.02, eye_c[2] - 0.16, z))
     shell(largest_component(scalp_hair & (y > long_rim(P[:, 0], P[:, 2])) & ~near_ear, body_q), lambda p, n: np.full(len(p), 0.017), hair_shade, "hairlong", 20,
           stiff=5, rim_colour=hair_edge)
-    zlim = nck[2] - 0.01 + (ear[2] - nck[2]) * smoothstep(neck_y + 0.05, neck_y + 0.12, y)
-    curtain = in_body & (P[:, 2] < zlim) & (y < eye_c[1] - 0.05) & (y > neck_y - 0.3) & (np.abs(P[:, 0]) < 0.11) & (arm < 0.45) & (thighs < 0.3)
-    for mat, part in (("hairlong", curtain & (y >= neck_y + 0.01)), ("hairtail", curtain & (y < neck_y + 0.03))):
-        shell(largest_component(part, body_q), lambda p, n: 0.017 + 0.011 * smoothstep(eye_c[1], neck_y, p[:, 1]), hair_shade, mat, 20, stiff=20, rim_colour=hair_edge)
+    # Overlapping tapered locks blend from the head to the back of the neck and upper spine.
+    # Keep the lower lengths separate so they can tuck into the hood.
+    count = 7
+    angles = np.arange(count)*2*np.pi/count
+    for i in range(-5,6):
+        phase = 1.8*i
+        for name, start, stop in [('hairlong',0,0.44), ('hairtail',0.35,1)]:
+            pts, wt, shade, faces = [], [], [], []
+            for j,t in enumerate(np.linspace(start, stop, 7)):
+                wave = np.sin(9*t + phase)
+                length = 0.32 + 0.027*np.cos(phase) - 0.012*abs(i)
+                height = eye_c[1]+0.005 - t*length
+                back = np.interp(height-neck_y, [-0.22,-0.085,0.01,0.085,0.15],
+                                 [-0.147,-0.128,-0.095,-0.071,-0.035])
+                centre = [i*(0.014 + 0.002*t) + 0.005*wave, height,
+                          back + 0.00155*i*i + 0.003*np.cos(phase + 6*t)]
+                width = 0.017*(1-0.93*smoothstep(0.6,1,t))
+                pts.extend(centre + np.stack([width*np.sin(angles), np.zeros(count), 0.87*width*np.cos(angles)],1))
+                w = np.zeros((count,len(order)))
+                w[:,bix['head']] = smoothstep(0.59,0.15,t)
+                w[:,bix['spine_03']] = smoothstep(0.41,0.8,t)
+                w[:,bix['neck_01']] = 1-w.sum(1)
+                wt.append(w)
+                shade.extend(0.66+0.17*np.cos(phase+angles*3)+0.12*wave)
+                if j:
+                    for k in range(count):
+                        a,b = (j-1)*count+k, (j-1)*count+(k+1)%count
+                        faces.extend([[a,a+count,b],[b,a+count,b+count]])
+            pts, faces = np.array(pts), np.array(faces)
+            add_part(name,pts,vertex_normals(pts,faces),shade4(len(pts),np.array(shade)[:,None]),np.vstack(wt),faces)
     add_part("eyes", *eyes)
 
     # numbers the game's pose code uses to put the soles on the board
-    fl = in_body & (wsum("foot_l", "ball_l") > 0.5)
-    fwd = P[fl, 2] - head["foot_l"][2]
     extras = {"ankleHeight": float(head["foot_l"][1]), "toeReach": float(fwd.max()), "heelReach": float(-fwd.min()),
               "soleDepth": float(-parts["boots"][0][:, 1].min()),  # how far the boots' soles stand below the feet
-              "height": float(P[body_v, 1].max()), "body": which, "source": "MakeHuman base mesh (CC0) via MPFB2, built by tools/build_rider.py"}
+              "neckY": float(neck_y), "height": float(P[body_v, 1].max()), "body": which, "source": "MakeHuman base mesh (CC0) via MPFB2, built by tools/build_rider.py"}
     return order, rig, head, parts, extras
 
 
@@ -921,7 +1093,7 @@ def write_glb(path, order, rig, head, parts, extras):
             "inverseBindMatrices": add(ibm, 5126, "MAT4")}
 
     materials, meshes = [], []
-    for mat, (pos, nrm, col, w, tris, off) in parts.items():
+    for mat, (pos, nrm, col, w, tris) in parts.items():
         rough, metal, double = MATERIALS[mat]
         materials.append({"name": mat, "doubleSided": double,
                           "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "roughnessFactor": rough, "metallicFactor": metal}})
@@ -941,8 +1113,6 @@ def write_glb(path, order, rig, head, parts, extras):
             "WEIGHTS_0": add(q.astype(np.uint8), 5121, "VEC4", 34962, norm=True)},
             "indices": add(tris.astype(np.uint16).reshape(-1), 5123, "SCALAR", 34963),
             "material": len(materials) - 1}
-        if off is not None:  # a garment's offset from the skin (three.js reads it as the attribute _shell)
-            prim["attributes"]["_SHELL"] = add(off.astype(np.float32), 5126, "VEC3", 34962)
         meshes.append({"name": mat, "primitives": [prim]})
         nodes.append({"name": mat, "mesh": len(meshes) - 1, "skin": 0})
         nodes[0]["children"].append(len(nodes) - 1)

@@ -354,8 +354,8 @@ const boat=new THREE.Group();
 }
 
 // ---------- crew: DJ Poorly P at the helm, a spotter and a mate, built from the rider's own body ----------
-// Each is another copy of the skinned MakeHuman rider (assets/rider.js), recoloured, with the helmet thinned down onto the
-// scalp as short hair or a cap, and posed sitting in the boat. As with the rider every bind rotation is identity, so a bone
+// Each is another copy of the skinned MakeHuman rider (assets/rider.js), recoloured, wearing the tee and either short hair
+// or a cap, and posed sitting in the boat. As with the rider every bind rotation is identity, so a bone
 // is posed by turning its rest frame onto a target frame (frameQuat). The figures sit in boat space, so every target below
 // is in boat coordinates. Only the heads move after that: they watch the rider and nod along to the set.
 const CREW=[];
@@ -400,61 +400,29 @@ function addCrew(model,o){
   F.f=V3(o.fwd.x,0,o.fwd.z).normalize(); F.L=V3().crossVectors(UP,F.f);
   boat.add(model); CREW.push(F);
 }
-// fabric and skin like the rider's (sheen on the cloth, a little warm sheen on the skin); the helmet becomes hair or a cap
+// Each copy carries the entire wardrobe. Select only the crew kit, including a real tee and cap.
 function dressCrew(F,o){
-  const M=F.mesh, cloth=(mesh,color,rough=0.8)=>{ const m=new THREE.MeshPhysicalMaterial({name:mesh.material.name,color,roughness:rough,sheen:0.5,sheenRoughness:0.65,side:mesh.material.side});
-    m.sheenColor.setRGB(0.3,0.3,0.32); mesh.material.dispose(); mesh.material=m; return m; };
+  const M=F.mesh, headgear=o.cap?'cap':'hair';
+  for(const [name,mesh] of Object.entries(M))mesh.visible=['skin','eyes','tee','shorts','boots','frame','lens',headgear].includes(name);
+  function cloth(mesh,color,roughness=0.8){
+    const m=new THREE.MeshPhysicalMaterial({name:mesh.material.name,color,roughness,sheen:0.5,sheenRoughness:0.65,side:mesh.material.side});
+    m.sheenColor.setRGB(0.3,0.3,0.32); mesh.material.dispose(); mesh.material=m;
+  }
   { const src=M.skin.material, m=new THREE.MeshPhysicalMaterial({name:'skin',vertexColors:true,roughness:src.roughness,sheen:0.3,sheenRoughness:0.5,clearcoat:0.04,clearcoatRoughness:0.35});
     m.sheenColor.setRGB(0.85,0.42,0.32); m.color.setRGB(...o.skin); src.dispose(); M.skin.material=m; }
-  if(M.vest){ cloth(M.vest,o.top,0.85); thinShell(M.vest,0.7); } if(M.shorts)cloth(M.shorts,o.shorts);
-  if(M.strap)M.strap.visible=false; // no helmet, no chin strap
-  if(M.boots){ // barefoot on the boat: the boots take the skin's colour and finish
-    const m=M.skin.material.clone(); m.vertexColors=false; m.color.set(0xc99272).multiply(new THREE.Color().setRGB(...o.skin)); M.boots.material.dispose(); M.boots.material=m; }
-  paintShirt(F,o.top);
+  cloth(M.tee,o.top); cloth(M.shorts,o.shorts); cloth(M[headgear],o.cap||o.hair);
   if(M.frame){ M.frame.material.dispose(); M.frame.material=new THREE.MeshPhysicalMaterial({color:o.frame,roughness:0.35,clearcoat:0.6,clearcoatRoughness:0.15}); }
   if(M.lens){ M.lens.material.dispose(); M.lens.material=new THREE.MeshPhysicalMaterial({color:o.lens,roughness:0.05,metalness:0.85,clearcoat:1,clearcoatRoughness:0.02}); }
-  if(!M.helmet)return;
-  // the helmet is the scalp grown out 3 cm into a shell; pulled back to 1 cm it is a short haircut (or the crown of a cap)
-  const g=M.helmet.geometry, p=g.attributes.position, n=g.attributes.normal;
-  for(let i=0;i<p.count;i++)p.setXYZ(i,p.getX(i)-n.getX(i)*0.019,p.getY(i)-n.getY(i)*0.019,p.getZ(i)-n.getZ(i)*0.019);
-  p.needsUpdate=true; g.computeBoundingBox(); g.computeBoundingSphere();
-  const hb=g.boundingBox, lb=(M.lens?(M.lens.geometry.computeBoundingBox(),M.lens.geometry.boundingBox):hb), at=V3().copy(F.rest.head);
-  M.helmet.material.dispose();
-  M.helmet.material=o.cap?new THREE.MeshPhysicalMaterial({color:o.cap,roughness:0.85,sheen:0.5,sheenRoughness:0.7}):new THREE.MeshPhysicalMaterial({color:o.hair,roughness:0.9,sheen:0.6,sheenRoughness:0.45});
-  if(o.hair)M.helmet.material.sheenColor.setRGB(0.25,0.2,0.16);
+  const g=M[headgear].geometry;
+  g.computeBoundingBox(); M.lens.geometry.computeBoundingBox();
+  const hb=g.boundingBox, lb=M.lens.geometry.boundingBox, at=V3().copy(F.rest.head);
   const onHead=(geo,mt,x,y,z,rx=0,ry=0,rz=0)=>{ const me=new THREE.Mesh(geo,mt); me.position.set(x-at.x,y-at.y,z-at.z); me.rotation.set(rx,ry,rz); me.castShadow=true; F.bones.head.add(me); return me; };
-  if(o.cap){ // a peak over the shades and a Lobster-yellow patch on the front
-    onHead(new THREE.CylinderGeometry(0.088,0.088,0.008,24,1,false,-Math.PI/2,Math.PI),M.helmet.material,0,lb.max.y+0.034,hb.max.z-0.035,0.16);
-    onHead(rbox(0.05,0.024,0.006,0.004),new THREE.MeshStandardMaterial({color:0xffed00,roughness:0.6}),0,lb.max.y+0.075,hb.max.z-0.004,-0.6);
-  }
   if(o.phones){ // DJ headphones: a band over the top, a cup on each ear
     const hp=new THREE.MeshPhysicalMaterial({color:0x111214,roughness:0.45,clearcoat:0.5}), cx=(hb.min.x+hb.max.x)/2, cz=(hb.min.z+hb.max.z)/2-0.005, hw=(hb.max.x-hb.min.x)/2+0.004, ey=lb.min.y-0.012;
     onHead(new THREE.TorusGeometry(hw,0.012,8,32,Math.PI).scale(1,(hb.max.y+0.006-ey)/hw,1),hp,cx,ey,cz);
     for(const s of [1,-1]){ onHead(new THREE.CylinderGeometry(0.046,0.046,0.034,20),hp,cx+s*(hw+0.008),ey,cz,0,0,Math.PI/2);
       onHead(new THREE.TorusGeometry(0.03,0.006,6,20),djLed,cx+s*(hw+0.026),ey,cz,0,Math.PI/2,0); }
   }
-}
-// pull a garment most of the way back onto the skin along its offset from it (the _shell attribute the build writes),
-// so the rider's foam vest, quilting and all, becomes a T-shirt
-function thinShell(mesh,k){
-  const g=mesh.geometry, p=g.attributes.position, o=g.attributes._shell; if(!o)return;
-  for(let i=0;i<p.count;i++)p.setXYZ(i,p.getX(i)-o.getX(i)*k,p.getY(i)-o.getY(i)*k,p.getZ(i)-o.getZ(i)*k);
-  p.needsUpdate=true; g.computeVertexNormals(); g.computeBoundingBox(); g.computeBoundingSphere();
-}
-// the rider's vest covers the shoulders but not the arms; for a T-shirt, colour the skin over the top half of each
-// upper arm (picked out by the bones that move it) to match. The skin is vertex-coloured, so this costs nothing to draw.
-function paintShirt(F,hex){
-  const m=F.mesh.skin, g=m.geometry, P=g.attributes.position, SI=g.attributes.skinIndex, SW=g.attributes.skinWeight, C=g.attributes.color;
-  if(!C||!SI||!SW||!m.skeleton)return;
-  const names=m.skeleton.bones.map(b=>b.name), c=new THREE.Color(hex), v=V3(), ax=V3();
-  for(let i=0;i<P.count;i++){
-    let best=0,bw=-1; for(let k=0;k<4;k++){const w=SW.getComponent(i,k); if(w>bw){bw=w;best=SI.getComponent(i,k);}}
-    const n=names[best]; let shirt=n==='spine_02'||n==='spine_03'||n==='clavicle_l'||n==='clavicle_r';
-    if(n==='upperarm_l'||n==='upperarm_r'){ const s=n.slice(-1), a=F.rest['upperarm_'+s], b=F.rest['lowerarm_'+s];
-      ax.subVectors(b,a); shirt=v.fromBufferAttribute(P,i).sub(a).dot(ax)/ax.lengthSq()<0.5; }
-    if(shirt)C.setXYZ(i,c.r,c.g,c.b);
-  }
-  C.needsUpdate=true;
 }
 function poseCrew(F,o){
   const B=F.bones, rest=F.rest, q=_cq, rd=(a,b)=>V3().subVectors(rest[b],rest[a]).normalize();
