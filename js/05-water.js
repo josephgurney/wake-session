@@ -30,11 +30,47 @@ function renderReflection(){
   waterNear.visible=true; waterFar.visible=true; foam.visible=true; treesFar(false);
 }
 
+// ---------- the foam's pattern ----------
+// One tiling texture, drawn once on the GPU at boot and read by the water shader in place of noise worked out per pixel:
+// cheaper, and its mips keep it from shimmering. R: a marbled threshold (foam lingers along the veins, its low values),
+// G: bubbles, B: smooth noise (the breeze), A: distance from the borders of a raft of cells, so low values draw lace.
+// The recipe is adapted from open-water's foam generator (MIT, (c) 2026 Leonxlnx: see THIRD-PARTY.md).
+const FOAM_TEX_GLSL=`varying vec2 vUv;
+  float hash1(vec2 p){ p=fract(p*vec2(0.1031,0.1030)); p+=dot(p,p.yx+33.33); return fract((p.x+p.y)*p.x); }
+  vec2 hash2(vec2 p){ return vec2(hash1(p+3.7),hash1(p*1.37+61.3)); }
+  // gradient noise that repeats every P cells, about -1 to 1
+  float gn(vec2 x, vec2 P){ vec2 i=floor(x), f=fract(x), u=f*f*f*(f*(f*6.0-15.0)+10.0);
+    float a=dot(hash2(mod(i,P))*2.0-1.0,f), b=dot(hash2(mod(i+vec2(1.0,0.0),P))*2.0-1.0,f-vec2(1.0,0.0));
+    float c=dot(hash2(mod(i+vec2(0.0,1.0),P))*2.0-1.0,f-vec2(0.0,1.0)), d=dot(hash2(mod(i+1.0,P))*2.0-1.0,f-1.0);
+    return mix(mix(a,b,u.x),mix(c,d,u.x),u.y)*1.6; }
+  float fb(vec2 x, float P){ float s=0.0, a=0.5; for(int i=0;i<4;i++){ s+=a*gn(x,vec2(P)); x*=2.0; P*=2.0; a*=0.5; } return s/0.9375; }
+  float ridged(vec2 x, float P){ float s=0.0, a=0.5, n=0.0; for(int i=0;i<5;i++){ s+=a*abs(gn(x,vec2(P))); n+=a; x*=2.0; P*=2.0; a*=0.55; } return s/n; }
+  // distances to the nearest and second nearest cell centres
+  vec2 cells(vec2 x, float P){ vec2 n=floor(x), f=fract(x), d=vec2(8.0);
+    for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec2 g=vec2(float(i),float(j)), r=g+hash2(mod(n+g,P))-f; float q=dot(r,r);
+      if(q<d.x) d=vec2(q,d.x); else if(q<d.y) d.y=q; }
+    return sqrt(d); }
+  void main(){
+    vec2 w=vec2(fb(vUv*3.0,3.0),fb(vUv*3.0+7.0,3.0));
+    float vein=ridged((vUv+w*0.08)*5.0,5.0), blob=fb((vUv+w*0.08)*4.0+1.0,4.0)*0.5+0.5;
+    vec2 c1=cells((vUv+w*0.06)*7.0,7.0), c2=cells((vUv+w*0.05)*17.0+3.0,17.0), c3=cells(vUv*34.0,34.0);
+    float net=min((c1.y-c1.x)*1.7,(c2.y-c2.x)*2.4+0.14);
+    gl_FragColor=clamp(vec4(vein*0.81+blob*0.55-0.08, 0.35+0.65*smoothstep(0.0,0.45,c3.y-c3.x), fb(vUv*4.0+11.0,4.0)*0.8+0.5, net),0.0,1.0);
+  }`;
+function bakeFoamTex(size=512){
+  const rt=new THREE.WebGLRenderTarget(size,size,{wrapS:THREE.RepeatWrapping,wrapT:THREE.RepeatWrapping,minFilter:THREE.LinearMipmapLinearFilter,magFilter:THREE.LinearFilter,generateMipmaps:true,depthBuffer:false,anisotropy:Math.min(2,renderer.capabilities.getMaxAnisotropy())});
+  const mat=new THREE.ShaderMaterial({depthTest:false,depthWrite:false,toneMapped:false,blending:THREE.NoBlending,vertexShader:'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.0,1.0); }',fragmentShader:FOAM_TEX_GLSL});
+  const q=new THREE.Mesh(new THREE.PlaneGeometry(2,2),mat), sc=new THREE.Scene(), prev=renderer.getRenderTarget(); q.frustumCulled=false; sc.add(q);
+  renderer.setRenderTarget(rt); renderer.render(sc,new THREE.OrthographicCamera(-1,1,1,-1,0,1)); renderer.setRenderTarget(prev);
+  mat.dispose(); q.geometry.dispose(); return rt;
+}
+const foamRT=bakeFoamTex();
+
 // ---------- water ----------
-const waterUniforms={uTime:{value:0},uBoat:{value:V3()},uWakePh:{value:0},uNear:{value:1},uDetail:{value:1},uSun:{value:SUN},uFog:{value:FOG_COLOR},uFogNear:{value:FOG_NEAR},uFogFar:{value:FOG_FAR},uRefl:{value:null},uTexMat:{value:reflTexMat},uReflOn:{value:1},uGlit:{value:0.12},uNearRect:{value:new THREE.Vector4()}};
+const waterUniforms={uTime:{value:0},uBoat:{value:V3()},uWakePh:{value:0},uNear:{value:1},uDetail:{value:1},uSun:{value:SUN},uFog:{value:FOG_COLOR},uFogNear:{value:FOG_NEAR},uFogFar:{value:FOG_FAR},uRefl:{value:null},uFoamTex:{value:null},uTexMat:{value:reflTexMat},uReflOn:{value:1},uGlit:{value:0.12},uNearRect:{value:new THREE.Vector4()}};
 function waterMaterial(near){
   const u=THREE.UniformsUtils.merge([THREE.UniformsLib.lights,waterUniforms]);
-  u.uNear.value=near; u.uRefl.value=reflRT.texture; u.uTexMat.value=reflTexMat; u.uSun.value=SUN; u.uFog.value=FOG_COLOR;
+  u.uNear.value=near; u.uRefl.value=reflRT.texture; u.uFoamTex.value=foamRT.texture; u.uTexMat.value=reflTexMat; u.uSun.value=SUN; u.uFog.value=FOG_COLOR;
   Object.assign(u,LOOK_U);   // the look's colours, shared rather than copied, so setLook reaches them
   return new THREE.ShaderMaterial({uniforms:u,lights:true,
     vertexShader:`#include <common>
@@ -65,7 +101,7 @@ function waterMaterial(near){
       #include <packing>
       #include <lights_pars_begin>
       #include <shadowmap_pars_fragment>
-      uniform float uDetail; uniform vec3 uFog; uniform float uFogNear; uniform float uFogFar; uniform sampler2D uRefl; uniform float uReflOn; uniform float uGlit;
+      uniform float uDetail; uniform vec3 uFog; uniform float uFogNear; uniform float uFogFar; uniform sampler2D uRefl; uniform sampler2D uFoamTex; uniform float uReflOn; uniform float uGlit;
       uniform float uNear; uniform vec4 uNearRect; uniform vec3 uBoat; uniform float uWakePh;
       uniform vec3 uDeep; uniform vec3 uScatter; uniform vec3 uAerCol; uniform vec3 uWAmb; uniform vec3 uWSun;
       uniform vec3 uGlitCol; uniform float uGlitK; uniform float uGlitRough; uniform vec3 uFoamAmb; uniform vec3 uFoamSun; uniform float uFoamCut; uniform vec3 uFoamBack;
@@ -96,17 +132,21 @@ function waterMaterial(near){
         vec3 toCam=cameraPosition-vWorld; float dist=length(toCam); vec3 V=toCam/dist;
         // the wake's terms at this pixel, shared by its normal and its foam (behind the transom only)
         float wu=xz.x-uBoat.x, wd=uBoat.z-xz.y; WakeK wk; if(wd>0.0) wk=wakeK(wd);
+        // breeze: patches of ruffled water ("cat's paws") drifting over a calmer lake (after tidewater's SeaDetail, MIT, see
+        // THIRD-PARTY.md). Ruffled water has steeper ripples, and from low down it mirrors less of the bright horizon
+        // (it's broad and soft, so a coarse mip will do: a plain lookup, no filtering along the view)
+        vec2 gp=xz-uTime*vec2(1.6,0.7); float gl=clamp(log2(dist)-2.0,2.0,6.0);
+        float gust=smoothstep(0.44,0.60,0.62*textureLod(uFoamTex,gp*vec2(0.0115,0.0062),gl).b+0.38*textureLod(uFoamTex,gp*vec2(0.034,0.019)+0.37,gl).b);
         // fine ripple normals from a small animated height field; strength fades with distance so the horizon stays calm
-        float e=0.05+dist*0.003; float amp=0.085/(1.0+dist*0.014);
+        float e=0.05+dist*0.003; float amp=0.085*mix(0.55,1.4,gust)/(1.0+dist*0.014);
         float c0=chop(xz), cx=chop(xz+vec2(e,0.0)), cz=chop(xz+vec2(0.0,e));
         vec2 ws=wd>0.0 ? wakeSlope(wu,wd,wk,dist) : vec2(0.0);
-        // whitewater: how much foam covers this pixel, and how aerated the water under it is. Worked out in branches,
-        // the derivatives for its lumps outside them (they're undefined inside a branch)
-        vec2 fdx=dFdx(xz), fdy=dFdy(xz); fwDx=fdx; fwDy=fdy; fwNear=1.0-smoothstep(5.0,13.0,dist);
-        vec2 fa=vec2(0.0);
+        // whitewater: how much foam covers this pixel, and how aerated the water under it is. Worked out in a
+        // branch, the pixel's footprint outside it (derivatives are undefined inside one)
+        vec2 fdx=dFdx(xz), fdy=dFdy(xz); fwDx=fdx; fwDy=fdy; fwGrad=vec2(0.0);
+        vec3 fa=vec3(0.0);
         if(wd>0.0 && wd<170.0 && abs(wu)-wk.xc<1.0) fa=whitewater(xz,wu,wd,wk);
-        float foam=fa.x, aer=fa.y;
-        float fgx=dFdx(foam), fgy=dFdy(foam);
+        float foam=fa.x, aer=fa.y, thick=fa.z;
         vec3 N=normalize(vec3(vN.x-ws.x+(c0-cx)/e*amp, 1.0, vN.z-ws.y+(c0-cz)/e*amp));
         float shadow=1.0;
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
@@ -130,7 +170,13 @@ function waterMaterial(near){
         vec3 water=mix(uDeep,uScatter,sss)*wl*(0.8+0.2*shadow);
         // aerated water: bubbles under and around the foam scatter light back up (uAerCol) and dull the reflection
         water=mix(water,uAerCol*wl*(0.85+0.15*shadow),aer*0.65);
-        fres*=1.0-0.35*aer;
+        fres*=(1.0-0.35*aer)*mix(1.0,mix(1.12,0.5,gust),smoothstep(5.0,30.0,dist)*(1.0-aer));
+        // light through the wake: near the lip the wave is thin, so with the sun beyond it the water glows its own colour
+        if(wd>0.0){
+          float s=abs(wu)-wk.xc, thin=wk.ramp*wk.A/0.354*(0.65*exp(-s*s/0.10)+0.35*exp(-s*s/0.9));
+          float thru=pow(max(dot(-V,uSun),0.0),3.0);
+          water+=uScatter*uWSun*(thin*thru*1.1*(0.25+0.75*shadow));
+        }
         vec3 col=mix(water,skyCol,fres);
         // sun glitter: a GGX lobe, roughened with distance so it does not sparkle into aliasing
         vec3 Hh=normalize(V+uSun); float ndh=max(dot(N,Hh),0.0);
@@ -138,18 +184,28 @@ function waterMaterial(near){
         float rough=0.07+uGlitRough+0.30*smoothstep(8.0,500.0,dist); float a2=rough*rough; a2*=a2;
         float dd=max(ndh*ndh*(a2-1.0)+1.0,a2); float D=a2/(PI*dd*dd);
         float vh=max(dot(V,Hh),0.0); float F=0.02+0.98*pow(max(1.0-vh,0.0),5.0);
-        float spec=min(D*F*uGlit*uGlitK,3.5)*shadow;
+        float spec=min(D*F*uGlit*uGlitK,3.5);
+        // glints: that lobe is an average. What carries it is a few square centimetres of ripple at a time that happen to
+        // mirror the sun, so count them (after open-water, MIT, see THIRD-PARTY.md): lam is how many to expect in this
+        // pixel. Near the lens that's far below one, a few sharp sparkles on dark water; far off there are many, and
+        // the count settles to the smooth path. Each pixel draws again 12 times a second. Not on low
+        if(uDetail>0.5 && spec>0.02){
+          float lam=clamp(D*1.7e-5*abs(fdx.x*fdy.y-fdx.y*fdy.x)/1.5e-4,0.08,40.0);
+          vec2 gc=floor(gl_FragCoord.xy); float ph=hash(gc+17.0), rn=hash(gc+31.0*mod(floor(uTime*12.0+ph),64.0));
+          float n=0.0, pk=exp(-lam), cdf=pk;
+          if(lam<6.0){ for(int i=0;i<12;i++){ if(rn<=cdf)break; n+=1.0; pk*=lam/n; cdf+=pk; } }
+          else n=max(lam+sqrt(lam)*(rn-0.5)*3.4,0.0);
+          spec=min(spec*mix(1.0,n/lam,0.6*smoothstep(4.0,14.0,dist)),5.0);
+        }
+        spec*=shadow;
         col+=uGlitCol*spec;
-        // foam lit as a surface of its own: lumps from the foam's own gradient (screen derivatives turned into lake
-        // ones), a diffuse white under sun and sky, thinner at its edges where the water shows through
+        // foam lit as a surface of its own: lumps from the foam's own slope (fwGrad), a diffuse white under sun and sky, thinner at its edges where the water shows through
         if(foam>0.001){
-          float det=fdx.x*fdy.y-fdx.y*fdy.x;
-          vec2 gw=abs(det)>1e-9 ? vec2(fgx*fdy.y-fgy*fdx.y, fgy*fdx.x-fgx*fdy.x)/det : vec2(0.0);
-          gw*=0.035/(1.0+dist*0.05);
+          vec2 gw=clamp(fwGrad*0.08,-0.5,0.5)*(0.4+0.6*thick);
           vec3 Nf=normalize(N+vec3(-gw.x,0.0,-gw.y));
           float sf=max(dot(Nf,uSun)-uFoamCut,0.0);   // uFoamCut: under a low sun only the slopes turned to it catch it
-          vec3 foamCol=vec3(0.86,0.91,0.94)*(uFoamAmb*0.42+uFoamSun*(0.58*sf*shadow))+uFoamBack*back*shadow;
-          col=mix(col,foamCol,foam);
+          vec3 foamCol=mix(vec3(0.66,0.76,0.79),vec3(0.90,0.94,0.96),thick)*(uFoamAmb*0.42+uFoamSun*(0.58*sf*shadow))+uFoamBack*back*shadow;
+          col=mix(col,foamCol,foam*mix(0.5,1.0,smoothstep(0.0,0.45,thick)));   // a thin film lets the water through
         }
         float fogK=smoothstep(uFogNear,uFogFar,dist);
         if(fogK>0.0) col=mix(col,skyHaze(-V,uFog),fogK);   // the haze is the horizon the way you look (js/04-sky.js), worked out only where it shows

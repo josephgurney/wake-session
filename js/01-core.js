@@ -166,7 +166,7 @@ vec2 wake(float u, float d, float ph){
 float ambient(float x, float z, float t){
   return 0.045*sin(x*0.5+z*0.25+t*1.1) + 0.035*sin(x*0.22-z*0.45+t*0.8) + 0.015*sin((x+z)*1.2+t*2.0);
 }`;
-// Whitewater, for the water shader (needs NOISE_GLSL, WAKE_GLSL, uTime, uDetail). The wake is steady in the boat's frame,
+// Whitewater, for the water shader (needs WAKE_GLSL, uFoamTex, uDetail). The wake is steady in the boat's frame,
 // so where foam sits and how old it is come from the formula. C(d) is how hard the crest is breaking d metres behind the
 // transom. The cap is white across the crest; lace is what it leaves behind: water crosses the crest a = -s/0.155 m of
 // travel ago (the crest moves out 0.155 m a metre), at d0 = d - a, carrying C(d0) of foam that fades over L metres
@@ -185,83 +185,54 @@ vec3 foamMasks(float u, float d, WakeK k){
   float mid = (1.0 - smoothstep(0.45*hw, hw, au))*smoothstep(0.0, 1.2, d)*(0.4 + 0.6*exp(-d/11.0))*(1.0 - smoothstep(90.0, 170.0, d));
   return vec3(cap, lc, mid);
 }
-// the pixel's footprint on the lake (dFdx, dFdy of the lake position), set by the water shader before whitewater(), and
-// how close the lens is: 1 within about 5 m, 0 from 13 m out (fwNear). Near the lens the foam gets finer structure
-// and crisper edges; from 13 m out (every overhead view the foam checks take, and the far wake) it is drawn as before
-vec2 fwDx, fwDy; float fwNear; float fwFloor;
+// the pixel's footprint on the lake (dFdx, dFdy of the lake position), set by the water shader before whitewater()
+vec2 fwDx, fwDy; vec2 fwGrad;   // fwGrad comes back from whitewater(): the slope of the foam's lumps
 // cycles of a pattern with frequencies f (per metre, across and along the course) over one pixel: the larger of its sides
 float cyc(vec2 f){ return max(length(f*fwDx), length(f*fwDy)); }
 // how much of such a pattern a pixel can show: 1 while it's coarse against the pixel, 0 by the time a cycle is under two
 // pixels, where it would only shimmer as the lake streams past
 float detail(vec2 f){ return 1.0 - smoothstep(0.25, 0.6, cyc(f)); }
-// value noise at frequencies f, faded toward its mean as the pixel outgrows it, and not worked out at all once it has
-float vnF(vec2 xz, vec2 f, vec2 off){ float w = detail(f); return w < 0.01 ? 0.5 : mix(0.5, vnoise(xz*f + off), w); }
-// m is how strong a layer is, n its pattern (roughly 0 to 1): strong is solid white, weak only the pattern's peaks. aa is
-// about how much n changes across one pixel: the edge is never sharper than that, so it slides smoothly as the foam
-// streams past instead of crawling a pixel at a time
-// (fwFloor, the softest an edge may be: 0.2 of the pattern from 13 m out, crisper near the lens where a pixel is small)
-float cover(float m, float n, float aa){ if (m < 0.02) return 0.0; float w = max(fwFloor, aa), c = 1.1 - m; return smoothstep(c - 0.5*w, c + 0.5*w, n); }
+// the baked foam pattern (js/05-water.js) at f tiles a metre. The footprint is passed in, since this runs inside branches
+vec4 foamTex(vec2 xz, vec2 f, vec2 off){ return textureGrad(uFoamTex, xz*f + off, f*fwDx, f*fwDy); }
 // the share a layer of strength m covers on average: what it settles to as its pattern fades
 float coverAvg(float m){ return smoothstep(0.25, 0.95, m); }
-// ridged noise: bright where the noise crosses its middle, so raised to a power it draws veins (0.29 on average)
-float ridge(vec2 p){ return 1.0 - abs(2.0*vnoise(p) - 1.0); }
-// foam drawn out along the track in veins and wisps (the crest lays it down as it runs out at 9 degrees), wobbled; one
-// plain octave on low. Returns (pattern, how much of its detail the pixel shows, how much it changes across the pixel)
-vec3 streaks(vec2 xz, float t){
-  vec2 f = vec2(2.1, 0.6); float w1 = detail(f);
-  if (w1 < 0.01) return vec3(0.29, 0.0, 0.0);
-  vec2 p = xz*f; float a1 = 2.4*cyc(f)*w1;
-  if (uDetail < 0.5) return vec3(mix(0.29, pow(ridge(p + vec2(0.0, t*0.05)), 2.5), w1), w1, a1);
-  float w2 = detail(vec2(4.83, 1.38));
-  p += 0.5*vec2(vnoise(p*0.7 + 3.0), vnoise(p*0.7 + 9.0));
-  float a = pow(ridge(p + vec2(0.0, t*0.05)), 2.5), b = w2 < 0.01 ? 0.29 : pow(ridge(p*2.3 + 5.0), 2.5);
-  return vec3(0.6*mix(0.29, a, w1) + 0.4*mix(0.29, b, w2), 0.6*w1 + 0.4*w2, 0.6*a1 + 0.4*2.4*cyc(vec2(4.83, 1.38))*w2);
-}
-// (coverage, aeration) at lake position xz. On low, one noise lookup a layer and no bubbles. Every octave keeps under
-// about 2 cycles a metre along the course: the lake slides 16 cm under the cameras each frame (they ride with the boat),
-// and anything finer along it boils from frame to frame. Real foam rushing past blurs into streaks the same way
-vec2 whitewater(vec2 xz, float u, float d, WakeK k){
+// (coverage, aeration, thickness) at lake position xz. Two kinds of foam, as on real water (after open-water, see
+// THIRD-PARTY.md): froth, where the water is breaking now, is solid in the middle and frays at its rim; what it leaves is
+// a raft of bubbles one deep, which opens into lace along the raft's own borders and thins to a film the water shows
+// through. Both fill the low values of a pattern first, so a layer of strength m covers about m of the lake. The pattern
+// is drawn out 3 to 4 times along the course and kept under about 2 cycles a metre that way: the lake slides 16 cm under
+// the cameras each frame, and anything finer boils from frame to frame. On low, one texture lookup in all.
+vec3 whitewater(vec2 xz, float u, float d, WakeK k){
+  fwGrad = vec2(0.0);
   vec3 m = foamMasks(u, d, k);
-  float aer = clamp(0.8*m.x + 1.1*m.y + 0.9*m.z, 0.0, 1.0), mm = max(m.x, max(m.y, m.z));
-  if (mm < 0.02) return vec2(0.0, aer);
+  float aer = clamp(0.8*m.x + 1.1*m.y + 0.9*m.z, 0.0, 1.0);
+  if (max(m.x, max(m.y, m.z)) < 0.02) return vec3(0.0, aer, 0.0);
   bool hi = uDetail > 0.5;
-  // near the lens: lace. Smooth noise fine across the course and no finer than 2 cycles a metre along it (the lake
-  // slides 16 cm a frame under the cameras; ridged noise's creases are finer than that and boil), warped so it wanders:
-  // its lows punch holes in the foam and fray its edges into threads, and a finer octave on high breaks them up again. Faded by the pixel's footprint
-  // like every octave, and by distance, so it is all gone by 13 m. nd is added to each layer's pattern (about zero on
-  // average, so the share the foam covers stays put), ndA to how fast it changes across the pixel
-  fwFloor = 0.2; float nd = 0.0, ndA = 0.0;
-  if (fwNear > 0.01) {
-    fwFloor = mix(0.2, 0.09, fwNear);
-    vec2 g1 = vec2(12.0, 1.6); float w1 = hi ? detail(g1)*fwNear : 0.0;
-    if (w1 > 0.01) {
-      vec2 q = xz + vec2(0.22*vnoise(xz*vec2(2.3, 0.9) + 7.0), 0.0);
-      nd = 0.8*w1*(vnoise(q*g1 + 11.0) - 0.5); ndA = 0.75*w1*2.0*cyc(g1);
-      vec2 g2 = vec2(28.0, 2.0); float w2 = uDetail > 1.5 ? detail(g2)*fwNear : 0.0;
-      if (w2 > 0.01) { nd += 0.45*w2*(vnoise(q*g2 + 5.0) - 0.5); ndA += 0.45*w2*cyc(g2); }
-    }
+  vec2 fa = vec2(0.20, 0.065), fb = vec2(0.53, 0.08);   // tiles a metre: rafts of about 0.7 x 2.2 m, and 0.27 x 1.8 m
+  vec4 a = foamTex(xz, fa, vec2(0.0)), b = a; float wa = detail(7.0*fa), wb = 0.0;
+  if (hi) {
+    vec2 q = xz + (a.rb - 0.5)*vec2(0.5, 1.2), off = vec2(0.37, 0.71); wb = detail(7.0*fb); b = foamTex(q, fb, off);
+    // the foam stands highest along the raft's borders: its slope, from lookups a few centimetres off (screen
+    // derivatives would do it for nothing, but they come in 2x2 blocks and stitch dotted lines along every edge)
+    // All three at one mip a step coarser than the pixel, and well apart along the course: sharper
+    // lumps flash as the lake streams past
+    if (wb > 0.01) { const vec2 w = vec2(0.3, 0.85); vec2 p = q*fb + off; float l = max(1.5, 1.0 + log2(512.0*sqrt(length(fb*fwDx)*length(fb*fwDy))));
+      float h = dot(textureLod(uFoamTex, p, l).ra, w);
+      fwGrad = wb*vec2(h - dot(textureLod(uFoamTex, p + vec2(0.06, 0.0)*fb, l).ra, w), h - dot(textureLod(uFoamTex, p + vec2(0.0, 0.4)*fb, l).ra, w))/vec2(0.06, 0.4); }
   }
-  // fine bubbles, warped so they don't line up
-  float wb = hi ? detail(vec2(9.0, 1.8)) : 0.0, bub = 0.5, bubA = 0.0;
-  if (wb > 0.01) { vec2 bp = xz*vec2(9.0, 1.8) + 1.5*vec2(vnoise(xz*vec2(1.9, 0.9)), vnoise(xz*vec2(1.9, 0.9) + 5.0));
-    bub = mix(0.5, 0.55*vnoise(bp) + 0.45*vnF(xz, vec2(19.0, 1.9), vec2(-uTime*0.2)), wb); bubA = cyc(vec2(9.0, 1.8))*wb; }
-  float f = 0.0;
-  // the cap: clumps with bubbly holes
-  if (m.x > 0.02) { vec2 f1 = vec2(2.4, 0.9); float w = detail(f1), w5 = hi ? detail(vec2(5.0, 1.4)) : 0.0;
-    float n = 0.55*vnF(xz, f1, vec2(0.0, uTime*0.1)) + 0.3*(hi ? vnF(xz, vec2(5.0, 1.4), vec2(-uTime*0.08)) : 0.5) + 0.22*bub + nd;
-    float aa = 1.5*(0.55*cyc(f1)*w + 0.3*cyc(vec2(5.0, 1.4))*w5 + 0.22*bubA + ndA);
-    f = max(f, mix(cover(m.x, n, aa), coverAvg(m.x), 1.0 - w)); }
-  // lace: streaks, in patches
-  if (m.y > 0.02) { vec3 s = streaks(xz + 3.7, uTime); float pt = hi ? vnF(xz, vec2(0.6, 0.2), vec2(5.3)) : 0.5;
-    float aa = (s.z + 0.4*bubA)*(0.45 + 0.7*pt) + 0.5*ndA;
-    f = max(f, mix(cover(m.y, s.x*(0.45 + 0.7*pt)*(0.6 + 0.6*bub) + 0.5*nd, aa), 0.4*coverAvg(m.y), 1.0 - s.y)); }
-  // the middle: churn streaked along the track
-  if (m.z > 0.02) { vec2 f1 = vec2(2.0, 0.4), f2 = vec2(4.6, 0.92); float w = detail(f1);
-    float n = 0.4*vnF(xz, f1, vec2(0.0, uTime*0.2)) + 0.12*bub + nd, aa = 1.5*(0.4*cyc(f1)*w + 0.12*bubA + ndA);
-    if (hi) { vec3 s = streaks(xz + 9.1, uTime); n += 0.25*vnF(xz, f2, vec2(-uTime*0.1, 0.0)) + 0.38*s.x; aa += 1.5*0.25*cyc(f2)*detail(f2) + 0.38*s.z; }
-    else n += 0.25*0.5 + 0.38*0.29;
-    f = max(f, mix(cover(m.z, n, aa), 0.8*coverAvg(m.z), 1.0 - w)); }
-  return vec2(f, aer);
+  float T = mix(a.r, b.r, 0.4), net = mix(a.a, b.a, hi ? 0.45*wb : 0.0);
+  float A = max(m.x, 0.85*m.z), F = max(0.9*m.y, max(0.75*m.x, 0.8*m.z));
+  // softest where a pixel covers more of the pattern
+  float aa = 0.08 + 0.9*cyc(7.0*fa) + 0.5*wb*cyc(7.0*fb);
+  float mA = (hi ? 0.92 : 0.83)*A - (0.8*T + 0.35*net*(1.0 - smoothstep(0.5, 0.9, A)) - 0.10);
+  float mR = 0.58*F - (0.85*net + 0.3*T - 0.10);
+  float covA = smoothstep(-aa, aa, mA)*smoothstep(0.08, 0.22, A);
+  float eR = max(aa, 0.08), covR = smoothstep(-eR, eR, mR)*smoothstep(0.08, 0.3, F);
+  float bub = mix(0.8, hi ? 0.45*a.g + 0.55*b.g : a.g, wa);
+  float th = max(smoothstep(0.0, 0.45, mA), 0.55*smoothstep(0.0, 0.35, mR))*mix(0.55, 1.0, bub);
+  // too far off to see the pattern: what it covers on average
+  float avg = max(coverAvg(m.x), max(0.4*coverAvg(m.y), 0.8*coverAvg(m.z)));
+  return vec3(mix(avg, max(covA, covR), wa), aer, mix(0.8, th, wa));
 }`;
 // The same, line for line, for the physics (tools/probe.js checkWakeGPU() holds them to within a millimetre).
 function wakeTrough(d){ return d<=0?0:0.46*Math.exp(-Math.pow(d/24,1.3)); }
