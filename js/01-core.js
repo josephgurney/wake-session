@@ -221,10 +221,10 @@ vec3 whitewater(vec2 xz, float u, float d, WakeK k){
       fwGrad = wb*vec2(h - dot(textureLod(uFoamTex, p + vec2(0.06, 0.0)*fb, l).ra, w), h - dot(textureLod(uFoamTex, p + vec2(0.0, 0.4)*fb, l).ra, w))/vec2(0.06, 0.4); }
   }
   float T = mix(a.r, b.r, 0.4), net = mix(a.a, b.a, hi ? 0.45*wb : 0.0);
-  float A = max(m.x, 0.85*m.z), F = max(0.9*m.y, max(0.75*m.x, 0.8*m.z));
+  float A = max(m.x, 0.98*m.z), F = max(0.9*m.y, max(0.75*m.x, 0.8*m.z));
   // softest where a pixel covers more of the pattern
   float aa = 0.08 + 0.9*cyc(7.0*fa) + 0.5*wb*cyc(7.0*fb);
-  float mA = (hi ? 0.92 : 0.83)*A - (0.8*T + 0.35*net*(1.0 - smoothstep(0.5, 0.9, A)) - 0.10);
+  float mA = (hi ? 0.80 : 0.70)*A - (0.8*T + 0.35*net*(1.0 - smoothstep(0.5, 0.9, A)) - 0.10);
   float mR = 0.58*F - (0.85*net + 0.3*T - 0.10);
   float covA = smoothstep(-aa, aa, mA)*smoothstep(0.08, 0.22, A);
   float eR = max(aa, 0.08), covR = smoothstep(-eR, eR, mR)*smoothstep(0.08, 0.3, F);
