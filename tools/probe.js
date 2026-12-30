@@ -3271,7 +3271,7 @@ export function pokeFrame(move, score, after) {
 //   kind: 'faces' | 'tops' | 'tones' | 'bodies' | 'crew' | 'moves'
 //   (await P.riderSheet('tops')).canvas.toBlob(...)
 /* global sizeTo, resize, currentLook, setLook */
-export async function riderSheet(kind, { light = 'midday', quality: q = 2 } = {}) {
+export async function riderSheet(kind, { light = 'midday', quality: q = 2, only = null } = {}) {   // only: these skin tones, for 'tones'
   const N = 500, cells = [], keep = { look: Object.assign({}, LOOK), q: quality, auto: qualityAuto, light: currentLook, mode: cam.mode, frozen: !!window.__raf, upd: window.updateCamera, fov: camera.fov, near: camera.near, up: camera.up.clone(), wet: R.wet, bz: boatZ, st: simTime, park: PARK.on };
   const v = new THREE.Vector3(), at = new THREE.Vector3();
   const draw = (label, from, target, fov) => {   // both in the world
@@ -3294,7 +3294,7 @@ export async function riderSheet(kind, { light = 'midday', quality: q = 2 } = {}
       for (const [n, off] of [['front', [-1, 0.1, 1.5]], ['back', [1, 0.1, -1.5]]]) for (const t of ['vest', 'tee', 'wetsuit', 'hoodie']) { await wear({ top: t }); cell(`${t}, ${n}`, chest, off, 46); }
     } else if (kind === 'tones') {
       ride('cruise', 120);
-      for (const wet of [0, 1]) { for (const o of RL_OPTS.skin) { R.wet = wet; await wear({ skin: o.id, top: 'tee', head: 'short', lens: 'none' }); cell(`${o.n}, ${wet ? 'wet' : 'dry'}`, head, [-0.7, 0, 1.05], 38); } cells.push(null, null); }
+      for (const wet of [0, 1]) { for (const o of RL_OPTS.skin.filter(x => !only || only.includes(x.id))) { R.wet = wet; await wear({ skin: o.id, top: 'tee', head: 'short', lens: 'none' }); cell(`${o.n}, ${wet ? 'wet' : 'dry'}`, head, [-0.7, 0, 1.05], 38); } cells.push(null, null); }
     } else if (kind === 'bodies') {
       for (const b of ['a', 'b']) for (const t of ['vest', 'hoodie']) { await wear({ body: b, top: t }); ride('cruise', 120); cell(`${b.toUpperCase()} ${t}, front`, chest, [-1.3, 0, 2], 50); cell(`${b.toUpperCase()} ${t}, back`, chest, [1.3, 0, -2], 50); }
     } else if (kind === 'crew') {
@@ -3428,9 +3428,45 @@ export async function checkRider() {
       row('a save and a reload: the saved look is what the game starts with', l.top === 'tee' && l.body === 'b' && l.head === 'cap' && l.skin === 'medium', JSON.stringify(l));
       localStorage.removeItem('tyc-rider');
     }
+    // ---- the skin and cloth images: fetched once the game is up, swapped in without a shader compiling ----
+    if (row('the texture loader is in the game', typeof RTEX !== 'undefined' && typeof rtexLoad === 'function', 'RTEX and rtexLoad (js/08a-rider-tex.js)')) {
+      const inPage = (await (await fetch('index.html')).text()).includes('rider-tex.js'), marks = n => performance.getEntriesByName(n)[0];
+      const asked = performance.getEntriesByType('resource').find(e => /assets\/rider-tex\.js/.test(e.name)), up = marks('tyc:ready');
+      row('the textures are not part of the first load', !inPage && asked && up && asked.startTime >= up.startTime, `in index.html: ${inPage}; asked for at ${asked ? Math.round(asked.startTime) : 'never'} ms, ready at ${up ? Math.round(up.startTime) : 'never'} ms`);
+      const bytes = (await (await fetch('assets/rider-tex.js')).arrayBuffer()).byteLength; row('rider-tex.js is at most 1.0 MB', bytes <= 1e6, kb(bytes));
+      const t0 = performance.now(); while (RTEX.state === 'waiting' && performance.now() - t0 < 15000) await new Promise(r => setTimeout(r, 50));
+      row('the textures arrive', RTEX.state === 'ready' && RTEX.uBaked.value === 0, `${RTEX.state}, baked face ${RTEX.uBaked.value}`);
+      const shoot = () => { renderer.compile(scene, camera); renderer.render(scene, camera); return renderer.info.programs.length; }, q0 = quality, a0 = qualityAuto;
+      // out and in again, as at the start: the stand-ins, then the maps
+      await lookWear(DEF); rtexStandIn(); const before = shoot(), face = LOOKP.skin.material.map; rtexSwap(); const after = shoot();
+      row('swapping the maps in compiles no shader', before === after && face !== LOOKP.skin.material.map, `${before} before, ${after} after`);
+      const at = [0, 1, 2].map(q => { setQuality(q); return shoot(); }), low = [LOOKP.skin.material.map === RTEX.tex.skinC, LOOKP.skin.material.normalMap]; setQuality(0); const lowN = LOOKP.skin.material.normalMap; setQuality(2); const highN = LOOKP.skin.material.normalMap; setQuality(q0); qualityAuto = a0;   // eslint-disable-line no-global-assign
+      row('every quality level uses the same shaders', new Set(at).size === 1, at.join(', '));
+      row('low keeps the skin colour and drops the relief', low[0] && lowN !== highN && lowN.image.width === 1, `normal map ${lowN.image.width} px on low, ${highN.image.width} px on high`);
+      const kinds = { skin: 'skin', tee: 'fold', hoodie: 'fold', shorts: 'fold', vest: 'fold', wetsuit: 'fold' }, bare = Object.keys(kinds).filter(n => LOOKP[n].material.normalMap !== RTEX.tex[kinds[n] === 'skin' ? 'skinN' : 'fold']);
+      row('skin and cloth have their relief', bare.length === 0, bare.length ? `without: ${bare.join(', ')}` : 'all six');
+      // a body put on while they are still on their way
+      rtexStandIn(); RTEX.state = 'waiting'; await lookWear({ body: 'b' }); const wait = LOOKP.skin.material.map; RTEX.state = 'ready'; rtexSwap();
+      row('a body chosen while the textures load gets them too', RIG.body === 'b' && wait !== RTEX.tex.skinC && LOOKP.skin.material.map === RTEX.tex.skinC, `${RIG.body}: ${LOOKP.skin.material.map === RTEX.tex.skinC}`);
+      { // the two deepest tones in the sun, dry and wet: skin, and no greyer than v0.17.3's face, which is still on the model as the stand-in.
+        // The same ride each time; the first is only so that the two compared start alike.
+        const shootTones = async () => { const g = (await riderSheet('tones', { quality: 1, only: ['brown', 'deep'] })).canvas.getContext('2d');
+          return ['brown', 'deep', 'brown, wet', 'deep, wet'].map((n, i) => { const p = g.getImageData((i % 2) * 500 + 272, (i >> 1) * 500 + 240, 14, 14).data, c = [0, 0, 0]; for (let k = 0; k < p.length; k += 4) for (let l = 0; l < 3; l++) c[l] += p[k + l] / 196; return { n, c, sat: 1 - Math.min(...c) / Math.max(...c) }; }); };
+        rtexStandIn(); RTEX.state = 'waiting'; await shootTones(); const was = await shootTones(); RTEX.state = 'ready'; rtexSwap(); const now = await shootTones();
+        row('the deep tones stay warm and as rich as they were', now.every((x, i) => x.c[0] > x.c[1] && x.c[1] > x.c[2] && x.sat >= 0.85 * was[i].sat), now.map((x, i) => `${x.n} ${x.c.map(Math.round).join('/')}, ${f2(x.sat)} (was ${was[i].c.map(Math.round).join('/')}, ${f2(was[i].sat)})`).join('; ')); }
+      const n0 = RTEX.mats.size; for (const b of ['a', 'b', 'a']) await lookWear({ body: b });
+      row('a body taken off lets its materials go', RTEX.mats.size === n0, `${n0} bound, then ${RTEX.mats.size}`);
+      row("the crew share the rider's textures", CREW.length === 3 && CREW.every(F => F.mesh.skin.material.map === RTEX.tex.skinC && F.mesh.tee.material.normalMap === RTEX.tex.fold && F.mesh.shorts.material.normalMap === RTEX.tex.fold), `${CREW.length} aboard`);
+      row('water beads on the rider when wet and never on the crew', (R.wet = 1, wetRider(), LOOKP.skin.material.userData.uWet.value === 1 && CREW.every(F => F.mesh.skin.material.userData.uWet.value === 0)), `rider ${LOOKP.skin.material.userData.uWet.value}`); R.wet = 0; wetRider();
+      // no file, or one that will not decode: the face painted on the model stays
+      const keepTex = { data: window.WAKE_RIDER_TEX, state: RTEX.state, tex: RTEX.tex }; window.WAKE_RIDER_TEX = { skinC: 'data:image/webp;base64,AAAA' }; rtexStandIn();
+      const ok = await rtexDecode(); resetRider(); step(0.5);
+      row('with no good texture file the rider keeps the painted face', ok === false && RTEX.state === 'failed' && RTEX.uBaked.value === 1 && R.state === 'riding', `${RTEX.state}, baked face ${RTEX.uBaked.value}, ${R.state}`);
+      window.WAKE_RIDER_TEX = keepTex.data; RTEX.state = keepTex.state; rtexSwap();
+    }
     // ---- size: the first load grows at most 10% ----
     {
-      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08a-rider-tex', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
       let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
       row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
     }

@@ -178,7 +178,7 @@ performance.mark('tyc:built');
 addEventListener('resize',resize); resize(); setQuality(isTouchDevice?1:2);
 // The loading screen holds the card back until the rider and the crew are in and a few frames have drawn them, so their
 // shaders have compiled before anyone takes the handle. If a model never reports back, it lets go after 15 s anyway.
-function bootDone(){ if(booted)return; booted=true; bootStep('ready'); }
+function bootDone(){ if(booted)return; booted=true; bootStep('ready'); performance.mark('tyc:ready'); rtexLoad(); }
 Promise.allSettled([loadRiderModel(),loadCrew()]).then(()=>{ bootStep('models'); let n=0; const tick=()=>{ if(++n<3)requestAnimationFrame(tick); else bootDone(); }; requestAnimationFrame(tick); });
 setTimeout(bootDone,15000);
 resetRider(); updateCamera(0,true); updateSessionHUD(); djBoot();

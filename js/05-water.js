@@ -246,7 +246,7 @@ function setQuality(q){
   if(sun.shadow.mapSize.x!==Q.shadow){ sun.shadow.mapSize.set(Q.shadow,Q.shadow); if(sun.shadow.map){sun.shadow.map.dispose(); sun.shadow.map=null;} }
   setTreeDensity(Q.trees);
   spray.rate=Q.spray; spray.setSize(Q.sprayN); props.visible=Q.props;
-  bankCheap.value=q===0?1:0;
+  bankCheap.value=q===0?1:0; if(typeof rtexQuality==='function')rtexQuality(q);
   renderer.setPixelRatio(Math.min(devicePixelRatio,Q.pr)); resize();
   const q1=document.getElementById('quality'); if(q1)q1.textContent=`quality: ${Q.name}${qualityAuto?' (auto)':''}`;
 }

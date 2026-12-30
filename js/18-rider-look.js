@@ -88,9 +88,9 @@ const KIT_PRINT_GLSL=`
   diffuseColor.rgb=mix(diffuseColor.rgb, diffuse*ink.rgb, ink.a*inside.x*inside.y);
 `;
 // printDrop: how far below the usual place the print on the back sits, in metres (a hoodie's clears its hood)
-function lookTintMat(m,neckY,{printDrop=0}={}){
+function lookTintMat(m,neckY,{print:printed=true,printDrop=0}={}){
   const A={value:new THREE.Color(1,1,1)}, B={value:new THREE.Color(1,1,1)}; m.userData.tA=A; m.userData.tB=B; m.userData.printDrop=printDrop;
-  const print=['vest','tee','wetsuit','hoodie'].includes(m.name);
+  const print=printed&&['vest','tee','wetsuit','hoodie'].includes(m.name);
   const frame=m.name.startsWith('frame'), lens=m.name.startsWith('lens');
   const panel=m.name==='shorts'||m.name==='vest';
   m.onBeforeCompile=sh=>{

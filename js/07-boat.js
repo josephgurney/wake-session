@@ -363,10 +363,10 @@ function crewSpecs(){
   const mate=V3(1,0,-0.55).normalize(), mL=V3().crossVectors(UP,mate), mH=V3(-0.73,0.70,-1.30);
   const onFloor=(h,f,l,s)=>V3().copy(h).addScaledVector(f,0.47).addScaledVector(l,s*0.11).setY(0.29);
   return [
-    {skin:[1,1,1], top:0x17181c, shorts:0x1f1b48, hair:0x2a1c12, phones:true, frame:'black', // DJ Poorly P, headphones on
+    {skin:[1,1,1], stubble:1, top:0x17181c, shorts:0x1f1b48, hair:0x2a1c12, phones:true, frame:'black', // DJ Poorly P, headphones on
      hips:V3(-0.53,0.66,0.06), up:V3(0,1,0.05), fwd:V3(0,0,1), ankles:[V3(-0.42,0.29,0.50),V3(-0.64,0.29,0.46)], toes:[V3(0.12,0,1),V3(-0.12,0,1)], kneePole:V3(0,0.5,1),
      wrists:[V3(-0.40,1.03,0.45),V3(-0.66,1.03,0.45)], elbowPoles:[V3(1,-1,-0.4),V3(-1,-1,-0.4)], curl:1, maxYaw:1.5, nod:0.16, phase:0},
-    {skin:[0.58,0.5,0.45], top:0xe6007e, shorts:0x15161a, hair:0x0d0b0a, frame:'white', // spotter, kneeling on the rear bench to watch
+    {skin:[0.58,0.5,0.45], stubble:0.4, top:0xe6007e, shorts:0x15161a, hair:0x0d0b0a, frame:'white', // spotter, kneeling on the rear bench to watch
      hips:V3(0.42,1.05,-2.24), up:V3(0,1,-0.5), fwd:V3(0,0,-1), ankles:[V3(0.31,0.70,-1.86),V3(0.53,0.70,-1.86)], toes:[V3(0,-0.6,1),V3(0,-0.6,1)], footUp:V3(0,-1,-0.4), kneePole:V3(0,-0.3,-1),
      wrists:[V3(0.32,1.07,-2.52),V3(0.52,1.07,-2.52)], elbowPoles:[V3(-1,-0.5,0.2),V3(1,-0.5,0.2)], curl:0.45, watch:true, maxYaw:1.2, nod:0.1, phase:0.7},
     {skin:[1.12,1.05,1.0], top:0x00a5a0, shorts:0x5b636e, hair:0x5a3d22, cap:0x1f1b48, frame:'teal', // a mate on the starboard bench, turned to watch
@@ -404,15 +404,11 @@ function addCrew(model,o){
 function dressCrew(F,o){
   const M=F.mesh, headgear=o.cap?'cap':'hair';
   for(const [name,mesh] of Object.entries(M))mesh.visible=['skin','eyes','tee','shorts','boots','frame','lens',headgear].includes(name);
-  function cloth(mesh,color,roughness=0.8){
-    const m=new THREE.MeshPhysicalMaterial({name:mesh.material.name,color,roughness,sheen:0.5,sheenRoughness:0.65,side:mesh.material.side});
-    m.sheenColor.setRGB(0.3,0.3,0.32); mesh.material.dispose(); mesh.material=m;
-  }
-  { const src=M.skin.material, m=new THREE.MeshPhysicalMaterial({name:'skin',vertexColors:true,roughness:src.roughness,sheen:0.3,sheenRoughness:0.5,clearcoat:0.04,clearcoatRoughness:0.35});
-    m.sheenColor.setRGB(0.85,0.42,0.32); m.color.setRGB(...o.skin); src.dispose(); M.skin.material=m; }
-  cloth(M.tee,o.top); cloth(M.shorts,o.shorts); cloth(M[headgear],o.cap||o.hair);
+  const wear=(mesh,c,stubble)=>{ riderMaterial(mesh,0,{wet:false,print:false,stubble}); const u=mesh.material.userData; if(u.tA){ u.tA.value.set(c); u.tB.value.set(c); } };
+  wear(M.skin,null,o.stubble||0); M.skin.material.color.setRGB(...o.skin);
+  wear(M.tee,o.top); wear(M.shorts,o.shorts); wear(M[headgear],o.cap||o.hair);
   const pair=lookFind('frame',o.frame);
-  for(const name of ['frame','lens'])riderMaterial(M[name+pair.shape]);
+  for(const name of ['frame','lens'])riderMaterial(M[name+pair.shape],0,{wet:false});
   fitShades(M,o.frame);
   const g=M[headgear].geometry, glass=M['lens'+pair.shape].geometry;
   g.computeBoundingBox(); glass.computeBoundingBox();
