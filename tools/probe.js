@@ -251,7 +251,8 @@ export function unpeek() { if (window.__probeCam) { window.updateCamera = window
 // after a reload: wait for the loader, take the handle, fix quality on high, hide the HUD and ride a couple of seconds
 /* global booted, qualityAuto */
 export async function start(q = 2) {
-  await new Promise(r => { const t = setInterval(() => { if (typeof booted !== 'undefined' && booted) { clearInterval(t); r(); } }, 100); setTimeout(() => { clearInterval(t); r(); }, 15000); });
+  // the button is dead until the loading bar has filled, a moment after booted: a click before that starts nothing, the sound included
+  await new Promise(r => { const t = setInterval(() => { if (typeof booted !== 'undefined' && booted && !document.getElementById('go')?.disabled) { clearInterval(t); r(); } }, 100); setTimeout(() => { clearInterval(t); r(); }, 15000); });
   document.getElementById('go')?.click(); window.qualityAuto = false; qualityAuto = false; setQuality(q); hud(false); step(2.5);
 }
 
