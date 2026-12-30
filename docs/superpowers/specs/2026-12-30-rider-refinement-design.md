@@ -1,6 +1,6 @@
 # Rider refinement: skin, clothes, hair, faces, crew and movement
 
-30 December 2026 · branch `rider-refinement` (off main at v0.17.3) · status: awaiting Joseph's approval
+30 December 2026 · branch `rider-refinement` (off main at v0.17.3) · status: approved by Joseph, 30 December 2026
 
 ## Why
 
