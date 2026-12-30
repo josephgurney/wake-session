@@ -3651,7 +3651,8 @@ export async function checkClips() {
   const ok = () => { for (const k in keys) keys[k] = false; };
   try {
     // ---- 30 s of riding through the real loop: the wake, a jump, the box, a fall, the boat coming round
-    const XO = 9, samples = [], live = { state: [], on: [] };
+    const XO = 9, samples = [], live = { state: [], on: [] }, qWas = quality;
+    if (!quality) quality = 1;   // eslint-disable-line no-global-assign -- low holds the hems still: they move while this is filmed, whatever this machine started on
     boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = true; parkTest([parkMake('box', XO, 40, 0)]);
     const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)), hem: typeof HEM === 'undefined' ? null : Float64Array.from(HEM.x) }); };
     for (let i = 0; i < 90; i++) tick(1 / 60);
@@ -3659,6 +3660,7 @@ export async function checkClips() {
     boatZ = 40 - PYLON_Z + 8 - 6.5; R.pos.set(XO, 0, 40 - 6.5); R.vel.set(0, 0, BOAT_SPEED); R.vySurf = 0; R.travelYaw = 0; R.state = 'riding';
     for (let i = 0; i < 160; i++) { tick(1 / 60); if (R.on >= 0) mark('feature', 3); }
     bail('Test fall'); for (let i = 0; i < 200; i++) { tick(1 / 60); if (i % 20 === 5) mark('fall', 4); }
+    quality = qWas;   // eslint-disable-line no-global-assign
     // fidelity: each pose recorded, then shown again, against the live one at the same moment
     if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
     else { const here = new Float64Array(18), worst = {}; let all = 0, hemOff = 0, hemLive = 0;
