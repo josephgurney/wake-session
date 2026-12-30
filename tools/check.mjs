@@ -6,6 +6,10 @@
 //   node tools/check.mjs --three path/to/three   offline: an unpacked three.js package of the same version
 //   node tools/check.mjs --json out.json         also write the raw results
 //   node tools/check.mjs --stills dir            also save a few fixed views as PNGs (follow, long lens, tower, filmer, helmet, overhead)
+//   node tools/check.mjs --only 'checkRider|checkPose'   just the checks whose names match (each run boots its own game, so a
+//                                                few can go side by side)
+//   node tools/check.mjs --channel chrome        in the installed Google Chrome, not Playwright's Chromium. checkClips needs
+//                                                this: plain Chromium has no H.264 in the form an MP4 takes, nor a decoder
 // Other options: --quality 0|1|2 (default 0, low: software WebGL is slow), --size 640x360, --headed.
 // No package.json: Playwright is found through $PW (a path to the package) or plain `playwright` resolution, and needs
 // a Chromium it has installed. Stepping the game never draws (software WebGL takes seconds a frame); the checks that
@@ -19,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2), opt = name => { const i = args.indexOf(name); return i < 0 ? null : (args[i + 1] ?? ''); };
 const THREE_DIR = opt('--three'), JSON_OUT = opt('--json'), STILLS = opt('--stills');
+const CHANNEL = opt('--channel'), ONLY = opt('--only') && new RegExp(opt('--only'));
 const QUALITY = +(opt('--quality') ?? 0), [W, H] = (opt('--size') || '640x360').split('x').map(Number);
 
 const require = createRequire(import.meta.url);
@@ -42,7 +47,7 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const threeVer = html.match(/three@([0-9.]+)\/build\/three\.module\.js/)[1];
 const gameVer = (html.match(/class="ver"[^>]*>([^<]*)</) || [])[1];
 
-const browser = await playwright.chromium.launch({ headless: !args.includes('--headed'),
+const browser = await playwright.chromium.launch({ headless: !args.includes('--headed'), channel: CHANNEL || undefined,
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
 const aborted = new Set(), pageErrors = [], consoleErrors = [];
@@ -78,6 +83,7 @@ if (boot !== 'ok') { console.log(await page.evaluate(() => document.getElementBy
 
 // one check at a time, each in its own evaluate so a slow one shows where it got to
 const run = async (name, body) => {
+  if (ONLY && !ONLY.test(name)) return null;
   const t = Date.now();
   let v; try { v = await page.evaluate(body); } catch (e) { v = { error: String(e.message || e).split('\n')[0] }; }
   out.checks[name] = v;
@@ -86,6 +92,10 @@ const run = async (name, body) => {
   console.log(`${bad.length ? 'FAIL' : 'ok  '} ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)${bad.length ? '\n      ' + bad.slice(0, 12).join('\n      ') + (bad.length > 12 ? `\n      ...and ${bad.length - 12} more` : '') : ''}`);
   return v;
 };
+
+// the game hears of a new window size with the next drawn frame, which software WebGL takes its time over: wait for it, or
+// the check after this one starts with the last size's touch distances
+const size = async (width, height) => { await page.setViewportSize({ width, height }); await page.evaluate(() => new Promise(r => { const raf = (window.__raf || window.requestAnimationFrame).bind(window); raf(() => raf(r)); })); };   // __raf: the real one, while probe.freeze holds the game's
 
 if (boot === 'ok') {
   // take the handle on the chosen quality, then hold the game loop (probe.freeze) so nothing moves between checks except
@@ -109,6 +119,7 @@ if (boot === 'ok') {
   // v0.15's park first, with the course on; it switches the course off when it is done (PARK.on = false), so everything below
   // rides the open lake exactly as v0.14 did
   await run('checkPark', () => PRB.checkPark());
+  await page.evaluate(() => { PARK.on = false; });   // also when --only leaves checkPark out
   await run('checkWake', () => PRB.checkWake());
   await run('checkScoring', () => PRB.checkScoring());
   await run('checkWakeGPU', () => PRB.checkWakeGPU());
@@ -129,13 +140,13 @@ if (boot === 'ok') {
   await run('checkLens', () => PRB.checkLens());
   await run('checkLook', () => PRB.checkLook());
   await run('checkBoard', () => PRB.checkBoard());
-  for (const [w, h] of [[1024, 768], [844, 390]]) { await page.setViewportSize({ width: w, height: h }); await run(`checkRider ${w}x${h}`, () => PRB.checkRider()); }   // the Rider screen's sheet at an iPad's size and a phone's
-  for (const [w, h] of [[1024, 768], [844, 390], [W, H]]) { await page.setViewportSize({ width: w, height: h }); if (w !== W) { await run(`checkFlick ${w}x${h}`, () => PRB.checkFlick()); await run(`checkTricks ${w}x${h}`, () => PRB.checkTricks()); } }   // the controls: an iPad, then a phone on its side
+  for (const [w, h] of [[1024, 768], [844, 390]]) { await size(w, h); await run(`checkRider ${w}x${h}`, () => PRB.checkRider()); }   // the Rider screen's sheet at an iPad's size and a phone's
+  for (const [w, h] of [[1024, 768], [844, 390], [W, H]]) { await size(w, h); if (w !== W) { await run(`checkFlick ${w}x${h}`, () => PRB.checkFlick()); await run(`checkTricks ${w}x${h}`, () => PRB.checkTricks()); } }   // the controls: an iPad, then a phone on its side
   await run('checkSound', () => PRB.checkSound());   // the sound, rendered on an offline audio context and measured: nobody hears it here
   await run('checkClips', () => PRB.checkClips());
   await run('checkDaily', () => PRB.checkDaily());
-  for (const [w, h] of [[1024, 768], [844, 390]]) { await page.setViewportSize({ width: w, height: h }); await run(`checkClipsScreen ${w}x${h}`, () => PRB.checkClipsScreen()); }   // the Replay screen's bar at a tablet's size and a phone's
-  await page.setViewportSize({ width: W, height: H });   // v0.17: the replay, the clip and the photo made from it, and today's challenge
+  for (const [w, h] of [[1024, 768], [844, 390]]) { await size(w, h); await run(`checkClipsScreen ${w}x${h}`, () => PRB.checkClipsScreen()); }   // the Replay screen's bar at a tablet's size and a phone's
+  await size(W, H);   // v0.17: the replay, the clip and the photo made from it, and today's challenge
 
   if (STILLS !== null) {
     fs.mkdirSync(STILLS, { recursive: true });

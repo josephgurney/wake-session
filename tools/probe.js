@@ -497,6 +497,12 @@ export function checkFoam(n = 4) {
 // at the screenshot, and draw over the still.
 // The loop's next request is held (not dropped) while frozen, and unfreezing hands back only that: if the frame already
 // queued when it froze hasn't run yet, the loop never stopped, and queueing another would run two.
+// A <dialog> says it has closed with its next drawn frame, and the game lets go of its pause then: a few ms on a real
+// screen, 100 ms or more under software WebGL. So wait for the thing itself, not for a guess at how long it takes.
+export async function closed(el, ms = 5000) {
+  for (const t0 = performance.now(); (el.open || paused) && performance.now() - t0 < ms;) await new Promise(r => setTimeout(r, 5));
+  return !el.open && !paused;
+}
 export function freeze(on = true) {
   if (on && !window.__raf) { window.__raf = window.requestAnimationFrame; window.__tick = window.tick; window.__held = null; window.requestAnimationFrame = cb => { window.__held = cb; return 0; }; window.tick = () => {}; }
   else if (!on && window.__raf) { const held = window.__held; window.requestAnimationFrame = window.__raf; window.tick = window.__tick; delete window.__raf; delete window.__tick; delete window.__held; if (held) window.requestAnimationFrame(held); }
@@ -2613,7 +2619,7 @@ export async function checkTricks() {
       open(); await new Promise(r => setTimeout(r, 20)); const keyShut = !bookEl.open && !paused;
       row('trick list: T opens it and pauses the ride, T shuts it', keyOpen && pausedOn && still && keyShut, `open ${keyOpen}, paused ${pausedOn}, world ${still ? 'held still' : 'moved'}, T again ${keyShut ? 'shut it' : 'did not'}`);
       row('trick list: every trick in the book is in it, by family, none ticked yet', count === BOOK.length && !bookEl.querySelector('.tricks li.on'), `${count} of ${BOOK.length} entries`);
-      const bk = document.getElementById('book-open'); bk.click(); const btn = bookEl.open, pz = paused; bookEl.close(); await new Promise(r => setTimeout(r, 20)); row('trick list: the HUD button opens it and pauses, closing lets go', btn && pz && !paused, `${btn ? 'opened' : 'did not open'}, ${pz ? 'paused' : 'not paused'}, then ${paused ? 'still paused' : 'running'}`);
+      const bk = document.getElementById('book-open'); bk.click(); const btn = bookEl.open, pz = paused; bookEl.close(); await closed(bookEl); row('trick list: the HUD button opens it and pauses, closing lets go', btn && pz && !paused, `${btn ? 'opened' : 'did not open'}, ${pz ? 'paused' : 'not paused'}, then ${paused ? 'still paused' : 'running'}`);
       const hands = []; for (let v = 0; v < 5; v++) { const lines = BOOK.map(b => howLine(b, v)); hands.push(lines); }
       const lo = []; hands.forEach((ls, v) => ls.forEach((l, i) => { if (!/^\S.{12,}\.$/.test(l) || /—|–/.test(l) || /undefined|\[object/.test(l)) lo.push(`${['keys', 'touch', 'touch Simple', 'pad', 'pad Simple'][v]} ${BOOK[i].name}: "${l}"`); }));
       row('trick list: each trick says how, for keys, thumbs and a pad, on Flick and Simple, in a sentence', !lo.length && hands.every((ls, v) => v === 0 || ls.join() !== hands[0].join()), lo.length ? lo.slice(0, 3).join('; ') : '5 wordings x ' + BOOK.length + ' tricks');
@@ -3399,15 +3405,15 @@ export async function checkRider() {
     {
       const W = innerWidth, H = innerHeight, size = `${W}x${H}`, wait = ms => new Promise(r => setTimeout(r, ms)), rEl = document.getElementById('rider');
       const keyU = t => window.dispatchEvent(new KeyboardEvent(t, { code: 'KeyU', key: 'u', bubbles: true, cancelable: true }));
-      const quiet = async () => { if (rEl.open) rEl.close(); await wait(30); };
+      const quiet = async () => { if (rEl.open) rEl.close(); await closed(rEl); };
       const still = (n = 30) => { const t0 = simTime, z0 = R.pos.z, sc = SESSION.score; for (let i = 0; i < n; i++) tick(1 / 60); return simTime === t0 && R.pos.z === z0 && SESSION.score === sc; };
       await quiet(); resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60);
       const mode0 = cam.mode;
       // opens and shuts: the HUD button, the U key, the D-pad down (both control schemes), and the close button, U, and the pad's B
       keyU('keydown'); keyU('keyup'); const byKey = rEl.open && paused && RIDER_CAM.on, keyStill = still();
-      keyU('keydown'); keyU('keyup'); await wait(30); const keyShut = !rEl.open && !paused && !RIDER_CAM.on && cam.mode === mode0;
+      keyU('keydown'); keyU('keyup'); const keyShut = await closed(rEl) && !RIDER_CAM.on && cam.mode === mode0;
       document.getElementById('rider-open').click(); const byBtn = rEl.open && paused, btnStill = still();
-      rEl.querySelector('[data-act=close]').click(); await wait(30); const btnShut = !rEl.open && !paused;
+      rEl.querySelector('[data-act=close]').click(); const btnShut = await closed(rEl);
       const pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
       const press = (i, on) => { pad.buttons[i].pressed = pad.buttons[i].touched = !!on; pad.buttons[i].value = on ? 1 : 0; };
       const scheme0 = scheme, byPad = {}, padShut = {};
@@ -3417,7 +3423,7 @@ export async function checkRider() {
           scheme = sch;   // eslint-disable-line no-global-assign
           press(13, true); for (let i = 0; i < 3; i++) tick(1 / 60); byPad[sch] = rEl.open && paused; press(13, false);
           for (let i = 0; i < 2; i++) { riderPad(); await wait(20); }   // the sheet's own poll sees every button up...
-          press(1, true); riderPad(); await wait(30); padShut[sch] = !rEl.open && !paused; press(1, false);   // ...and then B
+          press(1, true); riderPad(); padShut[sch] = await closed(rEl); press(1, false);   // ...and then B
           await quiet(); for (let i = 0; i < 3; i++) tick(1 / 60);
         }
       } finally { delete navigator.getGamepads; scheme = scheme0; }   // eslint-disable-line no-global-assign
@@ -3680,8 +3686,9 @@ export async function checkClips() {
         const nav = Object.getOwnPropertyDescriptor(Navigator.prototype, 'share'), can = Object.getOwnPropertyDescriptor(Navigator.prototype, 'canShare'), sent = [];
         const putBack = () => { for (const k of ['share', 'canShare']) delete navigator[k]; };
         try {
-          putBack(); CLIP.last = r; clipPanel('x', '', 1, true);
-          row('with no sharing in the browser there is no Share button, and Save is there', CLIP_UI.share.hidden && !CLIP_UI.save.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}, Save ${CLIP_UI.save.hidden ? 'hidden' : 'shown'} (this browser: share ${typeof navigator.share})`);
+          putBack(); for (const k of ['share', 'canShare']) Object.defineProperty(navigator, k, { value: undefined, configurable: true });   // newer Chrome on a Mac can share: take that away
+          CLIP.last = r; clipPanel('x', '', 1, true);
+          row('with no sharing in the browser there is no Share button, and Save is there', CLIP_UI.share.hidden && !CLIP_UI.save.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}, Save ${CLIP_UI.save.hidden ? 'hidden' : 'shown'} (this browser: share ${nav ? 'yes' : 'no'}, taken away for this)`); putBack();
           Object.defineProperty(navigator, 'canShare', { configurable: true, value: d => !!(d && d.files && d.files.length && d.files[0].type === 'video/mp4') });
           Object.defineProperty(navigator, 'share', { configurable: true, value: async d => { sent.push(d); } });
           clipPanel('x', '', 1, true); const shown = !CLIP_UI.share.hidden, did = await clipShare();
