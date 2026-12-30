@@ -1,6 +1,8 @@
 """Build the Thursday Yacht Club rider from the MakeHuman base body (CC0), with plain Python and numpy.
 
-    git clone --depth 1 https://github.com/makehumancommunity/mpfb2 ../mpfb2
+    git clone --filter=blob:none https://github.com/makehumancommunity/mpfb2 ../mpfb2
+    git -C ../mpfb2 checkout 33c2ef9af463d4e3c245026dfb5e27902584102c   # the commit the bodies are built from
+    (python with numpy 2.3.5 and pillow 12.0.0: uv run --no-project --with numpy==2.3.5 --with pillow==12.0.0 python ...)
     python tools/build_rider.py --mpfb ../mpfb2          # writes assets/rider.glb and assets/rider.js (body A)
     python tools/build_rider.py --mpfb ../mpfb2 --body B # writes assets/rider-b.glb and assets/rider-b.js (body B)
 

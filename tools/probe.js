@@ -3265,6 +3265,57 @@ export function pokeFrame(move, score, after) {
   let S = poseRider(move), best = -1, at = 0; while (S.step()) { const sc = score(S); if (sc > best) { best = sc; at = S.n; } }
   S = poseRider(move); while (S.n < at && S.step()); if (after) after(S); return { S, best, at };
 }
+// Comparison sheets of the rider and the crew, for before and after: the same poses, cameras and light every time. Draws
+// each cell on the game's own renderer (500 px square, four across) and returns the sheet as a canvas.
+//   kind: 'faces' | 'tops' | 'tones' | 'bodies' | 'crew' | 'moves'
+//   (await P.riderSheet('tops')).canvas.toBlob(...)
+/* global sizeTo, resize, currentLook, setLook */
+export async function riderSheet(kind, { light = 'midday', quality: q = 2 } = {}) {
+  const N = 500, cells = [], keep = { look: Object.assign({}, LOOK), q: quality, auto: qualityAuto, light: currentLook, mode: cam.mode, frozen: !!window.__raf, upd: window.updateCamera, fov: camera.fov, near: camera.near, up: camera.up.clone(), wet: R.wet, bz: boatZ, st: simTime, park: PARK.on };
+  const v = new THREE.Vector3(), at = new THREE.Vector3();
+  const draw = (label, from, target, fov) => {   // both in the world
+    sizeTo(N, N); camera.clearViewOffset(); camera.zoom = 1; camera.fov = fov; camera.up.set(0, 1, 0); camera.position.copy(from); camera.lookAt(target); camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+    renderer.shadowMap.needsUpdate = true; renderReflection(); renderPost();
+    const c = document.createElement('canvas'); c.width = c.height = N; c.getContext('2d').drawImage(renderer.domElement, 0, 0, N, N); cells.push({ label, c });
+  };
+  const head = () => RIG.bones.head.getWorldPosition(at), chest = () => RIG.bones.spine_02.getWorldPosition(at);
+  const cell = (label, where, off, fov) => { const t = where().clone(); draw(label, v.copy(t).add(new THREE.Vector3(...off)), t, fov); };
+  const ride = (move, n) => { const S = poseRider(move); while (S.n < n && S.step()); return S; };
+  const D = RL_DEFAULT, wear = async patch => { await lookWear(Object.assign({}, D, patch)); wetRider(); };
+  try {
+    freeze(true); qualityAuto = false; setQuality(q); setLook(light, { save: false }); PARK.on = false;   // eslint-disable-line no-global-assign
+    if (kind === 'faces') {
+      ride('cruise', 120); const F = [-0.5, 0.1, 0.75], B = [0.5, 0.15, -0.75];
+      for (const h of ['short', 'long']) for (const lens of ['orange', 'none']) { await wear({ head: h, lens, headc: 'brown' }); cell(`${h}, ${lens === 'none' ? 'no shades' : 'shades'}`, head, F, 30); }
+      for (const [b, h] of [['a', 'short'], ['a', 'long'], ['b', 'short'], ['b', 'long']]) { await wear({ body: b, head: h, headc: 'brown', lens: 'none' }); ride('cruise', 120); cell(`${b.toUpperCase()} ${h}, ${b === 'a' ? 'behind' : 'front'}`, head, b === 'a' ? B : F, 30); }
+    } else if (kind === 'tops') {
+      ride('cruise', 120);
+      for (const [n, off] of [['front', [-1, 0.1, 1.5]], ['back', [1, 0.1, -1.5]]]) for (const t of ['vest', 'tee', 'wetsuit', 'hoodie']) { await wear({ top: t }); cell(`${t}, ${n}`, chest, off, 46); }
+    } else if (kind === 'tones') {
+      ride('cruise', 120);
+      for (const wet of [0, 1]) { for (const o of RL_OPTS.skin) { R.wet = wet; await wear({ skin: o.id, top: 'tee', head: 'short', lens: 'none' }); cell(`${o.n}, ${wet ? 'wet' : 'dry'}`, head, [-0.7, 0, 1.05], 38); } cells.push(null, null); }
+    } else if (kind === 'bodies') {
+      for (const b of ['a', 'b']) for (const t of ['vest', 'hoodie']) { await wear({ body: b, top: t }); ride('cruise', 120); cell(`${b.toUpperCase()} ${t}, front`, chest, [-1.3, 0, 2], 50); cell(`${b.toUpperCase()} ${t}, back`, chest, [1.3, 0, -2], 50); }
+    } else if (kind === 'crew') {
+      await wear({}); ride('cruise', 60);
+      for (const F of CREW) { const c = F.bones.head.getWorldPosition(new THREE.Vector3()), f = F.f.clone().transformDirection(boat.matrixWorld);
+        draw(`${F.o.name || F.o.id || 'crew'}, face`, v.copy(c).addScaledVector(f, 1.1).add(new THREE.Vector3(0.25, 0.1, 0)), c, 34); draw('from the stern', v.copy(c).add(new THREE.Vector3(0.9, 0.35, -2)), c.clone().add(new THREE.Vector3(0, -0.25, 0)), 40); }
+    } else if (kind === 'moves') {
+      await wear({}); const off = [-2.2, 0.4, 2.4], one = (label, move, n) => { ride(move, n); cell(label, chest, off, 46); };
+      one('cruise', 'cruise', 200);
+      let S = poseRider('cutHeel'), n = 0, best = 0; while (S.step()) if (S.leg === 3 && Math.abs(R.press) > best) { best = Math.abs(R.press); n = S.n; } one('hard heelside', 'cutHeel', n);
+      S = poseRider('pop'); while (S.step()); const [t0] = S.ev.takeoff, [l0] = S.ev.land;
+      for (const [k, i] of [['off the lip', t0 + 10], ['0.5 s up', t0 + 30], ['0.83 s up', t0 + 50], ['touchdown', l0 + 1], ['0.3 s after', l0 + 18]]) one(k, 'pop', i);
+      S = poseRider('melon'); while (S.step()); one('melon', 'melon', S.ev.takeoff[0] + 36);
+    } else throw new Error(`riderSheet: no sheet called ${kind}`);
+  } finally {
+    R.wet = keep.wet; await lookWear(keep.look); boatZ = keep.bz; simTime = keep.st; resetRider(); PARK.on = keep.park; setQuality(keep.q); qualityAuto = keep.auto; setLook(keep.light, { save: false });   // eslint-disable-line no-global-assign
+    camera.fov = keep.fov; camera.up.copy(keep.up); cam.mode = keep.mode; cam.snap = true; resize(); if (!keep.frozen) freeze(false);
+  }
+  const rows = Math.ceil(cells.length / 4), canvas = document.createElement('canvas'); canvas.width = N * 4; canvas.height = N * rows; const g = canvas.getContext('2d'); g.fillStyle = '#111'; g.fillRect(0, 0, canvas.width, canvas.height);
+  cells.forEach((c, i) => { if (!c) return; const x = i % 4 * N, y = Math.floor(i / 4) * N; g.drawImage(c.c, x, y); g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(x, y, N, 30); g.fillStyle = '#fff'; g.font = '18px sans-serif'; g.fillText(c.label, x + 8, y + 21); });
+  return { canvas, labels: cells.filter(Boolean).map(c => c.label) };
+}
 export async function checkRider() {
   const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
   const f2 = x => (+x).toFixed(2), kb = n => (n / 1024).toFixed(0) + ' kB';

@@ -103,7 +103,8 @@ Both riders use the MakeHuman base body (CC0) and MPFB2's 53-bone game skeleton.
 `tools/build_rider.py` fits the skeleton and clothing to each body and writes a GLB and a compressed JavaScript copy for loading straight from disk. To rebuild both bodies with Python and NumPy, run the following commands.
 
 ```bash
-git clone --depth 1 https://github.com/makehumancommunity/mpfb2 ../mpfb2
+git clone --filter=blob:none https://github.com/makehumancommunity/mpfb2 ../mpfb2
+git -C ../mpfb2 checkout 33c2ef9af463d4e3c245026dfb5e27902584102c
 python tools/build_rider.py --mpfb ../mpfb2
 python tools/build_rider.py --mpfb ../mpfb2 --body B
 ```
@@ -164,6 +165,8 @@ Look and feel lives in a few places: the light itself (sun direction, colour and
 ```bash
 node tools/check.mjs                         # three.js from jsDelivr, as the page loads it
 node tools/check.mjs --three path/to/three   # offline: an unpacked three.js package of the same version
+node tools/check.mjs --only 'checkRider|checkPose'    # just those; several of these can run side by side
+node tools/check.mjs --channel chrome         # in Google Chrome: checkClips needs its H.264
 node tools/check.mjs --json out.json --stills shots/   # raw results, and each camera's view and the overhead as PNGs
 ```
 
