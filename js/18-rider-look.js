@@ -82,13 +82,14 @@ const KIT_PRINT_GLSL=`
   // Centred across the back, small on the left chest. The lobsters face out on both sides.
   float rear=1.0-step(0.0,vKit.z);
   float width=mix(0.083,0.17,rear);
-  vec2 inkUV=vec2(mix(vKit.x-0.072,-vKit.x,rear), (vKit.y+0.112)*5.28)/width+0.5;
+  vec2 inkUV=vec2(mix(vKit.x-0.072,-vKit.x,rear), (vKit.y+0.112+uPrintDrop*rear)*5.28)/width+0.5;
   vec4 ink=texture2D(uKitPrint,inkUV);
   vec2 inside=step(vec2(0.0),inkUV)*step(inkUV,vec2(1.0));
   diffuseColor.rgb=mix(diffuseColor.rgb, diffuse*ink.rgb, ink.a*inside.x*inside.y);
 `;
-function lookTintMat(m,neckY){
-  const A={value:new THREE.Color(1,1,1)}, B={value:new THREE.Color(1,1,1)}; m.userData.tA=A; m.userData.tB=B;
+// printDrop: how far below the usual place the print on the back sits, in metres (a hoodie's clears its hood)
+function lookTintMat(m,neckY,{printDrop=0}={}){
+  const A={value:new THREE.Color(1,1,1)}, B={value:new THREE.Color(1,1,1)}; m.userData.tA=A; m.userData.tB=B; m.userData.printDrop=printDrop;
   const print=['vest','tee','wetsuit','hoodie'].includes(m.name);
   const frame=m.name.startsWith('frame'), lens=m.name.startsWith('lens');
   const panel=m.name==='shorts'||m.name==='vest';
@@ -96,10 +97,10 @@ function lookTintMat(m,neckY){
     sh.uniforms.uTintA=A; sh.uniforms.uTintB=B;
     if(print){
       sh.uniforms.uKitPrint={value:kitWordmark()};
-      sh.uniforms.uNeckY={value:neckY};
+      sh.uniforms.uNeckY={value:neckY}; sh.uniforms.uPrintDrop={value:printDrop};
       sh.vertexShader='varying vec3 vKit;\nuniform float uNeckY;\n'+sh.vertexShader.replace('#include <begin_vertex>',
         '#include <begin_vertex>\nvKit=position-vec3(0.0,uNeckY,0.0);');
-      sh.fragmentShader='varying vec3 vKit;\nuniform sampler2D uKitPrint;\n'+sh.fragmentShader;
+      sh.fragmentShader='varying vec3 vKit;\nuniform sampler2D uKitPrint;\nuniform float uPrintDrop;\n'+sh.fragmentShader;
     }
     if(frame){
       sh.uniforms.uKitPrint={value:kitWordmark()};

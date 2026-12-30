@@ -133,7 +133,7 @@ class Bodies(unittest.TestCase):
 
     def test_tops_cover_the_shorts(self):  # from a hand above the hem up to the waistband
         for which, parts, _, _ in self.both():
-            for top in ("vest", "tee"):
+            for top in ("vest", "tee", "hoodie"):
                 hem = hem_loop(parts[top])[:, 1].max()
                 self.assertEqual(points_outside(which, parts["shorts"], parts[top], hem + 0.015, hem + 0.2), 0, f"{which} {top}")
 
@@ -145,6 +145,67 @@ class Bodies(unittest.TestCase):
     def test_shorts_triangles(self):
         for which, parts, _, _ in self.both():
             self.assertLessEqual(len(parts["shorts"][4]), 7800, which)
+
+    def test_vest_foam_depth(self):  # raised blocks with real grooves between them
+        for which, parts, _, head in self.both():
+            w = head["spine_01"][1]
+            self.assertTrue(0.020 <= median_gap(which, parts["vest"], w + 0.08, w + 0.28) <= 0.030, which)
+            self.assertGreaterEqual(groove_depth(which, parts["vest"], w, w + 0.22), 0.010, which)
+
+    def test_print_clears_the_hood(self):
+        for which, parts, extras, _ in self.both():
+            neck_y = {"A": 1.488, "B": 1.397}[which]  # as js/08-rider.js hands it to the print's shader
+            hood = max(pieces(parts["hoodie"]), key=lambda p: p[:, 1].mean())
+            self.assertLess(len(hood), len(parts["hoodie"][0]) / 2, "found the hoodie, not its hood")
+            top = neck_y - 0.112 - extras["hoodPrintDrop"] + 0.17 / 5.28 / 2
+            self.assertLess(top, hood[:, 1].min(), which)
+
+    def test_hood_lies_on_the_back(self):  # an open pouch behind the neck: it stands off the back and does not sink into it
+        for which, parts, _, head in self.both():
+            hood = max(pieces(parts["hoodie"]), key=lambda p: p[:, 1].mean())
+            neck = head["neck_01"]
+            self.assertGreater(neck[2] - hood[:, 2].min(), 0.11, which)
+            self.assertLess(neck[1] - hood[:, 1].min(), 0.20, which)
+
+    def test_triangle_budgets(self):
+        for which, parts, _, _ in self.both():
+            worn = ("skin", "eyes", "shorts", "vest", "boots", "helmet", "strap", "frame", "lens")
+            self.assertLessEqual(sum(len(parts[k][4]) for k in worn), 47400, which)
+            self.assertLessEqual(len(parts["hoodie"][4]), 9000, which)
+            self.assertLessEqual(len(parts["boots"][4]), 2732 + 900, which)
+            self.assertLessEqual(len(parts["vest"][4]), 9872 + 1200, which)
+
+
+def pieces(part):
+    """The separate pieces a garment is made of, as their points."""
+    pos, tris = part[0], part[4]
+    _, first, weld = np.unique(np.round(pos, 5), axis=0, return_index=True, return_inverse=True)
+    t = weld.reshape(-1)[tris]
+    label = np.arange(len(first))
+    while True:
+        low = label.copy()
+        m = label[t].min(1)
+        for i in range(3):
+            np.minimum.at(low, t[:, i], m)
+        if (low == label).all():
+            break
+        label = low
+    return [pos[first[label == k]] for k in np.unique(label[t[:, 0]])]
+
+
+def groove_depth(which, vest, lo, hi):
+    """The front of the vest, off to the side of the zip: how much closer to the body it comes in its grooves."""
+    P, body_q = br.base_body(MPFB, which)[:2]
+    on = np.unique(body_q)
+    N = br.vertex_normals(P, br.quads_to_tris(body_q))
+    p, n = vest[0], vest[1]
+    x = np.abs(p[:, 0])
+    p = p[(n[:, 2] > 0.3) & (x > 0.025) & (x < 0.075) & (p[:, 1] > lo) & (p[:, 1] < hi)]
+    k = on[nearest(p, P[on])]
+    gap = ((p - P[k]) * N[k]).sum(1)
+    row = np.floor((p[:, 1] - lo) / 0.008).astype(int)
+    level = np.array([np.median(gap[row == i]) for i in np.unique(row) if (row == i).sum() > 3])
+    return np.percentile(level, 85) - level.min()
 
 
 def hem_loop(part):
@@ -184,11 +245,12 @@ def median_gap(which, part, lo, hi, front=True):
 
 def points_outside(which, inner, outer, lo, hi):
     """How many of one garment's points stand more than 2 mm outside another that should cover them. Measured from the
-    covering garment's outside only: its lining faces the other way, so a point safely within reads as outside it."""
+    covering garment's upright outside only: its lining faces the other way and the floor of a groove faces down, so a point
+    safely within reads as outside them."""
     P, body_q = br.base_body(MPFB, which)[:2]
     on = np.unique(body_q)
     N = br.vertex_normals(P, br.quads_to_tris(body_q))[on]
-    out = (outer[1] * N[nearest(outer[0], P[on])]).sum(1) > 0
+    out = ((outer[1] * N[nearest(outer[0], P[on])]).sum(1) > 0) & (np.abs(outer[1][:, 1]) < 0.7)
     face, way = outer[0][out], outer[1][out]
     p = inner[0][(inner[0][:, 1] > lo) & (inner[0][:, 1] < hi)]
     k = nearest(p, face)

@@ -3342,6 +3342,8 @@ export async function checkRider() {
       row('body B: choosing it fetches rider-b.js and puts it on the board', RIG.ready && RIG.body === 'b' && LOOK.body === 'b' && scripts().includes('rider-b.js'), `${RIG.body}, ${Math.round(ms)} ms`);
       const sizes = {}; for (const n of ['rider', 'rider-b']) sizes[n] = (await (await fetch(`assets/${n}.js`)).arrayBuffer()).byteLength;
       row('each rider asset is at most 1.6 MB as .js', sizes.rider <= 1.6e6 && sizes['rider-b'] <= 1.6e6, `rider.js ${kb(sizes.rider)}, rider-b.js ${kb(sizes['rider-b'])}`);
+      { const drop = n => LOOKP[n].material.userData.printDrop, info = (RIG.holder.children[0].getObjectByName('Rider') || RIG.holder.children[0]).userData;
+        row("the print on a hoodie's back sits below its hood, and only a hoodie's", drop('hoodie') > 0.03 && drop('hoodie') === info.hoodPrintDrop && ['vest', 'tee', 'wetsuit'].every(n => drop(n) === 0), ['vest', 'tee', 'wetsuit', 'hoodie'].map(n => `${n} ${drop(n)}`).join(', ')); }
       resetRider(); step(1.5);
       let lo = 9, hi = -9, fin = true; const edge = (k, sec) => { for (let t = 0; t < sec; t += 1 / 60) { keys[k] = true; tick(1 / 60); lo = Math.min(lo, R.pos.x); hi = Math.max(hi, R.pos.x); if (!Number.isFinite(R.pos.x + R.pos.y + R.pos.z)) fin = false; } keys[k] = false; };
       edge('ArrowLeft', 1.5); step(0.5); edge('ArrowRight', 2.5); step(0.5);
@@ -3361,7 +3363,7 @@ export async function checkRider() {
       const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
       const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
       row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
-      row('the default rider draws 44,864 triangles (at most 47,500)', sh.tris === 44864 && sh.tris <= 47500, `${sh.tris} triangles`);
+      row('the default rider draws 45,852 triangles (at most 47,500)', sh.tris === 45852 && sh.tris <= 47500, `${sh.tris} triangles`);
     }
     // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
     const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };

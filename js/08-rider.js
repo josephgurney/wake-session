@@ -830,7 +830,7 @@ function setupRig(gltf){
   holder.rotation.y=-Math.PI/2; holder.add(model); // the model faces +z; the rider's chest faces -x, nose of the board on their left
   const info=(model.getObjectByName('Rider')||model).userData||{};
   R.body=String(info.body||'A').toLowerCase();
-  model.traverse(o=>{ if(o.isBone)R.bones[o.name]=o; if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false; riderMaterial(o,info.neckY); } });
+  model.traverse(o=>{ if(o.isBone)R.bones[o.name]=o; if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false; riderMaterial(o,info.neckY,o.material.name==='hoodie'?info.hoodPrintDrop:0); } });
   if(!R.bones.Root||!R.bones.hand_l) return;
   (function walk(b,at){ R.rest[b.name]=V3().copy(b.position).add(at); R.wq[b.name]=new THREE.Quaternion(); R.wp[b.name]=V3();
     for(const ch of b.children) if(ch.isBone) walk(ch,R.rest[b.name]); })(R.bones.Root,V3());
@@ -885,13 +885,13 @@ const RIDER_MAT={
   hairtail:{sheen:0.6,sheenRoughness:0.45,sheenColor:[0.25,0.2,0.16], wet:{roughness:0.5,sheen:0.3,dark:0.7}},
   eyes:{}
 };
-function riderMaterial(o,neckY){
+function riderMaterial(o,neckY,printDrop=0){
   const src=o.material, key=src.name.startsWith('frame')?'frame':src.name.startsWith('lens')?'lens':src.name;
   const spec=RIDER_MAT[key]; if(!spec)return;
   const m=new THREE.MeshPhysicalMaterial({name:src.name,vertexColors:src.vertexColors,side:src.side,roughness:src.roughness,metalness:src.metalness});
   for(const k in spec){ if(k==='wet')continue; if(k==='sheenColor')m.sheenColor.setRGB(...spec[k]); else m[k]=spec[k]; }
   if(spec.wet){ m.userData.dry={roughness:m.roughness,clearcoat:m.clearcoat,sheen:m.sheen}; m.userData.wet=spec.wet; RIG.wetMats.push(m); }
-  if(typeof RL_TINTED!=='undefined'&&RL_TINTED.has(src.name))lookTintMat(m,neckY??(RIG.body==='b'?1.397:1.488)); // its colours are the rider's choice
+  if(typeof RL_TINTED!=='undefined'&&RL_TINTED.has(src.name))lookTintMat(m,neckY??(RIG.body==='b'?1.397:1.488),{printDrop}); // its colours are the rider's choice
   o.material=m; src.dispose();
 }
 function wetRider(){
