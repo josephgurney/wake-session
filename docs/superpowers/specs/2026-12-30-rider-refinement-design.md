@@ -12,7 +12,7 @@ Joseph supplied eight riding clips and 48 photos. They are in `tools/out/refs/` 
 
 Checked in the running game on 30 December, midday light, high quality.
 
-- **Skin:** one flat colour with soft shading in the vertex colours. No texture maps, pores, stubble, body hair or muscle detail. Reads as plastic.
+- **Skin:** `complexion()` in the build script paints flushed cheeks and joints, shading and a five o'clock shadow (body A) into the vertex colours, but they are too coarse to show much. No texture maps, pores or fine muscle detail. Reads as plastic.
 - **Faces:** eyes, brows and lips are vertex colours. Every figure with body A, crew included, has the same face. Nothing on the face moves.
 - **Hair:** short hair is a smooth shell with a hard edge, like a swimming cap. Long hair is a smooth shell with thick rope-like strands hanging from it, rigid.
 - **Clothes:** tee, hoodie and wetsuit are offsets of the body surface, so chest and stomach muscles show through. The tee and hoodie end in a leotard-like curve. No folds, hems or fabric weave. The hood is a small ruffle behind the neck. The wetsuit has a torn dark patch across the stomach where the shorts or skin show through. The vest has panels and a zip but is thin. The shorts are tight tubes that never move.
@@ -61,7 +61,7 @@ An earlier comparison was made against v0.9.0 by mistake. Its findings about mov
 ## Constraints
 
 - No build step for the game. It must still run by opening `index.html` from disk. Browsers block images loaded from disk from being used as textures, so every image ships as a data URL inside a `.js` file, as `assets/lobster-wordmark.js` does.
-- `tools/build_rider.py` stays plain Python and NumPy, and deterministic. Texture painting may add Pillow at build time.
+- `tools/build_rider.py` stays plain Python and NumPy, and deterministic. Texture painting may add Pillow at build time. Pin the MPFB2 clone to a commit that rebuilds today's bodies to the same measurements, and write that commit in the script and README (my call).
 - Everything shipped must be CC0, made here, or generated on Joseph's own account. Check the licence of every outside source before using it and record it in the README's credits.
 - Saved riders (`tyc-rider`) keep working. No id changes meaning.
 - Replays (`js/19-replay.js`) rebuild a ride from recorded state. Anything new that moves (hair, hems, expressions, crew) must be recorded or worked out from what is recorded, and restored exactly on the way out. Nothing new is allocated per frame.
@@ -85,7 +85,7 @@ Joseph picked 1 on 30 December, from a description that used the v0.9.0 comparis
   - **Colour detail:** redness at knees, elbows, knuckles, ears and nose; paler palms and soles; brows, lips, and light tan variation.
   - **Normal:** muscle and tendon definition, collarbones, knee creases, knuckles, pores.
   - **Roughness:** oilier nose and forehead, duller elbows, and beads of water that show with the existing wet value.
-- Brows and lips leave the vertex colours and move to the map, where they can be sharp.
+- Everything `complexion()` paints (brows, lips, flush, shading, beard shadow) leaves the vertex colours and moves to the maps, so nothing is drawn twice.
 - Stubble is a separate mask, on for body A and chosen per crew member. It is not a new option on the Rider screen.
 - The two deepest tones need their own check: detail must not turn grey, and highlights should carry the form.
 
@@ -95,7 +95,7 @@ All garments get texture coordinates, a shared tileable fabric detail (one knit,
 
 - **Vest:** foam in separate raised blocks with deep grooves, about 2 to 3 cm proud of the body, a stiff rolled edge at arm, neck and waist, a zip and two webbing straps with buckles.
 - **Tee:** a smooth surface bridging chest and stomach hollows, sleeves standing off the arm, a straight hem falling below the waistband, drape folds from chest and shoulder.
-- **Hoodie:** looser again, ribbed cuffs and hem, a front pocket, a proper hood lying on the upper back.
+- **Hoodie:** looser again, ribbed cuffs and hem, a front pocket, a proper hood lying on the upper back. The Lobster print on the back moves down to sit clear below the hood, same size (my call).
 - **Wetsuit top:** close-fitting on purpose, but smoothed, with panel seams and no hole at the stomach.
 - **Shorts:** flared off the thigh to a loose hem above the knee, creases at hip and crotch, waistband and drawcord. The coloured panel keeps its two tints.
 - **Boots:** laces or closure straps, a padded cuff and a tongue.
@@ -110,14 +110,14 @@ All garments get texture coordinates, a shared tileable fabric detail (one knit,
 
 ### Faces
 
-- A small set of face shapes built from MakeHuman's own CC0 expression targets: blink, effort (brows down, mouth tight), grin, wince (eyes shut, mouth open).
+- A small set of face shapes built from MakeHuman's own expression targets, which are in the MPFB2 repo the build already uses (`src/mpfb/data/targets/expression/units/`) and are CC0 under its `LICENSE.md`: blink, effort (brows down, mouth tight), grin, wince (eyes shut, mouth open).
 - Driven only by existing game state: blinks at irregular intervals; effort from edge and line load and at landing; grin for a second or two after a clean trick; wince during a fall.
 - Each crew member has a different head shape from the same library, baked so it costs nothing per frame.
 - With shades on, most of the effect is mouth and brow. That is fine and expected.
 
 ### Crew
 
-- **Poses:** DJ Poorly P slouches at the helm with one hand on the wheel and the other free; the spotter kneels with forearms actually resting on the seat back; the mate sits back with an arm along the seat. Bare feet for all three.
+- **Poses:** DJ Poorly P slouches at the helm with one hand on the wheel and the other free; the spotter kneels with forearms actually resting on the seat back; the mate sits back with an arm along the seat. Bare feet for all three. The model has no feet under the boots today, so these are new parts (see Loading).
 - **Always moving a little:** breathing, weight shifts, and a sway against the boat's own motion. Heads track as now, with chest and shoulders following part of the way.
 - **Reactions:** a cheer with an arm up from the spotter and mate after a clean trick, bigger for a bigger score; a flinch at a fall, then looking back; the DJ glances round. Reactions are staggered, vary, and don't fire on every small hop.
 - The DJ still nods to the music when it plays.
@@ -132,12 +132,14 @@ Compare the existing scripted moves in `tools/probe.js` (`POSE_MOVES`) with matc
 - an ordinary landing goes deeper and takes longer to rise, inside the existing 0.3 to 1.0 s settle range;
 - hands are relaxed and open when off the handle.
 
+**Open question for Joseph:** should relaxed riding become one-handed? Today the back hand only comes off on a long toeside glide or after a heavy or crooked landing.
+
 Only the shown pose changes. The physics pose stays as it is.
 
 ### Quality levels
 
 - **High:** everything.
-- **Medium:** smaller maps, no fabric detail beyond a set distance.
+- **Medium:** smaller maps, no fabric detail beyond a set distance. This is where touch devices start, so **medium must meet every visual goal**; high is a bonus (my call).
 - **Low:** colour map only, no normal maps, no hem movement.
 
 The project's rule stands: changing quality must not compile new shaders.
@@ -147,12 +149,24 @@ The project's rule stands: changing quality must not compile new shaders.
 | | Now | Limit |
 |---|---|---|
 | `rider.js`, `rider-b.js`, each | 1.34 MB, 1.33 MB | 1.6 MB (existing limit) |
-| New shared texture file | none | 1.0 MB |
+| First load, as `checkRider` counts it | 1.95 MB | 2.23 MB (existing limit) |
+| New shared texture file, loaded late | none | 1.0 MB |
+| New crew file (feet, head shapes), loaded late | none | 0.4 MB |
 | Triangles on the default rider | 39,304 | 47,500 (existing limit) |
 | Triangles on any look | up to 47,495 allowed | 55,000, only if long hair needs it |
-| Frame time at the Filmer camera, high | measure before starting | no more than 10% over |
+| Frame time at the Filmer camera, medium and high, on Joseph's Mac | measure before starting | no more than 10% over |
+| Joseph's iPad | note the quality it settles on before starting | settles on the same level or better |
 
-The 1.0 MB texture file and the 55,000 figure are new allowances. `checkRider`'s fixed triangle counts change with them, on purpose and in the same commit.
+The two late files and the 55,000 figure are new allowances. `checkRider`'s fixed triangle counts change with them, on purpose and in the same commit.
+
+### Loading
+
+My call: the first-load limit stays, and the new files load after it.
+
+- The texture file and crew file are fetched once the game is ready to play, normally while the start card is still up. The start card never waits for them.
+- Until they arrive, materials use plain one-pixel stand-ins, so the rider is complete but smoother, and no shader compiles when the real maps drop in. The crew keep their boots and present heads.
+- If either file fails to load, the game carries on with the stand-ins.
+- `checkRider` keeps its first-load row and gains a row for each late file, so neither goes uncounted.
 
 ### Higgsfield
 
