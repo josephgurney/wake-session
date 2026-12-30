@@ -132,7 +132,7 @@ Compare the existing scripted moves in `tools/probe.js` (`POSE_MOVES`) with matc
 - an ordinary landing goes deeper and takes longer to rise, inside the existing 0.3 to 1.0 s settle range;
 - hands are relaxed and open when off the handle.
 
-**Open question for Joseph:** should relaxed riding become one-handed? Today the back hand only comes off on a long toeside glide or after a heavy or crooked landing.
+**One-handed spells (Joseph's choice, 30 December: "now and then").** On easy water the back hand drops off the handle for a spell and hangs loose, then takes hold again unhurried. Both hands are on for any real edge, a loaded line, a jump or a landing (bar the heavy or crooked ones that already throw a hand off), and the hand is back before the rider needs it. Two hands stays the usual pose. Spells come at irregular intervals, on flat riding as well as the long toeside glide that does this today, and keep `checkPose`'s 0.8 s minimum off the handle. How long and how often is the builder's to tune by eye. It is shown pose only: line pull and control don't change.
 
 Only the shown pose changes. The physics pose stays as it is.
 
@@ -189,7 +189,7 @@ Map sizes and formats, how maps are painted, card counts, exact fold shapes, spr
 
 - `node tools/check.mjs` passes. The jump bench tables do not change by one value.
 - `checkRider` still finds no skin through any top on either body in its four poses, and every saved look still loads. It gains rows for the texture file's size, the new triangle limits, and that hair and hems stay outside the body in a hard cut, a grab and a fall.
-- `checkPose` passes with its limits unchanged.
+- `checkPose` passes with its limits unchanged. It gains a row: over a long flat ride the back hand comes off at least once but for less than half the time, and both hands are on through every cut, jump and landing, apart from the heavy or crooked landings that already throw a hand off.
 - `checkClips` passes: a replay matches the live ride with hair, hems, faces and crew included.
 - The game opens and runs from disk as well as from a server.
 - Before and after pictures from the same cameras: face with and without shades, both hair styles front and back, all four tops, all six skin tones, both bodies, each crew member, and the movement strip from cruise to landing.
