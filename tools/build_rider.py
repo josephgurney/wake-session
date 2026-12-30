@@ -86,20 +86,28 @@ FITS = {"A": {"vest": VEST_FIT, "tee_neck": (0.066, 0.004, 0.022, 0.085), "hoodi
         "B": {"vest": dict(VEST_FIT, neck_w=0.066, neck_front=0.1, arm_x=0.108, arm_up=0.11, arm_down=0.085, arm_z=0.072),
               "tee_neck": (0.056, 0.004, 0.02, 0.078), "hoodie_neck": (0.064, 0.0, 0.04, 0.09)}}
 
+# the parts that carry the body's texture atlas, for the skin and cloth maps (tools/rider_textures.py)
+MAPPED = {"skin", "shorts", "vest", "tee", "wetsuit", "hoodie"}
+
 
 # ------------------------------------------------------------------ MakeHuman data
 def load_obj(path):
-    verts, faces, groups = [], [], []
+    """The mesh and its own texture atlas: uv_faces indexes uv the way faces indexes verts."""
+    verts, faces, groups, uv, uv_faces = [], [], [], [], []
     group = None
     for line in open(path):
         if line.startswith("v "):
             verts.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("vt "):
+            uv.append([float(x) for x in line.split()[1:3]])
         elif line.startswith("g "):
             group = line.split(None, 1)[1].strip()
         elif line.startswith("f "):
-            faces.append([int(t.split("/")[0]) - 1 for t in line.split()[1:]])
+            corners = [t.split("/") for t in line.split()[1:]]
+            faces.append([int(c[0]) - 1 for c in corners])
+            uv_faces.append([int(c[1]) - 1 for c in corners])
             groups.append(group)
-    return np.array(verts), np.array(faces), np.array(groups)
+    return np.array(verts), np.array(faces), np.array(groups), np.array(uv), np.array(uv_faces)
 
 
 def load_target(data, name):
@@ -227,9 +235,21 @@ def encode(target, a, b, t):
     return np.hstack([np.clip(s, 0, 1), t[:, None]])
 
 
-def subdivide(q, pos, nrm, w):
+def split_seams(pos, nrm, col, w, tris, corner_uv):
+    """Give each vertex one place in the texture atlas: a vertex the atlas cuts through becomes one vertex a side, with
+    everything else about it the same. corner_uv is per triangle corner, (len(tris), 3, 2). The last thing done to a part,
+    after its smoothing and normals, so a cut never opens or shades differently."""
+    key = np.round(corner_uv.reshape(-1, 2) * 65535).astype(np.int64)
+    flat = tris.reshape(-1)
+    _, first, back = np.unique(np.column_stack([flat, key]), axis=0, return_index=True, return_inverse=True)
+    v = flat[first]
+    return pos[v], nrm[v], col[v], w[v], back.reshape(tris.shape), corner_uv.reshape(-1, 2)[first]
+
+
+def subdivide(q, pos, nrm, w, quv=None):
     """Split every quad into four at its edge midpoints and centre, averaging positions, normals and weights, so a
-    garment has the resolution for seams and a smooth edge where the body mesh is coarse."""
+    garment has the resolution for seams and a smooth edge where the body mesh is coarse. quv, the quads' corners in the
+    texture atlas (len(q), 4, 2), is split along with them and returned last."""
     n, edges = len(pos), {}
     for f in q:
         for i in range(4):
@@ -242,7 +262,13 @@ def subdivide(q, pos, nrm, w):
         out += [[a, ab, ce, da], [ab, b, bc, ce], [ce, bc, c, cd], [da, ce, cd, d]]
     grow = lambda x: np.vstack([x, x[E].mean(1), x[q].mean(1)])
     nn = grow(nrm)
-    return np.array(out), grow(pos), nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-12), grow(w)
+    res = np.array(out), grow(pos), nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-12), grow(w)
+    if quv is None:
+        return res
+    a, b, c, d = quv.transpose(1, 0, 2)
+    ab, bc, cd, da, ce = (a + b) / 2, (b + c) / 2, (c + d) / 2, (d + a) / 2, (a + b + c + d) / 4
+    luv = np.stack([np.stack(k, 1) for k in ((a, ab, ce, da), (ab, b, bc, ce), (ce, bc, c, cd), (da, ce, cd, d))], 1)
+    return *res, luv.reshape(-1, 4, 2)
 
 
 def largest_component(mask, quads):
@@ -533,13 +559,14 @@ def build(mpfb, which="A"):
     body_set, fit = BODIES[which], FITS[which]
     VEST_FIT = fit["vest"]
     data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
-    V, quads, fgroup = load_obj(data / "3dobjs" / "base.obj")
+    V, quads, fgroup, atlas, uv_quads = load_obj(data / "3dobjs" / "base.obj")
     for name, w in macro_targets(data, body_set):
         idx, off = load_target(data, name)
         if len(idx):  # the all-average target is empty: it moves nothing
             V[idx] += w * off
     P = V * 0.1  # decimetres -> metres; base mesh is Y up, facing +Z, like glTF
     body_q = quads[fgroup == "body"]
+    body_uv = atlas[uv_quads[fgroup == "body"]] * [1, -1] + [0, 1]  # the atlas's v runs up, glTF's down
     body_v = np.unique(body_q)
     P[:, 1] -= P[body_v, 1].min()  # soles on y = 0
     P[:, 0] -= P[body_v, 0].mean()
@@ -621,18 +648,23 @@ def build(mpfb, which="A"):
     hidden = np.zeros(len(P), bool)
     for region, keep_rings in ((shorts, 3), (vest, 3), (boots, 2)):
         hidden |= region & (ring_depth(region, nb) >= keep_rings)
-    skin_q = body_q[~hidden[body_q].all(1)]
+    seen_q = ~hidden[body_q].all(1)
+    skin_q = body_q[seen_q]
     eye_q = quads[np.isin(fgroup, ["helper-l-eye", "helper-r-eye"])]
 
-    parts = {}  # material -> [positions, normals, colours, weights, triangles]
+    parts = {}  # material -> [positions, normals, colours, weights, triangles, places in the body's atlas or None]
 
-    def add_part(mat, pos, nrm, col, w, tris):
+    def add_part(mat, pos, nrm, col, w, tris, corner_uv=None):
+        uv = None
+        if corner_uv is not None:
+            pos, nrm, col, w, tris, uv = split_seams(pos, nrm, col, w, tris, corner_uv)
         if mat in parts:
-            p0, n0, c0, w0, t0 = parts[mat]
+            p0, n0, c0, w0, t0, u0 = parts[mat]
+            assert (uv is None) == (u0 is None), f"{mat}: all of a part is in the atlas or none of it"
             parts[mat] = [np.vstack([p0, pos]), np.vstack([n0, nrm]), np.vstack([c0, col]), np.vstack([w0, w]),
-                          np.vstack([t0, tris + len(p0)])]
+                          np.vstack([t0, tris + len(p0)]), None if uv is None else np.vstack([u0, uv])]
         else:
-            parts[mat] = [pos, nrm, col, w, tris]
+            parts[mat] = [pos, nrm, col, w, tris, uv]
 
     def submesh(quads_sel, pos=None, col=None):
         """Re-index a set of base-mesh quads into a compact mesh (positions/normals/weights from the base mesh)."""
@@ -646,7 +678,7 @@ def build(mpfb, which="A"):
     leye = P[sorted(gverts["joint-l-eye"])].mean(0)
     # body skin (and eyeballs behind the glasses)
     used, pp, tris = submesh(skin_q)
-    add_part("skin", pp, N[used], complexion(pp, N[used], leye, head, which), W[used], tris)
+    add_part("skin", pp, N[used], complexion(pp, N[used], leye, head, which), W[used], tris, quads_to_tris(body_uv[seen_q]))
     used, pp, tris = submesh(eye_q)
     # Subdivide the eyeballs only. The concentric colour bands sit behind the eyelids and scale with the eye.
     eq = np.searchsorted(used, eye_q)
@@ -670,21 +702,23 @@ def build(mpfb, which="A"):
         folded edge of every opening. A tinted garment's colour_fn (and rim_colour) give four numbers per vertex: the
         shade, and the share of the second colour (see TINTED). info, if given, is filled with the opening's edge
         positions, for the hats' brims."""
-        q = body_q[region[body_q].all(1)]
+        inside = region[body_q].all(1)
+        q, quv = body_q[inside], body_uv[inside]
         used = np.unique(q)
         remap = -np.ones(len(P), dtype=int)
         remap[used] = np.arange(len(used))
         lq = remap[q]
         base, n0, wts = P[used], N[used], W[used]
         for _ in range(subdiv):
-            lq, base, n0, wts = subdivide(lq, base, n0, wts)
+            lq, base, n0, wts, quv = subdivide(lq, base, n0, wts, quv)
         # edges: interior ones are shared by two quads, the opening's edge loops by one
-        edges, directed = collections.Counter(), {}
-        for f in lq:
+        edges, directed, edge_uv = collections.Counter(), {}, {}
+        for f, fuv in zip(lq, quv):
             for i in range(4):
                 a, b = f[i], f[(i + 1) % 4]
                 edges[(min(a, b), max(a, b))] += 1
                 directed[(min(a, b), max(a, b))] = (a, b)  # as the (only) face on an open edge winds it
+                edge_uv[(min(a, b), max(a, b))] = (fuv[i], fuv[(i + 1) % 4])
         E = np.array(list(edges))
         loop = collections.defaultdict(list)
         for (a, b), c in edges.items():
@@ -746,11 +780,13 @@ def build(mpfb, which="A"):
         omap = {v: len(pos) + i for i, v in enumerate(rv)}
         imap = {v: len(pos) + len(rv) + i for i, v in enumerate(rv)}
         inner = pos[rv] - n0[rv] * (t[rv] * 0.8)[:, None]
-        rim = []
+        rim, rim_uv = [], []
         for key, c in edges.items():
             if c == 1:
                 a, b = directed[key]  # walk the edge against its face's winding so the rim faces the same way
                 rim += [[omap[b], omap[a], imap[a]], [omap[b], imap[a], imap[b]]]
+                ua, ub = edge_uv[key]
+                rim_uv += [[ub, ua, ua], [ub, ua, ub]]
         pos = np.vstack([pos, pos[rv], inner])
         nrm = np.vstack([nrm, out_dir, out_dir])
         if rim_colour is None:
@@ -761,9 +797,11 @@ def build(mpfb, which="A"):
             info["rim"] = pos[rv].copy()
             info["rim_n"] = n0[rv].copy()
         col = np.vstack([col, *rc])
+        corner_uv = quads_to_tris(quv)
         if rim:
             tris = np.vstack([tris, np.array(rim, dtype=int)])
-        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris)
+            corner_uv = np.concatenate([corner_uv, rim_uv])
+        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris, corner_uv if mat in MAPPED else None)
 
     def shorts_thickness(p, n):
         x, y, z = p.T
@@ -830,7 +868,7 @@ def build(mpfb, which="A"):
 
     # Inset-look vent trim. Project each oval onto the actual shell, including on the smaller head.
     # They belong to the helmet mesh, sharing its draw call, head weights and swatch.
-    hp, _, _, _, ht = parts["helmet"]
+    hp, _, _, _, ht, _ = parts["helmet"]
     origin = np.array([0, eye_c[1]+0.026, eye_c[2]-0.079])
     ha, hb, hc = hp[ht].transpose(1, 0, 2) - origin
     edge1, edge2 = hb-ha, hc-ha
@@ -1179,7 +1217,7 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
     buf = bytearray()
     views, accessors = [], []
 
-    def add(arr, ctype, typ, target=None, norm=False, minmax=False):
+    def add(arr, ctype, typ, target=None, norm=False, minmax=False, stride=None):
         while len(buf) % 4:
             buf.append(0)
         off = len(buf)
@@ -1188,6 +1226,8 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
         v = {"buffer": 0, "byteOffset": off, "byteLength": len(raw)}
         if target:
             v["target"] = target
+        if stride:
+            v["byteStride"] = stride
         views.append(v)
         a = {"bufferView": len(views) - 1, "componentType": ctype, "count": len(arr), "type": typ}
         if norm:
@@ -1218,7 +1258,7 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
             "inverseBindMatrices": add(ibm, 5126, "MAT4")}
 
     materials, meshes = [], []
-    for mat, (pos, nrm, col, w, tris) in parts.items():
+    for mat, (pos, nrm, col, w, tris, uv) in parts.items():
         rough, metal, double = MATERIALS[mat]
         materials.append({"name": mat, "doubleSided": double,
                           "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "roughnessFactor": rough, "metallicFactor": metal}})
@@ -1230,7 +1270,8 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
         q[:, 0] += 255 - q.sum(1)
         prim = {"attributes": {
             "POSITION": add(pos.astype(np.float32), 5126, "VEC3", 34962, minmax=True),
-            "NORMAL": add(nrm.astype(np.float32), 5126, "VEC3", 34962),
+            # a signed byte a direction, padded to four: a third of the space of floats, and half a degree is plenty
+            "NORMAL": add(np.pad(np.round(nrm * 127), ((0, 0), (0, 1))).astype(np.int8), 5120, "VEC3", 34962, norm=True, stride=4),
             "COLOR_0": add((np.clip(np.round(col * 255), 0, 255) if col.shape[1] == 4 else
                             np.hstack([np.clip(np.round(col * 255), 0, 255), np.full((len(col), 1), 255)])).astype(np.uint8),
                            5121, "VEC4", 34962, norm=True),
@@ -1240,11 +1281,14 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
             "material": len(materials) - 1}
         if mat in temple_uv:
             prim["attributes"]["TEXCOORD_0"] = add(temple_uv[mat], 5126, "VEC2", 34962)
+        elif uv is not None:
+            prim["attributes"]["TEXCOORD_0"] = add(np.round(uv * 65535).astype(np.uint16), 5123, "VEC2", 34962, norm=True)
         meshes.append({"name": mat, "primitives": [prim]})
         nodes.append({"name": mat, "mesh": len(meshes) - 1, "skin": 0})
         nodes[0]["children"].append(len(nodes) - 1)
     gltf = {"asset": {"version": "2.0", "generator": "wake-session tools/build_rider.py",
                       "copyright": "Body: MakeHuman base mesh and MPFB2 rig, CC0. Outfit: Thursday Yacht Club."},
+            "extensionsUsed": ["KHR_mesh_quantization"], "extensionsRequired": ["KHR_mesh_quantization"],
             "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes, "materials": materials,
             "skins": [skin], "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(buf)}]}
     js = json.dumps(gltf, separators=(",", ":")).encode()
