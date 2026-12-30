@@ -68,7 +68,11 @@ If a pinned package version is not available, pick the nearest one, confirm the 
 **Interfaces:**
 - Produces: `riderSheet(kind, { light = 'midday', quality = 2 } = {}) -> { canvas, labels }`, exported from `tools/probe.js`. `kind` is one of `'faces' | 'tops' | 'tones' | 'bodies' | 'crew' | 'moves'`. It restores the camera, look, quality and light it found.
 
-- [ ] **Step 1:** Run `node tools/check.mjs --json tools/out/v0.17.3/check.json` on unmodified code. Record any row that already fails; those are the only failures allowed later.
+- [ ] **Step 1: Get a clean baseline.** On 30 December the full check failed twice on unmodified v0.17.3. Two failures start it; both also happen with the check run on its own:
+  - `checkRider`: in the Simple scheme, the gamepad's B does not register as shutting the Rider screen. If that leaves the screen open and the game paused, it explains the failures that follow in `checkRider`, `checkFlick` and `checkTricks`: `checkFlick 844x390` passes on its own and fails after `checkRider`.
+  - `checkClips`: no clip comes back although the encoder gave 105 frames of 105.
+
+  Find each cause with superpowers:systematic-debugging, in the real browser as well as headless, to tell a fault in the game from a fault in the check or the old Chromium. Fix a check or a small game fault in its own commit; tell Joseph about any fault a player would meet. Do not loosen a check to make it pass. Then run `node tools/check.mjs --json tools/out/v0.17.3/check.json`. Any failure left must be listed here with its cause.
 - [ ] **Step 2:** Add `riderSheet`. Cells are 500 px square, four across, labelled. Cameras:
   - `faces`: head from (-0.5, 0.1, 0.75) at 30°, with and without shades, short and long hair, plus both from behind.
   - `tops`: the four tops, front from (-1, 0.1, 1.5) and back from (1, 0.1, -1.5) at 46°.
