@@ -1,6 +1,8 @@
 """Build the Thursday Yacht Club rider from the MakeHuman base body (CC0), with plain Python and numpy.
 
-    git clone --depth 1 https://github.com/makehumancommunity/mpfb2 ../mpfb2
+    git clone --filter=blob:none https://github.com/makehumancommunity/mpfb2 ../mpfb2
+    git -C ../mpfb2 checkout 33c2ef9af463d4e3c245026dfb5e27902584102c   # the commit the bodies are built from
+    (python with numpy 2.3.5 and pillow 12.0.0: uv run --no-project --with numpy==2.3.5 --with pillow==12.0.0 python ...)
     python tools/build_rider.py --mpfb ../mpfb2          # writes assets/rider.glb and assets/rider.js (body A)
     python tools/build_rider.py --mpfb ../mpfb2 --body B # writes assets/rider-b.glb and assets/rider-b.js (body B)
 
@@ -84,20 +86,28 @@ FITS = {"A": {"vest": VEST_FIT, "tee_neck": (0.066, 0.004, 0.022, 0.085), "hoodi
         "B": {"vest": dict(VEST_FIT, neck_w=0.066, neck_front=0.1, arm_x=0.108, arm_up=0.11, arm_down=0.085, arm_z=0.072),
               "tee_neck": (0.056, 0.004, 0.02, 0.078), "hoodie_neck": (0.064, 0.0, 0.04, 0.09)}}
 
+# the parts that carry the body's texture atlas, for the skin and cloth maps (tools/rider_textures.py)
+MAPPED = {"skin", "shorts", "vest", "tee", "wetsuit", "hoodie"}
+
 
 # ------------------------------------------------------------------ MakeHuman data
 def load_obj(path):
-    verts, faces, groups = [], [], []
+    """The mesh and its own texture atlas: uv_faces indexes uv the way faces indexes verts."""
+    verts, faces, groups, uv, uv_faces = [], [], [], [], []
     group = None
-    for line in open(path):
+    for line in path.read_text().splitlines():
         if line.startswith("v "):
             verts.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("vt "):
+            uv.append([float(x) for x in line.split()[1:3]])
         elif line.startswith("g "):
             group = line.split(None, 1)[1].strip()
         elif line.startswith("f "):
-            faces.append([int(t.split("/")[0]) - 1 for t in line.split()[1:]])
+            corners = [t.split("/") for t in line.split()[1:]]
+            faces.append([int(c[0]) - 1 for c in corners])
+            uv_faces.append([int(c[1]) - 1 for c in corners])
             groups.append(group)
-    return np.array(verts), np.array(faces), np.array(groups)
+    return np.array(verts), np.array(faces), np.array(groups), np.array(uv), np.array(uv_faces)
 
 
 def load_target(data, name):
@@ -125,7 +135,7 @@ def macro_components(macro, name, value):
 
 def macro_targets(data, info, cutoff=0.01):
     """MPFB2's TargetService.calculate_target_stack_from_macro_info_dict, minus the female-only breast targets."""
-    macro = json.load(open(data / "targets" / "macrodetails" / "macro.json"))["macrotargets"]
+    macro = json.loads((data / "targets" / "macrodetails" / "macro.json").read_text())["macrotargets"]
     c = {k: macro_components(macro, k, info[k]) for k in ("gender", "age", "muscle", "weight", "proportions", "height")}
     out = []
     for race, rw in info["race"].items():
@@ -225,9 +235,21 @@ def encode(target, a, b, t):
     return np.hstack([np.clip(s, 0, 1), t[:, None]])
 
 
-def subdivide(q, pos, nrm, w):
+def split_seams(pos, nrm, col, w, tris, corner_uv):
+    """Give each vertex one place in the texture atlas: a vertex the atlas cuts through becomes one vertex a side, with
+    everything else about it the same. corner_uv is per triangle corner, (len(tris), 3, 2). The last thing done to a part,
+    after its smoothing and normals, so a cut never opens or shades differently."""
+    key = np.round(corner_uv.reshape(-1, 2) * 65535).astype(np.int64)
+    flat = tris.reshape(-1)
+    _, first, back = np.unique(np.column_stack([flat, key]), axis=0, return_index=True, return_inverse=True)
+    v = flat[first]
+    return pos[v], nrm[v], col[v], w[v], back.reshape(tris.shape), corner_uv.reshape(-1, 2)[first]
+
+
+def subdivide(q, pos, nrm, w, quv=None):
     """Split every quad into four at its edge midpoints and centre, averaging positions, normals and weights, so a
-    garment has the resolution for seams and a smooth edge where the body mesh is coarse."""
+    garment has the resolution for seams and a smooth edge where the body mesh is coarse. quv, the quads' corners in the
+    texture atlas (len(q), 4, 2), is split along with them and returned last."""
     n, edges = len(pos), {}
     for f in q:
         for i in range(4):
@@ -240,7 +262,72 @@ def subdivide(q, pos, nrm, w):
         out += [[a, ab, ce, da], [ab, b, bc, ce], [ce, bc, c, cd], [da, ce, cd, d]]
     grow = lambda x: np.vstack([x, x[E].mean(1), x[q].mean(1)])
     nn = grow(nrm)
-    return np.array(out), grow(pos), nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-12), grow(w)
+    res = np.array(out), grow(pos), nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-12), grow(w)
+    if quv is None:
+        return res
+    a, b, c, d = quv.transpose(1, 0, 2)
+    ab, bc, cd, da, ce = (a + b) / 2, (b + c) / 2, (c + d) / 2, (d + a) / 2, (a + b + c + d) / 4
+    luv = np.stack([np.stack(k, 1) for k in ((a, ab, ce, da), (ab, b, bc, ce), (ce, bc, c, cd), (da, ce, cd, d))], 1)
+    return *res, luv.reshape(-1, 4, 2)
+
+
+def hull_reach(xz, angles):
+    """How far a taut line round these 2D points stands from the origin (which it must enclose) at each angle, measured
+    from the second axis toward the first: atan2(x, z)."""
+    pts = xz[np.lexsort((xz[:, 1], xz[:, 0]))]
+
+    def half(ps):
+        h = []
+        for q in ps:
+            while len(h) > 1 and (h[-1][0] - h[-2][0]) * (q[1] - h[-2][1]) - (h[-1][1] - h[-2][1]) * (q[0] - h[-2][0]) <= 0:
+                h.pop()
+            h.append(q)
+        return h[:-1]
+
+    H = np.array(half(pts) + half(pts[::-1]))
+    d, best = np.stack([np.sin(angles), np.cos(angles)], 1), np.zeros(len(angles))
+    for a, b in zip(H, np.roll(H, -1, 0)):
+        e = b - a
+        den = d[:, 0] * e[1] - d[:, 1] * e[0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t, u = (a[0] * e[1] - a[1] * e[0]) / den, (a[0] * d[:, 1] - a[1] * d[:, 0]) / den
+        best = np.where((t > 0) & (u >= -1e-6) & (u <= 1 + 1e-6), np.maximum(best, t), best)
+    return best
+
+
+def hang(cloud, axis, top, bottom, taper, step=0.01, spokes=72):
+    """The surface cloth makes as it hangs round a limb or the trunk. Each slice of the body (cloud, its points) has a taut
+    line drawn round it, and no slice is tighter than the one above less taper (metres in per metre down; below nought the
+    cloth flares). axis(heights) gives the middle, (x, z), to measure from. Returns rho_at(points) -> (the middle at each
+    point's height, the point from there, how far that is, how far out the cloth hangs that way)."""
+    hs = np.arange(top, bottom - step, -step)
+    angles, mid, R = np.arange(spokes) * 2 * np.pi / spokes, axis(hs), []
+    for h, o in zip(hs, mid):
+        rho = hull_reach(cloud[np.abs(cloud[:, 1] - h) < 0.018][:, [0, 2]] - o, angles)
+        R.append(np.maximum(rho, R[-1] - taper * step) if R else rho)
+    R = np.array(R)
+    for _ in range(3):  # round the corners off, outward only
+        R = np.maximum(R, (np.roll(R, 1, 1) + R + np.roll(R, -1, 1)) / 3)
+
+    def rho_at(p):
+        o = axis(p[:, 1])
+        d = p[:, [0, 2]] - o
+        a = np.mod(np.arctan2(d[:, 0], d[:, 1]), 2 * np.pi) / (2 * np.pi) * spokes
+        f = np.clip((top - p[:, 1]) / step, 0, len(hs) - 1.001)
+        i, k = f.astype(int), a.astype(int)
+        u, v, at = f - i, a - k, lambda ii, kk: R[ii, kk % spokes]
+        return o, d, np.linalg.norm(d, axis=1), (at(i, k) * (1 - v) + at(i, k + 1) * v) * (1 - u) + (at(i + 1, k) * (1 - v) + at(i + 1, k + 1) * v) * u
+
+    return rho_at
+
+
+def stand_off(points, cloth, normals, clear):
+    """Points pushed out until they stand at least clear above the cloth they lie on."""
+    points = points.copy()
+    for _ in range(4):
+        k = ((points[:, None] - cloth[None]) ** 2).sum(2).argmin(1)
+        points += normals[k] * np.maximum(0, clear - ((points - cloth[k]) * normals[k]).sum(1))[:, None]
+    return points
 
 
 def largest_component(mask, quads):
@@ -279,8 +366,9 @@ def box(centre, ax, ay, half):
     return np.array(pos), np.array(nrm), np.array(tris)
 
 
-def complexion(pos, normal, eye, head, which):
-    """Paint in bind space, relative to each face. Skin swatches scale the result together."""
+def complexion(pos, normal, eye, head, which, features=True):
+    """Paint in bind space, relative to each face. Skin swatches scale the result together. features: the beard, lips and
+    brows too (tools/rider_textures.py paints its own, finer)."""
     x, y, z = pos.T
     u, v = np.abs(x), y - eye[1]
     def spot(cx, cy, sx, sy):
@@ -300,6 +388,8 @@ def complexion(pos, normal, eye, head, which):
     shade -= 0.25 * np.exp(-((y - head["calf_l"][1] - 0.06) / 0.04)**2)
     shade -= 0.31 * np.exp(-((y - 0.23) / 0.038)**2)
     col *= shade[:, None]
+    if not features:
+        return col * (0.91 + 0.09*normal[:, 1:2])
     # A cool five o'clock shadow, tapering down from the sideburns.
     if which == 'A':
         beard = smoothstep(-0.042 + 0.45*u, -0.077 + 0.45*u, v) * smoothstep(-0.131, -0.108, v)
@@ -336,7 +426,7 @@ def wake_boot(add, head, bix, side, sole, length):
         (95,56,-141,27,'101316'),(99,59,-143,24,'3c454b'),(123,58,-141,7,'30383e'),
         (126,55,-139,1,'101316'),(141,55,-138,-1,'13161a'),(152,57,-139,-2,'242a30'),
         (156,60,-142,1,'14181a'),(181,61,-142,0,'24272a'),(184,59,-139,-2,'0d1114'),
-        (192,58,-138,-3,'465056'),(199,60,-140,-1,'191c20'),(211,60,-140,-1,'13171a'),
+        (190,57,-137,-4,'465056'),(197,63,-143,2,'191c20'),(209,64,-144,3,'13171a'),
         (216,57,-137,-4,'222932'),(218,53,-134,-7,'889d50'),(218,48,-129,-12,'17191b'),
         (204,44,-125,-16,'0b0d10'),(136,40,-121,-20,'08090a')]
     rows, weights, colours, faces = [], [], [], []
@@ -368,6 +458,52 @@ def wake_boot(add, head, bix, side, sole, length):
                 a, b = (j-1)*count+i, (j-1)*count+(i+1)%count
                 faces.extend([[a,b,a+count],[b,b+count,a+count]])
     faces.extend([[0,i+1,i] for i in range(1,count-1)])
+
+    outer = np.array([q[:4] for q in profile[:24]], float)
+
+    def skin_of_boot(h, a, out):
+        """Points on the boot's outside (h mm up, at angles a from the toe), stood off by out mm; and their weights."""
+        w, back, front = (np.interp(h, outer[:, 0], outer[:, i]) for i in (1, 2, 3))
+        X, Z, Y = rounded(np.sin(a)), rounded(np.cos(a)), h/1000 - sole
+        f = smoothstep(0.035, 0.176, Y)
+        offset = (calf-foot) * ((Y-foot[1])/(calf[1]-foot[1]))
+        offset[1] = 0
+        mid = (back+front)/2000
+        q = (centre + f*(offset - forward*(mid+length)) + [0,Y-foot[1],0]
+             + np.outer(X*(w+out)/1000, right) + np.outer(mid+Z*(front-back+2*out)/2000, forward))
+        wt = np.zeros((len(a), len(bix)))
+        wt[:, bix['foot_'+side]], wt[:, bix['calf_'+side]] = 1-f, f
+        return q, wt
+
+    def patch(grid, wts, colour, closed=False):
+        """Rows of points, outside facing away from the boot, as faces."""
+        base, n = sum(len(q) for q in rows), len(grid[0])
+        for q, wt in zip(grid, wts):
+            rows.append(q)
+            weights.append(wt)
+            colours.append(np.tile(srgb(colour), (n, 1)))
+        for j in range(len(grid) - (0 if closed else 1)):
+            for i in range(n - 1):
+                a, b = base + j*n + i, base + (j+1) % len(grid) * n + i
+                faces.extend([[a, a+1, b], [a+1, b+1, b]])
+
+    # two webbing straps over the instep and the shin, each with a plastic ladder where it closes
+    for low, high, reach in ((104, 124, 2.0), (160, 180, 2.2)):
+        a = np.linspace(-reach, reach, 15)
+        lines = [skin_of_boot(h, a, out) for h, out in ((low, 0.5), (low+1.5, 5), (high-1.5, 5), (high, 0.5))]
+        patch([q for q, _ in lines], [w for _, w in lines], '#4d555c')
+        a = np.linspace(0.75, 1.25, 4) * (1 if side == 'l' else -1)
+        a = np.sort(a)
+        lines = [skin_of_boot(h, a, out) for h, out in ((low-3, 1), (low-2, 9), (high+2, 9), (high+3, 1))]
+        patch([q for q, _ in lines], [w for _, w in lines], '#15181b')
+    # the tongue: up out of the cuff at the front, a hand's width, curving with the shin
+    a = np.linspace(-0.85, 0.85, 7)
+    lines = []
+    for h, out, lift in ((206, -5, 0), (222, 1, 0), (240, 5, 0), (247, 3, 0), (246, -3, 0), (232, -8, 0), (212, -13, 0)):
+        q, wt = skin_of_boot(min(h, 210), a, out)
+        q = q + [0, max(h - 210, 0)/1000, 0] - [0, 0.012, 0] * (np.abs(a[:, None])/0.85)**3 * (h > 215)
+        lines.append((q, wt))
+    patch([q for q, _ in lines], [w for _, w in lines], '#24292e')
     p, tri = np.vstack(rows), np.array(faces)
     add('boots', p, vertex_normals(p, tri), np.vstack(colours), np.vstack(weights), tri)
 
@@ -527,21 +663,26 @@ def lobster_eyewear(add, eye, ear, joint, bones, style):
     return uv
 
 
-def build(mpfb, which="A"):
-    body_set, fit = BODIES[which], FITS[which]
-    VEST_FIT = fit["vest"]
+def base_body(mpfb, which="A", **macro):
+    """The bare body at rest, in metres with its soles on the ground, before any part of it is hidden: every vertex of the
+    base mesh, the body's own quads and their corners in the texture atlas, then all the quads and their group names. macro: sliders to change."""
     data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
-    V, quads, fgroup = load_obj(data / "3dobjs" / "base.obj")
-    for name, w in macro_targets(data, body_set):
+    V, quads, fgroup, atlas, uv_quads = load_obj(data / "3dobjs" / "base.obj")
+    for name, w in macro_targets(data, dict(BODIES[which], **macro)):
         idx, off = load_target(data, name)
         if len(idx):  # the all-average target is empty: it moves nothing
             V[idx] += w * off
     P = V * 0.1  # decimetres -> metres; base mesh is Y up, facing +Z, like glTF
     body_q = quads[fgroup == "body"]
+    body_uv = atlas[uv_quads[fgroup == "body"]] * [1, -1] + [0, 1]  # the atlas's v runs up, glTF's down
     body_v = np.unique(body_q)
     P[:, 1] -= P[body_v, 1].min()  # soles on y = 0
     P[:, 0] -= P[body_v, 0].mean()
+    return P, body_q, body_uv, quads, fgroup
 
+
+def skeleton(data, P, quads, fgroup):
+    """The rig on this body: its bones (parents first), their definitions, where each starts, and the vertices of each group."""
     # joints: centre of each helper cube, or the mean of listed vertices
     gverts = collections.defaultdict(set)
     for f, g in zip(quads, fgroup):
@@ -554,7 +695,7 @@ def build(mpfb, which="A"):
             return P[spec["vertex_indices"]].mean(0)
         return P[spec["vertex_index"]]
 
-    rig = json.load(open(data / "rigs" / "standard" / "rig.game_engine.json"))
+    rig = json.loads((data / "rigs" / "standard" / "rig.game_engine.json").read_text())
     order, seen = [], set()
 
     def visit(b):
@@ -568,10 +709,21 @@ def build(mpfb, which="A"):
     for b in sorted(rig):
         visit(b)
     head = {b: joint(rig[b]["head"]) for b in order}
+    return order, rig, head, gverts
+
+
+def build(mpfb, which="A"):
+    fit = FITS[which]
+    VEST_FIT = fit["vest"]
+    data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
+    P, body_q, body_uv, quads, fgroup = base_body(mpfb, which)
+    body_v = np.unique(body_q)
+
+    order, rig, head, gverts = skeleton(data, P, quads, fgroup)
     bix = {b: i for i, b in enumerate(order)}
 
     # skin weights: per vertex, by bone
-    wjson = json.load(open(data / "rigs" / "standard" / "weights.game_engine.json"))["weights"]
+    wjson = json.loads((data / "rigs" / "standard" / "weights.game_engine.json").read_text())["weights"]
     W = np.zeros((len(P), len(order)), dtype=np.float32)
     for b, lst in wjson.items():
         for v, w in lst:
@@ -619,18 +771,23 @@ def build(mpfb, which="A"):
     hidden = np.zeros(len(P), bool)
     for region, keep_rings in ((shorts, 3), (vest, 3), (boots, 2)):
         hidden |= region & (ring_depth(region, nb) >= keep_rings)
-    skin_q = body_q[~hidden[body_q].all(1)]
+    seen_q = ~hidden[body_q].all(1)
+    skin_q = body_q[seen_q]
     eye_q = quads[np.isin(fgroup, ["helper-l-eye", "helper-r-eye"])]
 
-    parts = {}  # material -> [positions, normals, colours, weights, triangles]
+    parts = {}  # material -> [positions, normals, colours, weights, triangles, places in the body's atlas or None]
 
-    def add_part(mat, pos, nrm, col, w, tris):
+    def add_part(mat, pos, nrm, col, w, tris, corner_uv=None):
+        uv = None
+        if corner_uv is not None:
+            pos, nrm, col, w, tris, uv = split_seams(pos, nrm, col, w, tris, corner_uv)
         if mat in parts:
-            p0, n0, c0, w0, t0 = parts[mat]
+            p0, n0, c0, w0, t0, u0 = parts[mat]
+            assert (uv is None) == (u0 is None), f"{mat}: all of a part is in the atlas or none of it"
             parts[mat] = [np.vstack([p0, pos]), np.vstack([n0, nrm]), np.vstack([c0, col]), np.vstack([w0, w]),
-                          np.vstack([t0, tris + len(p0)])]
+                          np.vstack([t0, tris + len(p0)]), None if uv is None else np.vstack([u0, uv])]
         else:
-            parts[mat] = [pos, nrm, col, w, tris]
+            parts[mat] = [pos, nrm, col, w, tris, uv]
 
     def submesh(quads_sel, pos=None, col=None):
         """Re-index a set of base-mesh quads into a compact mesh (positions/normals/weights from the base mesh)."""
@@ -644,7 +801,7 @@ def build(mpfb, which="A"):
     leye = P[sorted(gverts["joint-l-eye"])].mean(0)
     # body skin (and eyeballs behind the glasses)
     used, pp, tris = submesh(skin_q)
-    add_part("skin", pp, N[used], complexion(pp, N[used], leye, head, which), W[used], tris)
+    add_part("skin", pp, N[used], complexion(pp, N[used], leye, head, which), W[used], tris, quads_to_tris(body_uv[seen_q]))
     used, pp, tris = submesh(eye_q)
     # Subdivide the eyeballs only. The concentric colour bands sit behind the eyelids and scale with the eye.
     eq = np.searchsorted(used, eye_q)
@@ -660,29 +817,33 @@ def build(mpfb, which="A"):
     eyes = (pp, vertex_normals(pp, tris), ec, ew, tris)
 
     # ---- clothing shells: the body surface pushed out along its normals, smoothed, with a thick rim ----
-    def shell(region, thickness, colour_fn, mat, smooth_iters, subdiv=0, detail=None, rim_colour=None, stiff=0, info=None):
+    def shell(region, thickness, colour_fn, mat, smooth_iters, subdiv=0, detail=None, rim_colour=None, stiff=0, info=None, hung=None, weigh=None, settle=3, bead=0):
         """colour_fn(skin position, skin normal, garment position) colours each vertex. subdiv splits each quad that
         many times first. stiff shrink-wraps it that many times (plain smoothing, held off the
         skin), so it bridges the hollows like stiff foam instead of showing the muscles under it. detail(base, normal)
         gives how far to press each vertex back in after smoothing (seams, quilting). rim_colour, if given, colours the
         folded edge of every opening. A tinted garment's colour_fn (and rim_colour) give four numbers per vertex: the
         shade, and the share of the second colour (see TINTED). info, if given, is filled with the opening's edge
-        positions, for the hats' brims."""
-        q = body_q[region[body_q].all(1)]
+        positions, for the hats' brims. hung(skin position, skin normal, garment position) moves cloth that hangs loose out to
+        where it hangs, after the smoothing. weigh(skin position, weights) changes what the cloth follows. bead rolls every opening's edge outward by that
+        much, with a crease behind it."""
+        inside = region[body_q].all(1)
+        q, quv = body_q[inside], body_uv[inside]
         used = np.unique(q)
         remap = -np.ones(len(P), dtype=int)
         remap[used] = np.arange(len(used))
         lq = remap[q]
         base, n0, wts = P[used], N[used], W[used]
         for _ in range(subdiv):
-            lq, base, n0, wts = subdivide(lq, base, n0, wts)
+            lq, base, n0, wts, quv = subdivide(lq, base, n0, wts, quv)
         # edges: interior ones are shared by two quads, the opening's edge loops by one
-        edges, directed = collections.Counter(), {}
-        for f in lq:
+        edges, directed, edge_uv = collections.Counter(), {}, {}
+        for f, fuv in zip(lq, quv):
             for i in range(4):
                 a, b = f[i], f[(i + 1) % 4]
                 edges[(min(a, b), max(a, b))] += 1
                 directed[(min(a, b), max(a, b))] = (a, b)  # as the (only) face on an open edge winds it
+                edge_uv[(min(a, b), max(a, b))] = (fuv[i], fuv[(i + 1) % 4])
         E = np.array(list(edges))
         loop = collections.defaultdict(list)
         for (a, b), c in edges.items():
@@ -721,8 +882,22 @@ def build(mpfb, which="A"):
         # 4) nowhere closer to the skin than most of the requested thickness, so nothing pokes through
         d = ((pos - base) * n0).sum(1)
         pos += n0 * np.maximum(0, 0.85 * t - d)[:, None]
+        if hung is not None:
+            pos = hung(base, n0, pos)
+            for _ in range(settle):  # and settle it
+                avg = np.zeros_like(pos)
+                np.add.at(avg, both[:, 0], pos[both[:, 1]])
+                step = 0.4 * (avg / np.maximum(deg, 1) - pos)
+                step[border] = 0
+                pos = pos + step
+        if weigh is not None:
+            wts = weigh(base, wts)
         if detail is not None:  # seams pressed in after the smoothing, so they stay crisp
-            pos -= n0 * detail(base, n0)[:, None]
+            pos -= n0 * (detail(base, n0) * (~border if bead else 1))[:, None]
+        if bead:
+            behind = np.zeros(len(pos), bool)
+            behind[both[border[both[:, 0]], 1]] = True
+            pos += n0 * (bead * border - 0.25 * bead * (behind & ~border))[:, None]
         tris = quads_to_tris(lq)
         nrm = vertex_normals(pos, tris)
         col = colour_fn(base, n0, pos)
@@ -744,11 +919,13 @@ def build(mpfb, which="A"):
         omap = {v: len(pos) + i for i, v in enumerate(rv)}
         imap = {v: len(pos) + len(rv) + i for i, v in enumerate(rv)}
         inner = pos[rv] - n0[rv] * (t[rv] * 0.8)[:, None]
-        rim = []
+        rim, rim_uv = [], []
         for key, c in edges.items():
             if c == 1:
                 a, b = directed[key]  # walk the edge against its face's winding so the rim faces the same way
                 rim += [[omap[b], omap[a], imap[a]], [omap[b], imap[a], imap[b]]]
+                ua, ub = edge_uv[key]
+                rim_uv += [[ub, ua, ua], [ub, ua, ub]]
         pos = np.vstack([pos, pos[rv], inner])
         nrm = np.vstack([nrm, out_dir, out_dir])
         if rim_colour is None:
@@ -759,25 +936,92 @@ def build(mpfb, which="A"):
             info["rim"] = pos[rv].copy()
             info["rim_n"] = n0[rv].copy()
         col = np.vstack([col, *rc])
+        corner_uv = quads_to_tris(quv)
         if rim:
             tris = np.vstack([tris, np.array(rim, dtype=int)])
-        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris)
+            corner_uv = np.concatenate([corner_uv, rim_uv])
+        add_part(mat, pos, nrm, col, np.vstack([wts, wts[rv], wts[rv]]), tris, corner_uv if mat in MAPPED else None)
+
+    # ---- cloth that hangs ----
+    # what it hangs on: the body without its arms or its fingers (at rest the hands are beside the hips, and a tee hung
+    # round them is a tutu)
+    fingers = sum(W[:, i] for b, i in bix.items() if b.split("_")[0] in ("index", "middle", "ring", "pinky", "thumb"))
+    trunk_v = in_body & (arm + fingers < 0.3)
+    crotch_y = P[trunk_v & (np.abs(P[:, 0]) < 0.008) & (y > knee_y + 0.1) & (y < waist_y), 1].min()
+    trunk = hang(P[trunk_v & (wsum("neck_01", "head") < 0.3)],
+                 lambda h: np.stack([0 * h, np.interp(h, [neck_y - 0.39, neck_y - 0.09], [0.0, -0.02])], 1), neck_y - 0.13, hem_y, 0.10)
+
+    def leg_axis(side):
+        k, t = head["calf_" + side], head["thigh_" + side]
+        return lambda h: np.stack([np.interp(h, [k[1], t[1]], [k[i], t[i]]) for i in (0, 2)], 1)
+
+    legs = {sg: hang(P[trunk_v & (P[:, 0] * sg > 0.004)], leg_axis(side), crotch_y - 0.01, hem_y - 0.02, 0.02) for side, sg in (("l", 1), ("r", -1))}
+
+    def move_out(p, o, d, r0, rn):
+        q = p.copy()
+        q[:, [0, 2]] = o + d * (rn / np.maximum(r0, 1e-9))[:, None]
+        return q
 
     def shorts_thickness(p, n):
-        x, y, z = p.T
-        drape = smoothstep(waist_y-0.12, hem_y, y)
-        folds = np.sin(63*x + 27*z + 9*y) + 0.6*np.sin(73*y - 41*z + 56*np.abs(x))
-        return 0.009 + drape*(0.031 + 0.006*folds)
+        return 0.009 - 0.003 * smoothstep(waist_y - 0.16, waist_y - 0.10, p[:, 1])   # close at the hips, where a top hangs over them
+
+    def shorts_hung(p, n, pos):
+        """Each leg hangs from its own thigh, loose to the hem; much fuller and the two legs run into each other in a tuck."""
+        # the seat and the front go straight across, from hip to hip
+        o, d, r0, rho = trunk(pos)
+        out = move_out(pos, o, d, r0, r0 + np.maximum(rho + 0.004 - r0, 0) * smoothstep(crotch_y - 0.02, crotch_y + 0.05, pos[:, 1])
+                       * smoothstep(waist_y - 0.06, waist_y - 0.12, pos[:, 1]))   # but under a top they lie close
+        for sg in (1, -1):
+            k = np.nonzero(p[:, 0] * sg >= 0)[0]
+            at = out[k]
+            o, d, r0, rho = legs[sg](at)
+            w = smoothstep(crotch_y, crotch_y - 0.105, at[:, 1])
+            folds = 0.004 * np.sin(5 * np.arctan2(d[:, 0], d[:, 1]) + 30 * at[:, 1])
+            inner = smoothstep(0.0, 0.05, at[:, 0] * sg)  # the seam between the legs stays put, so they do not meet between the thighs
+            out[k] = move_out(at, o, d, r0, r0 + np.maximum(rho + 0.006 + folds * w - r0, 0) * w * inner)
+        return out
+
+    def trunk_hung(clear, hem, flare=0.010, close=0.0):
+        """A top hangs from the chest and the shoulder blades, clear of the body, to a hem that is level all round."""
+        def f(p, n, pos):
+            o, d, r0, rho = trunk(pos)
+            a, low = np.arctan2(d[:, 0], d[:, 1]), smoothstep(neck_y - 0.29, neck_y - 0.54, pos[:, 1])
+            folds = low * (0.0045 * (1 + np.sin(6 * a + 9 * pos[:, 1])) + 0.002 * np.sin(11 * a - 14 * pos[:, 1]))   # outward only: a fold never reaches in to the shorts
+            w = smoothstep(neck_y - 0.19, neck_y - 0.31, pos[:, 1]) * smoothstep(0.21, 0.17, np.abs(p[:, 0]))
+            # under the arms, where they press against it, it lies closer
+            w = w * (1 - close * smoothstep(0.6, 0.85, np.abs(np.sin(a))) * smoothstep(waist_y - 0.02, waist_y + 0.06, pos[:, 1]))
+            # and down the front no further off than a tee's centimetre: cloth further out folds through the stomach in a crouch
+            off = clear - max(clear - 0.010, 0) * smoothstep(0.0, 0.5, np.cos(a)) * smoothstep(waist_y + 0.22, waist_y + 0.12, pos[:, 1])
+            q = move_out(pos, o, d, r0, r0 + np.maximum(rho + off + flare * low + folds - r0, 0) * w)
+            # the cut follows the body's quads up and down: straighten it, taking the last of the cloth with it
+            edge = (q[:, 1] < hem + 0.06) & (np.abs(p[:, 0]) < 0.25)
+            bins = np.linspace(-np.pi, np.pi, 41)
+            which_bin = np.digitize(a, bins) - 1
+            floor = np.array([q[edge & (which_bin == b), 1].min(initial=np.inf) for b in range(40)])
+            there = np.isfinite(floor)   # (a coarse mesh can leave a direction with no point near the hem)
+            at = np.interp(a, ((bins[:-1] + bins[1:]) / 2)[there], floor[there], period=2 * np.pi)
+            q[:, 1] += (hem - at) * smoothstep(hem + 0.10, hem + 0.02, q[:, 1]) * (np.abs(p[:, 0]) < 0.25)
+            return q
+        return f
+
+    def off_the_thighs(p, w):
+        """A top's hem hangs from the hips: a raised knee pushes it, but does not carry a corner of it up."""
+        w, k = w.copy(), 0.4 * smoothstep(waist_y + 0.02, waist_y - 0.08, p[:, 1])
+        for b in ("thigh_l", "thigh_r"):
+            w[:, bix["pelvis"]] += w[:, bix[b]] * k
+            w[:, bix[b]] *= 1 - k
+        return w
 
     def shorts_colour(p, n, q):
         x, y, z = q.T
         h = y-hem_y
         # A diagonal colour block on one leg, with a smaller return on the other.
-        line = h - 0.42*z - np.where(x > 0, 0.078, 0.022)
+        line = h - 0.42*p[:, 2] - np.where(p[:, 0] > 0, 0.078, 0.022)   # by the thigh under it: straighter than by the folds
         panel = smoothstep(0.016, -0.012, line)
-        seams = 0.32*np.exp(-((line-0.025)/0.016)**2) + 0.43*np.exp(-(h/0.012)**2)
+        band = smoothstep(waist_y - 0.012, waist_y - 0.006, y)
+        seams = 0.25*np.exp(-((y-waist_y+0.009)/0.004)**2) + 0.32*np.exp(-((line-0.025)/0.016)**2) + 0.43*np.exp(-(h/0.012)**2)
         shade = (0.94 - seams) * (1-0.5*smoothstep(waist_y-0.12,waist_y-0.035,y))
-        return shade4(len(p), shade[:,None], panel)
+        return shade4(len(p), (shade + 0.35*band)[:,None], panel)
 
     # the vest: closed-cell foam panels in neoprene, thickest front and back, thinner down the sides and over the
     # shoulders. A smooth yoke over the chest and shoulders, then three quilted rows to the hem, side panels in a darker
@@ -786,14 +1030,17 @@ def build(mpfb, which="A"):
     rows = chest_y - (chest_y - hem_v) * np.arange(3) / 3  # the seam above each row
 
     def vest_thickness(p, n):
-        return 0.031 - 0.01 * smoothstep(0.55, 0.85, np.abs(n[:, 0])) - 0.01 * smoothstep(0.45, 0.85, n[:, 1])
+        return 0.027 - 0.008 * smoothstep(0.55, 0.85, np.abs(n[:, 0])) - 0.009 * smoothstep(0.45, 0.85, n[:, 1])
 
     def vest_seams(p, n):
         """0..1 per vertex: how much each is on a stitched seam (the rows, the side panels' edges, the zip)."""
-        row = np.max([np.exp(-((p[:, 1] - r) / 0.007) ** 2) for r in rows], axis=0) * (p[:, 1] < chest_y + 0.01)
+        row = np.max([np.exp(-((p[:, 1] - r) / 0.008) ** 2) for r in rows], axis=0) * (p[:, 1] < chest_y + 0.01)
         side = np.exp(-((np.abs(n[:, 0]) - 0.7) / 0.05) ** 2) * (p[:, 1] < chest_y + 0.06)
         zip_ = np.exp(-(p[:, 0] / 0.007) ** 2) * (n[:, 2] > 0.3)
         return np.max([row, side, 0.6 * zip_], axis=0)
+
+    def vest_grooves(p, n):  # a centimetre and more deep, but never down to the shorts it hangs over
+        return np.minimum(0.013 * vest_seams(p, n), vest_thickness(p, n) - 0.007 - 0.008 * smoothstep(waist_y + 0.05, waist_y + 0.02, p[:, 1]))
 
     def vest_colour(p, n, q):
         ws, zw = smoothstep(0.66, 0.74, np.abs(n[:, 0])), smoothstep(0.012, 0.006, np.abs(p[:, 0])) * (n[:, 2] > 0.3)
@@ -807,9 +1054,69 @@ def build(mpfb, which="A"):
         c = paint(c, VEST_TRIM, zw)  # zip tape
         return encode(c, VEST, VEST_SIDE, ws + (1 - ws) * zw)   # the side panels and the tape are the dark second colour
 
-    shell(shorts, shorts_thickness, shorts_colour, "shorts", 6)
-    shell(vest, vest_thickness, vest_colour, "vest", 4, subdiv=1, stiff=60, detail=lambda p, n: 0.006 * vest_seams(p, n),
+    shell(shorts, shorts_thickness, shorts_colour, "shorts", 6, subdiv=1, hung=shorts_hung, settle=10)
+    # a drawcord: two flat ends hanging from the waistband, long enough to show below a top
+    sp, _, _, sw = parts["shorts"][:4]
+    for sg in (1, -1):
+        line = []
+        for i, t in enumerate(np.linspace(0, 1, 7)):
+            x, h = sg * (0.006 + 0.016 * t + 0.003 * np.sin(5 * t)), waist_y - 0.01 - (0.155 if sg > 0 else 0.135) * t
+            near_front = sp[:, 2] + 0 * h
+            k = np.argmin((sp[:, 0] - x) ** 2 + (sp[:, 1] - h) ** 2 + 100 * (near_front < 0))
+            line.append((np.array([x, h, sp[k, 2] + 0.0035]), sw[k]))
+        ring = np.array([[1, 0, 0], [0, 0, 0.8], [-1, 0, 0], [0, 0, -0.8]]) * 0.0032
+        cp = np.concatenate([c + ring * (1.35 if i == len(line) - 1 else 1) for i, (c, _) in enumerate(line)])
+        ct = [[4 * i + a, 4 * i + 4 + b, 4 * i + b] if f else [4 * i + a, 4 * i + 4 + a, 4 * i + 4 + b]
+              for i in range(len(line) - 1) for a, b in ((0, 3), (3, 2), (2, 1), (1, 0)) for f in (0, 1)]
+        e = 4 * (len(line) - 1)
+        ct = np.array(ct + [[e, e + 2, e + 1], [e, e + 3, e + 2]])
+        # one plain spot of the atlas: a cord has no creases painted on it
+        add_part("shorts", cp, vertex_normals(cp, ct), shade4(len(cp), 1.0, 1.0), np.repeat([w for _, w in line], 4, 0), ct, np.tile([0.5, 0.004], (len(ct), 3, 1)))
+    shell(vest, vest_thickness, vest_colour, "vest", 4, subdiv=1, stiff=60, detail=vest_grooves, bead=0.004,
           rim_colour=np.append(VEST_TRIM / VEST_SIDE, 1.0))
+    lie_on = lambda pts, on, clear: stand_off(pts, parts[on][0][:n_main[on]], parts[on][1][:n_main[on]], clear)
+    n_main = {"vest": len(parts["vest"][0])}
+
+    def spot(shape, u0, v0, u1, v1):
+        """Places in an empty corner of the atlas for a grid of that many rows and columns."""
+        g = np.stack(np.meshgrid(np.linspace(u0, u1, shape[1]), np.linspace(v0, v1, shape[0])), -1)
+        return g.reshape(-1, 2)
+
+    def sheet(mat, grid, on, colour, uv, wrap=False, soften=0):
+        """A grid of points (rows, columns, 3) as part of a garment, moving as the cloth nearest to it does."""
+        nr, nc = grid.shape[:2]
+        pts = grid.reshape(-1, 3)
+        d2 = ((pts[:, None] - parts[on][0][:n_main[on]][None]) ** 2).sum(2)
+        near = np.argsort(d2, axis=1)[:, :4]
+        share = 1 / (np.take_along_axis(d2, near, 1) + 1e-6)
+        w = (parts[on][3][near] * (share / share.sum(1, keepdims=True))[..., None]).sum(1).reshape(nr, nc, -1)
+        for _ in range(soften):
+            w = (w + np.concatenate([w[:1], w[:-1]]) + np.concatenate([w[1:], w[-1:]]) + np.concatenate([w[:, :1], w[:, :-1]], 1)
+                 + np.concatenate([w[:, 1:], w[:, -1:]], 1)) / 5
+        t = np.array([f for j in range(nr - 1) for i in range(nc - 1) for a in [j * nc + i]
+                      for f in ([a, a + 1, a + nc], [a + 1, a + nc + 1, a + nc])])
+        nrm = vertex_normals(pts, t)
+        if wrap:  # the last column is the first again: shade across the join
+            g = nrm.reshape(nr, nc, 3)
+            g[:, 0] = g[:, -1] = (g[:, 0] + g[:, -1]) / np.maximum(np.linalg.norm(g[:, 0] + g[:, -1], axis=1, keepdims=True), 1e-9)
+        add_part(mat, pts, nrm, colour, w.reshape(-1, w.shape[-1]), t, uv[t])
+
+    # two webbing belts round the vest, pulled taut over the foam, each with a buckle at the front
+    vp = parts["vest"][0]
+    for high in (rows[1] - (rows[0] - rows[1]) / 2, rows[2] - (rows[0] - rows[1]) / 2):
+        turn = np.linspace(-np.pi, np.pi, 29)
+        near = vp[np.abs(vp[:, 1] - high) < 0.02]
+        mid = np.array([0, near[:, 2].mean()])
+        rho = hull_reach(near[:, [0, 2]] - mid, turn)
+        ring = lambda h, out, a, rr: np.stack([mid[0] + np.sin(a) * (rr + out), np.full(len(a), high + h), mid[1] + np.cos(a) * (rr + out)], 1)
+        belt = np.stack([ring(h, out, turn, rho) for h, out in ((0.0135, -0.004), (0.0125, 0.0025), (-0.0125, 0.0025), (-0.0135, -0.004))])
+        sheet("vest", belt[::-1], "vest", shade4(belt.shape[0] * belt.shape[1], 0.55, 1.0), spot(belt.shape[:2], 0.005, 0.585, 0.11, 0.60), wrap=True)
+        a = np.linspace(-0.026, 0.026, 6) / rho[14]
+        rr = np.full(6, rho[14])
+        clip = np.stack([ring(h, out, a, rr) for h, out in ((0.019, -0.002), (0.017, 0.0095), (0.006, 0.0115), (-0.006, 0.0115), (-0.017, 0.0095), (-0.019, -0.002))])
+        clip[:, 0] -= [0, 0, 0.006]
+        clip[:, -1] -= [0, 0, 0.006]
+        sheet("vest", clip[::-1], "vest", shade4(36, np.where(np.isin(np.arange(36) // 6, (2, 3)), 0.6, 0.3)[:, None], 1.0), spot((6, 6), 0.005, 0.605, 0.05, 0.65))
     # Preserve the original plate contact height: part of the pose solver's contract.
     sole = {"A": 0.035545936830229954, "B": 0.035214321222797704}[which]
     fl = in_body & (wsum("foot_l", "ball_l") > 0.5)
@@ -828,7 +1135,7 @@ def build(mpfb, which="A"):
 
     # Inset-look vent trim. Project each oval onto the actual shell, including on the smaller head.
     # They belong to the helmet mesh, sharing its draw call, head weights and swatch.
-    hp, _, _, _, ht = parts["helmet"]
+    hp, _, _, _, ht, _ = parts["helmet"]
     origin = np.array([0, eye_c[1]+0.026, eye_c[2]-0.079])
     ha, hb, hc = hp[ht].transpose(1, 0, 2) - origin
     edge1, edge2 = hb-ha, hc-ha
@@ -980,15 +1287,16 @@ def build(mpfb, which="A"):
     thighs = wsum("thigh_l", "thigh_r")
     sgn_l = np.sign(head["upperarm_l"][0]) or 1.0
 
-    def arm_t(side):
+    def arm_along(p):
         """How far down the arm each point is: 0 at the shoulder joint, 1 at the elbow, 2 at the wrist."""
-        a, e, w = head["upperarm_" + side], head["lowerarm_" + side], head["hand_" + side]
-        d1, d2 = e - a, w - e
-        t1 = (P - a) @ d1 / (d1 @ d1)
-        t2 = (P - e) @ d2 / (d2 @ d2)
-        return np.where(t1 < 1, np.maximum(t1, 0), 1 + np.clip(t2, 0, 1.5))
+        def on(side):
+            a, e, w = head["upperarm_" + side], head["lowerarm_" + side], head["hand_" + side]
+            d1, d2 = e - a, w - e
+            t1, t2 = (p - a) @ d1 / (d1 @ d1), (p - e) @ d2 / (d2 @ d2)
+            return np.where(t1 < 1, np.maximum(t1, 0), 1 + np.clip(t2, 0, 1.5))
+        return np.where(p[:, 0] * sgn_l > 0, on("l"), on("r"))
 
-    t_arm = np.where(P[:, 0] * sgn_l > 0, arm_t("l"), arm_t("r"))
+    t_arm = arm_along(P)
     armv = in_body & (arm >= 0.45)
 
     def neck_open(w, back, drop, front, rear=0.075):
@@ -996,32 +1304,21 @@ def build(mpfb, which="A"):
         return ((P[:, 0] / w) ** 2 + (dz / np.where(dz > 0, front, rear)) ** 2 < 1) & (y > line)
 
     def top_region(hem, neck, cut, neck_w=0.6):
-        m = in_body & (y > hem) & (thighs < 0.3) & (wsum("neck_01", "head") < neck_w) & ~(armv & (t_arm >= cut))
+        m = in_body & (y > hem) & (wsum("neck_01", "head") < neck_w) & ~(armv & (t_arm >= cut))
         if neck is not None:
             m &= ~neck
         return largest_component(m, body_q)
 
     vest_hole = vest & (ring_depth(vest, nb) >= 3)
-    flare = lambda p, lo, hi: smoothstep(waist_y - lo, waist_y - hi, p[:, 1])
     hem_rim = np.array([0.8, 0.8, 0.8, 0.0])
     chest_y2 = head["spine_03"][1] + 0.11
-
-    # Cloth hangs from the shoulders and bunches above the hem. Folds run diagonally
-    # into the side seams. Keep the hem outside the waistband, including in a crouch.
-    def drape(p, n):
-        x,y,z = p.T
-        lower = smoothstep(waist_y+0.28, waist_y-0.06, y)
-        sleeve = smoothstep(0.095, 0.157, np.abs(x)) * smoothstep(waist_y+0.04,waist_y+0.17,y)
-        fold = np.sin(65*y+24*x+31*z) + 0.63*np.sin(83*x-10*y+24*z)
-        body = 0.0075 + lower*(0.022 + 0.005*fold)
-        return body*(1-sleeve) + 0.0075*sleeve - 0.002*smoothstep(chest_y2-0.06, chest_y2, y)
 
     def cloth(p,n,q):
         shade = 0.9+0.08*np.sin(65*p[:,1]+24*p[:,0]+31*p[:,2])
         return shade4(len(p), shade[:,None])
 
     tee = top_region(waist_y - 0.112, neck_open(*fit["tee_neck"]), 0.59)
-    shell(tee, drape, cloth, "tee", 6, rim_colour=hem_rim)
+    shell(tee, lambda p, n: np.full(len(p), 0.008), cloth, "tee", 6, rim_colour=hem_rim, hung=trunk_hung(0.010, waist_y - 0.112), weigh=off_the_thighs)
 
     def wet_colour(p, n, q):
         side = smoothstep(0.6, 0.72, np.abs(n[:, 0])) * (p[:, 1] < chest_y2)
@@ -1033,25 +1330,76 @@ def build(mpfb, which="A"):
         return out
 
     wetsuit = top_region(waist_y - 0.09, None, 1.93, neck_w=0.8)
-    shell(wetsuit, lambda p, n: np.full(len(p), 0.0055 + 0.014*flare(p, -0.04, 0.06)*smoothstep(0.20,0.13,np.abs(p[:,0]))), wet_colour, "wetsuit", 6, rim_colour=hem_rim)
+    def tuck(p, n, pos):  # flat to the skin where the shorts go over it
+        k = smoothstep(waist_y + 0.07, waist_y + 0.04, p[:, 1])[:, None]
+        return pos * (1 - k) + (p + n * 0.003) * k
+
+    shell(wetsuit, lambda p, n: np.full(len(p), 0.0055), wet_colour, "wetsuit", 6, stiff=12, rim_colour=hem_rim, hung=tuck)   # thin all the way, so it tucks into the shorts
+
+    hoodie_hem = waist_y - 0.085
+    hoodie = top_region(hoodie_hem, neck_open(*fit["hoodie_neck"]), 1.93)
+    cuff = lambda p: smoothstep(1.70, 1.76, arm_along(p)) * (np.abs(p[:, 0]) > 0.2)   # the ribbed end of each sleeve
+    ribbing = lambda p: np.maximum(cuff(p), smoothstep(hoodie_hem + 0.055, hoodie_hem + 0.045, p[:, 1]) * (np.abs(p[:, 0]) < 0.25))
 
     def hoodie_colour(p, n, q):
-        d = np.maximum(np.abs(p[:, 0]) - 0.11, np.abs(p[:, 1] - waist_y) - 0.085)   # the kangaroo pocket's outline
-        front = (n[:, 2] > 0.35).astype(float)
-        k = 1 - 0.28 * np.exp(-(d / 0.004) ** 2) * front - 0.06 * (d < 0) * front
-        return shade4(len(p), k[:, None])
+        return shade4(len(p), (1 - 0.14 * ribbing(p))[:, None])
 
-    hoodie = top_region(waist_y - 0.05, neck_open(*fit["hoodie_neck"]), 1.93)
     def fleece(p, n):
-        sleeve = smoothstep(0.14, 0.20, np.abs(p[:, 0]))
-        return np.maximum(0.010, drape(p, n) + 0.002) * (1-sleeve) + 0.013*sleeve
+        sleeve, under = smoothstep(0.14, 0.20, np.abs(p[:, 0])), smoothstep(-0.2, -0.7, n[:, 1]) * smoothstep(0.13, 0.17, np.abs(p[:, 0]))
+        return 0.012 - 0.005 * sleeve - 0.005 * under   # slim sleeves: in a crouch a fuller one goes through the stomach
 
-    shell(hoodie, fleece, hoodie_colour, "hoodie", 6, rim_colour=hem_rim)
-    # the hood, down: a roll of cloth behind the neck, thickest at the nape and fading into the hoodie's back
-    hood = largest_component(in_body & (y > neck_y - 0.15) & (y < neck_y + 0.03) & (P[:, 2] < nck[2] + 0.005) & (np.abs(P[:, 0]) < 0.13)
-                             & (arm < 0.45) & (headw < 0.5), body_q)
-    shell(hood, lambda p, n: 0.015 + 0.045 * smoothstep(neck_y - 0.13, neck_y - 0.03, p[:, 1]) * smoothstep(0.13, 0.07, np.abs(p[:, 0])),
-          lambda p, n, q: shade4(len(p), 0.92), "hoodie", 30, stiff=20, rim_colour=hem_rim)
+    loose = trunk_hung(0.018, hoodie_hem, 0.008, close=0.8)
+
+    def hoodie_hung(p, n, pos):
+        """Fuller than the tee, and drawn back in by the ribbing at the hem, so it blouses over."""
+        q = loose(p, n, pos)
+        o, d, r0, rho = trunk(q)
+        k = smoothstep(hoodie_hem + 0.075, hoodie_hem + 0.035, q[:, 1]) * (np.abs(p[:, 0]) < 0.25)
+        return move_out(q, o, d, r0, r0 + (np.maximum(rho + 0.013, 0) - r0) * k)
+
+    shell(hoodie, fleece, hoodie_colour, "hoodie", 6, rim_colour=hem_rim, hung=hoodie_hung, weigh=off_the_thighs)
+    n_main["hoodie"] = len(parts["hoodie"][0])
+
+    # the front pocket: a flat pouch across the stomach, its two top corners cut away for the hands
+    v, u = np.meshgrid(np.linspace(0, 1, 7), np.linspace(-1, 1, 11), indexing="ij")
+    half = 0.118 - 0.045 * smoothstep(0.4, 1.0, v)
+    pocket = np.stack([u * half, hoodie_hem + 0.06 + 0.135 * v, 0 * u], -1)
+    hp, hn = parts["hoodie"][0], parts["hoodie"][1]
+    front = hn[:, 2] > 0.2
+    for q in pocket.reshape(-1, 3):
+        d2 = ((hp[front][:, :2] - q[:2]) ** 2).sum(1)
+        k = np.argsort(d2)[:6]
+        q[2] = (hp[front][k, 2] / (d2[k] + 1e-6)).sum() / (1 / (d2[k] + 1e-6)).sum()
+    edge = (np.abs(u) > 0.99) | (v < 0.01) | (v > 0.99)
+    pocket[..., 2] += np.where(edge, -0.003, 0.0085)
+    sheet("hoodie", pocket, "hoodie", shade4(77, np.where(edge, 0.5, 0.96).reshape(-1, 1)), spot((7, 11), 0.005, 0.70, 0.11, 0.80))
+
+    # the hood, down: an open pouch behind the neck. From the neckline it dips to the bottom of the pouch, comes up to a
+    # rolled edge, goes over it and hangs down the back to a rounded point; round to the front it shrinks to a collar
+    turn = np.linspace(-1.6, 1.6, 25)   # from behind the neck (0) round to each side of the throat
+    full = smoothstep(1.6, 0.8, np.abs(turn))
+    nw, nf = fit["hoodie_neck"][0], 0.075
+    path = [(-0.004, -0.004, 0.0, 0.0), (0.006, 0.008, 0.016, -0.010), (0.010, 0.014, 0.034, -0.014), (0.012, 0.024, 0.046, 0.012), (0.013, 0.032, 0.054, 0.034),
+            (0.017, 0.036, 0.062, 0.043), (0.023, 0.032, 0.070, 0.036), (0.027, 0.020, 0.074, 0.012), (0.029, 0.006, 0.070, -0.026),
+            (0.029, -0.004, 0.062, -0.066), (0.027, -0.010, 0.050, -0.104), (0.022, -0.014, 0.034, -0.130), (0.012, -0.018, 0.018, -0.142)]   # out and up: at the throat, behind the neck
+    rows_h = []
+    for o0, h0, o1, h1 in path:
+        out, up = o0 + (o1 - o0) * full, h0 + (h1 - h0) * full
+        narrow = np.where(up < -0.02, 1 + 4.5 * (up + 0.02), 1.0)   # the pouch tapers as it hangs
+        x = np.sin(turn) * (nw + out) * narrow
+        z = nck[2] - 0.006 - np.cos(turn) * (nf + out)
+        rows_h.append(np.stack([x, neck_y - 0.012 - 0.035 * smoothstep(1.3, 1.6, np.abs(turn)) + up, z], 1))
+    hood = np.stack(rows_h)
+    hood = stand_off(hood.reshape(-1, 3), P[in_body & (y > neck_y - 0.25)], N[in_body & (y > neck_y - 0.25)], 0.010).reshape(hood.shape)
+    outside = hood[7:]
+    hood[7:] = lie_on(outside.reshape(-1, 3), "hoodie", 0.010).reshape(outside.shape)
+    hood[-1] = lie_on(hood[-1] + [0, 0, 0.03], "hoodie", 0.001)   # the bottom edge is sewn down
+    for _ in range(2):
+        hood[1:-1, 1:-1] = 0.5 * hood[1:-1, 1:-1] + 0.125 * (hood[:-2, 1:-1] + hood[2:, 1:-1] + hood[1:-1, :-2] + hood[1:-1, 2:])
+    dark = np.interp(np.arange(len(path)), [0, 2, 5, 12], [0.6, 0.5, 1.0, 0.94])
+    sheet("hoodie", hood[::-1, ::-1], "hoodie", shade4(hood.shape[0] * hood.shape[1], np.repeat(dark[::-1], hood.shape[1])[:, None]),
+          spot(hood.shape[:2], 0.772, 0.008, 0.932, 0.166), soften=6)
+    hood_drop = max(0.0, neck_y - 0.112 + 0.17 / 5.28 / 2 + 0.012 - hood[..., 1].min())   # the print on the back goes below it
     miss = {k: int((vest_hole & ~m).sum()) for k, m in (("tee", tee), ("wetsuit", wetsuit), ("hoodie", hoodie))}
     assert not any(miss.values()), f"a top leaves the vest's skin hole uncovered: {miss}"
 
@@ -1167,17 +1515,34 @@ def build(mpfb, which="A"):
 
     # numbers the game's pose code uses to put the soles on the board
     extras = {"eyeCentre": eye_c.tolist(), "ankleHeight": float(head["foot_l"][1]), "toeReach": float(fwd.max()), "heelReach": float(-fwd.min()),
+              "hoodPrintDrop": round(hood_drop, 4),
               "soleDepth": float(-parts["boots"][0][:, 1].min()),  # how far the boots' soles stand below the feet
               "neckY": float(neck_y), "height": float(P[body_v, 1].max()), "body": which, "source": "MakeHuman base mesh (CC0) via MPFB2, built by tools/build_rider.py"}
     return order, rig, head, parts, extras, temple_uv
 
 
 # ------------------------------------------------------------------ glTF writer
+def hem_weights(mat, pos, head):
+    """How the cloth swings (js/08-rider.js, HEM), for the garments that hang: how far each vertex goes with its hem, 0 on
+    the body to 1 at the edge, and whose hem it is: 0 the trunk's, 0.5 the left leg's, 1 the right leg's. None: it does not."""
+    x, y = pos[:, 0], pos[:, 1]
+    low = y.min()
+    if mat == "shorts":
+        weight = smoothstep(head["thigh_l"][1] - 0.10, low + 0.02, y)
+        return np.column_stack([weight, np.where(x > 0, 0.5, 1.0)])
+    if mat not in ("tee", "hoodie"):
+        return None
+    trunk = smoothstep(0.30, 0.22, np.abs(x)) * smoothstep(head["spine_02"][1] + 0.04, low + (0.02 if mat == "tee" else 0.085), y)
+    if mat == "hoodie":  # its ribbed hem grips the hips: the fleece above it swings
+        trunk = trunk * smoothstep(low + 0.035, low + 0.085, y)
+    return np.column_stack([trunk, np.zeros(len(y))])
+
+
 def write_glb(path, order, rig, head, parts, extras, temple_uv):
     buf = bytearray()
     views, accessors = [], []
 
-    def add(arr, ctype, typ, target=None, norm=False, minmax=False):
+    def add(arr, ctype, typ, target=None, norm=False, minmax=False, stride=None):
         while len(buf) % 4:
             buf.append(0)
         off = len(buf)
@@ -1186,6 +1551,8 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
         v = {"buffer": 0, "byteOffset": off, "byteLength": len(raw)}
         if target:
             v["target"] = target
+        if stride:
+            v["byteStride"] = stride
         views.append(v)
         a = {"bufferView": len(views) - 1, "componentType": ctype, "count": len(arr), "type": typ}
         if norm:
@@ -1216,7 +1583,7 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
             "inverseBindMatrices": add(ibm, 5126, "MAT4")}
 
     materials, meshes = [], []
-    for mat, (pos, nrm, col, w, tris) in parts.items():
+    for mat, (pos, nrm, col, w, tris, uv) in parts.items():
         rough, metal, double = MATERIALS[mat]
         materials.append({"name": mat, "doubleSided": double,
                           "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "roughnessFactor": rough, "metallicFactor": metal}})
@@ -1228,7 +1595,8 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
         q[:, 0] += 255 - q.sum(1)
         prim = {"attributes": {
             "POSITION": add(pos.astype(np.float32), 5126, "VEC3", 34962, minmax=True),
-            "NORMAL": add(nrm.astype(np.float32), 5126, "VEC3", 34962),
+            # a signed byte a direction, padded to four: a third of the space of floats, and half a degree is plenty
+            "NORMAL": add(np.pad(np.round(nrm * 127), ((0, 0), (0, 1))).astype(np.int8), 5120, "VEC3", 34962, norm=True, stride=4),
             "COLOR_0": add((np.clip(np.round(col * 255), 0, 255) if col.shape[1] == 4 else
                             np.hstack([np.clip(np.round(col * 255), 0, 255), np.full((len(col), 1), 255)])).astype(np.uint8),
                            5121, "VEC4", 34962, norm=True),
@@ -1238,11 +1606,17 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
             "material": len(materials) - 1}
         if mat in temple_uv:
             prim["attributes"]["TEXCOORD_0"] = add(temple_uv[mat], 5126, "VEC2", 34962)
+        elif uv is not None:
+            prim["attributes"]["TEXCOORD_0"] = add(np.round(uv * 65535).astype(np.uint16), 5123, "VEC2", 34962, norm=True)
+        hem = hem_weights(mat, pos, head)
+        if hem is not None:
+            prim["attributes"]["TEXCOORD_1"] = add(np.pad(np.round(hem * 254), ((0, 0), (0, 2))).astype(np.uint8), 5121, "VEC2", 34962, norm=True, stride=4)
         meshes.append({"name": mat, "primitives": [prim]})
         nodes.append({"name": mat, "mesh": len(meshes) - 1, "skin": 0})
         nodes[0]["children"].append(len(nodes) - 1)
     gltf = {"asset": {"version": "2.0", "generator": "wake-session tools/build_rider.py",
                       "copyright": "Body: MakeHuman base mesh and MPFB2 rig, CC0. Outfit: Thursday Yacht Club."},
+            "extensionsUsed": ["KHR_mesh_quantization"], "extensionsRequired": ["KHR_mesh_quantization"],
             "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes, "materials": materials,
             "skins": [skin], "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(buf)}]}
     js = json.dumps(gltf, separators=(",", ":")).encode()

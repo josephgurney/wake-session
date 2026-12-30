@@ -251,7 +251,8 @@ export function unpeek() { if (window.__probeCam) { window.updateCamera = window
 // after a reload: wait for the loader, take the handle, fix quality on high, hide the HUD and ride a couple of seconds
 /* global booted, qualityAuto */
 export async function start(q = 2) {
-  await new Promise(r => { const t = setInterval(() => { if (typeof booted !== 'undefined' && booted) { clearInterval(t); r(); } }, 100); setTimeout(() => { clearInterval(t); r(); }, 15000); });
+  // the button is dead until the loading bar has filled, a moment after booted: a click before that starts nothing, the sound included
+  await new Promise(r => { const t = setInterval(() => { if (typeof booted !== 'undefined' && booted && !document.getElementById('go')?.disabled) { clearInterval(t); r(); } }, 100); setTimeout(() => { clearInterval(t); r(); }, 15000); });
   document.getElementById('go')?.click(); window.qualityAuto = false; qualityAuto = false; setQuality(q); hud(false); step(2.5);
 }
 
@@ -497,6 +498,12 @@ export function checkFoam(n = 4) {
 // at the screenshot, and draw over the still.
 // The loop's next request is held (not dropped) while frozen, and unfreezing hands back only that: if the frame already
 // queued when it froze hasn't run yet, the loop never stopped, and queueing another would run two.
+// A <dialog> says it has closed with its next drawn frame, and the game lets go of its pause then: a few ms on a real
+// screen, 100 ms or more under software WebGL. So wait for the thing itself, not for a guess at how long it takes.
+export async function closed(el, ms = 5000) {
+  for (const t0 = performance.now(); (el.open || paused) && performance.now() - t0 < ms;) await new Promise(r => setTimeout(r, 5));
+  return !el.open && !paused;
+}
 export function freeze(on = true) {
   if (on && !window.__raf) { window.__raf = window.requestAnimationFrame; window.__tick = window.tick; window.__held = null; window.requestAnimationFrame = cb => { window.__held = cb; return 0; }; window.tick = () => {}; }
   else if (!on && window.__raf) { const held = window.__held; window.requestAnimationFrame = window.__raf; window.tick = window.__tick; delete window.__raf; delete window.__tick; delete window.__held; if (held) window.requestAnimationFrame(held); }
@@ -2613,7 +2620,7 @@ export async function checkTricks() {
       open(); await new Promise(r => setTimeout(r, 20)); const keyShut = !bookEl.open && !paused;
       row('trick list: T opens it and pauses the ride, T shuts it', keyOpen && pausedOn && still && keyShut, `open ${keyOpen}, paused ${pausedOn}, world ${still ? 'held still' : 'moved'}, T again ${keyShut ? 'shut it' : 'did not'}`);
       row('trick list: every trick in the book is in it, by family, none ticked yet', count === BOOK.length && !bookEl.querySelector('.tricks li.on'), `${count} of ${BOOK.length} entries`);
-      const bk = document.getElementById('book-open'); bk.click(); const btn = bookEl.open, pz = paused; bookEl.close(); await new Promise(r => setTimeout(r, 20)); row('trick list: the HUD button opens it and pauses, closing lets go', btn && pz && !paused, `${btn ? 'opened' : 'did not open'}, ${pz ? 'paused' : 'not paused'}, then ${paused ? 'still paused' : 'running'}`);
+      const bk = document.getElementById('book-open'); bk.click(); const btn = bookEl.open, pz = paused; bookEl.close(); await closed(bookEl); row('trick list: the HUD button opens it and pauses, closing lets go', btn && pz && !paused, `${btn ? 'opened' : 'did not open'}, ${pz ? 'paused' : 'not paused'}, then ${paused ? 'still paused' : 'running'}`);
       const hands = []; for (let v = 0; v < 5; v++) { const lines = BOOK.map(b => howLine(b, v)); hands.push(lines); }
       const lo = []; hands.forEach((ls, v) => ls.forEach((l, i) => { if (!/^\S.{12,}\.$/.test(l) || /—|–/.test(l) || /undefined|\[object/.test(l)) lo.push(`${['keys', 'touch', 'touch Simple', 'pad', 'pad Simple'][v]} ${BOOK[i].name}: "${l}"`); }));
       row('trick list: each trick says how, for keys, thumbs and a pad, on Flick and Simple, in a sentence', !lo.length && hands.every((ls, v) => v === 0 || ls.join() !== hands[0].join()), lo.length ? lo.slice(0, 3).join('; ') : '5 wordings x ' + BOOK.length + ' tricks');
@@ -3206,7 +3213,7 @@ function riderRules(L) {
 const POKE_SEEN = 0.015, POKE_TOL = 0.0005, POKE_CELL = 0.05, POKE_REACH = 0.05;
 export function pokeSurface(mesh, posed) {   // the garment as triangles: positions (posed or at rest), which way is out, and a grid over them
   const g = mesh.geometry, pos = g.attributes.position, nrm = g.attributes.normal, ix = g.index.array, n = pos.count, P = new Float32Array(n * 3), v = new THREE.Vector3();
-  for (let i = 0; i < n; i++) { if (posed) mesh.getVertexPosition(i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
+  for (let i = 0; i < n; i++) { if (posed) hemVertex(mesh, i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
   const T = ix.length / 3, out = new Int8Array(T), grid = new Map(), key = (i, j, k) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
   for (let t = 0; t < T; t++) {
     const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
@@ -3237,10 +3244,16 @@ export function pokeOver(S, x, y, z) {
   }
   return best;
 }
-// skin vertices under each top at rest, for the model on the rider now: name -> Uint8Array
+// skin vertices under each top and the shorts at rest, for the model on the rider now: name -> Uint8Array
+// a garment's vertex as the shader poses it: moved by its hem's swing (hemBind, js/08-rider.js, the same sum), then skinned
+export function hemVertex(mesh, i, v) {
+  const g = mesh.geometry, h = g.attributes.uv1; if (!h || typeof HEM === 'undefined' || !h.getX(i)) return mesh.getVertexPosition(i, v);
+  const k = Math.round(h.getY(i) * 2) * 3, N = g.attributes.normal, d = [HEM.x[k] * h.getX(i), HEM.x[k + 1] * h.getX(i), HEM.x[k + 2] * h.getX(i)], n = [N.getX(i), N.getY(i), N.getZ(i)], inn = Math.min(0, d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) * HEM_IN;
+  v.fromBufferAttribute(g.attributes.position, i); v.x += d[0] - n[0] * inn; v.y += d[1] - n[1] * inn; v.z += d[2] - n[2] * inn; return mesh.applyBoneTransform(i, v);
+}
 export function pokeRest() {
   const skin = LOOKP.skin, pos = skin.geometry.attributes.position, res = {};
-  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) {
+  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie', 'shorts']) {
     const S = pokeSurface(LOOKP[top], false), cov = new Uint8Array(pos.count); let n = 0;
     for (let i = 0; i < pos.count; i++) { const d = pokeOver(S, pos.getX(i), pos.getY(i), pos.getZ(i)); if (d !== null && d < 0) { cov[i] = 1; n++; } }
     res[top] = { cov, n };
@@ -3258,6 +3271,57 @@ export function pokeNow(top, rest) {
 export function pokeFrame(move, score, after) {
   let S = poseRider(move), best = -1, at = 0; while (S.step()) { const sc = score(S); if (sc > best) { best = sc; at = S.n; } }
   S = poseRider(move); while (S.n < at && S.step()); if (after) after(S); return { S, best, at };
+}
+// Comparison sheets of the rider and the crew, for before and after: the same poses, cameras and light every time. Draws
+// each cell on the game's own renderer (500 px square, four across) and returns the sheet as a canvas.
+//   kind: 'faces' | 'tops' | 'tones' | 'bodies' | 'crew' | 'moves'
+//   (await P.riderSheet('tops')).canvas.toBlob(...)
+/* global sizeTo, resize, currentLook, setLook */
+export async function riderSheet(kind, { light = 'midday', quality: q = 2, only = null } = {}) {   // only: these skin tones, for 'tones'
+  const N = 500, cells = [], keep = { look: Object.assign({}, LOOK), q: quality, auto: qualityAuto, light: currentLook, mode: cam.mode, frozen: !!window.__raf, upd: window.updateCamera, fov: camera.fov, near: camera.near, up: camera.up.clone(), wet: R.wet, bz: boatZ, st: simTime, park: PARK.on };
+  const v = new THREE.Vector3(), at = new THREE.Vector3();
+  const draw = (label, from, target, fov) => {   // both in the world
+    sizeTo(N, N); camera.clearViewOffset(); camera.zoom = 1; camera.fov = fov; camera.up.set(0, 1, 0); camera.position.copy(from); camera.lookAt(target); camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+    renderer.shadowMap.needsUpdate = true; renderReflection(); renderPost();
+    const c = document.createElement('canvas'); c.width = c.height = N; c.getContext('2d').drawImage(renderer.domElement, 0, 0, N, N); cells.push({ label, c });
+  };
+  const head = () => RIG.bones.head.getWorldPosition(at), chest = () => RIG.bones.spine_02.getWorldPosition(at);
+  const cell = (label, where, off, fov) => { const t = where().clone(); draw(label, v.copy(t).add(new THREE.Vector3(...off)), t, fov); };
+  const ride = (move, n) => { const S = poseRider(move); while (S.n < n && S.step()); return S; };
+  const D = RL_DEFAULT, wear = async patch => { await lookWear(Object.assign({}, D, patch)); wetRider(); };
+  try {
+    freeze(true); qualityAuto = false; setQuality(q); setLook(light, { save: false }); PARK.on = false;   // eslint-disable-line no-global-assign
+    if (kind === 'faces') {
+      ride('cruise', 120); const F = [-0.5, 0.1, 0.75], B = [0.5, 0.15, -0.75];
+      for (const h of ['short', 'long']) for (const lens of ['orange', 'none']) { await wear({ head: h, lens, headc: 'brown' }); cell(`${h}, ${lens === 'none' ? 'no shades' : 'shades'}`, head, F, 30); }
+      for (const [b, h] of [['a', 'short'], ['a', 'long'], ['b', 'short'], ['b', 'long']]) { await wear({ body: b, head: h, headc: 'brown', lens: 'none' }); ride('cruise', 120); cell(`${b.toUpperCase()} ${h}, ${b === 'a' ? 'behind' : 'front'}`, head, b === 'a' ? B : F, 30); }
+    } else if (kind === 'tops') {
+      ride('cruise', 120);
+      for (const [n, off] of [['front', [-1, 0.1, 1.5]], ['back', [1, 0.1, -1.5]]]) for (const t of ['vest', 'tee', 'wetsuit', 'hoodie']) { await wear({ top: t }); cell(`${t}, ${n}`, chest, off, 46); }
+    } else if (kind === 'tones') {
+      ride('cruise', 120);
+      for (const wet of [0, 1]) { for (const o of RL_OPTS.skin.filter(x => !only || only.includes(x.id))) { R.wet = wet; await wear({ skin: o.id, top: 'tee', head: 'short', lens: 'none' }); cell(`${o.n}, ${wet ? 'wet' : 'dry'}`, head, [-0.7, 0, 1.05], 38); } cells.push(null, null); }
+    } else if (kind === 'bodies') {
+      for (const b of ['a', 'b']) for (const t of ['vest', 'hoodie']) { await wear({ body: b, top: t }); ride('cruise', 120); cell(`${b.toUpperCase()} ${t}, front`, chest, [-1.3, 0, 2], 50); cell(`${b.toUpperCase()} ${t}, back`, chest, [1.3, 0, -2], 50); }
+    } else if (kind === 'crew') {
+      await wear({}); ride('cruise', 60);
+      for (const F of CREW) { const c = F.bones.head.getWorldPosition(new THREE.Vector3()), f = F.f.clone().transformDirection(boat.matrixWorld);
+        draw(`${F.o.name || F.o.id || 'crew'}, face`, v.copy(c).addScaledVector(f, 1.1).add(new THREE.Vector3(0.25, 0.1, 0)), c, 34); draw('from the stern', v.copy(c).add(new THREE.Vector3(0.9, 0.35, -2)), c.clone().add(new THREE.Vector3(0, -0.25, 0)), 40); }
+    } else if (kind === 'moves') {
+      await wear({}); const off = [-2.2, 0.4, 2.4], one = (label, move, n) => { ride(move, n); cell(label, chest, off, 46); };
+      one('cruise', 'cruise', 200);
+      let S = poseRider('cutHeel'), n = 0, best = 0; while (S.step()) if (S.leg === 3 && Math.abs(R.press) > best) { best = Math.abs(R.press); n = S.n; } one('hard heelside', 'cutHeel', n);
+      S = poseRider('pop'); while (S.step()); const [t0] = S.ev.takeoff, [l0] = S.ev.land;
+      for (const [k, i] of [['off the lip', t0 + 10], ['0.5 s up', t0 + 30], ['0.83 s up', t0 + 50], ['touchdown', l0 + 1], ['0.3 s after', l0 + 18]]) one(k, 'pop', i);
+      S = poseRider('melon'); while (S.step()); one('melon', 'melon', S.ev.takeoff[0] + 36);
+    } else throw new Error(`riderSheet: no sheet called ${kind}`);
+  } finally {
+    R.wet = keep.wet; await lookWear(keep.look); boatZ = keep.bz; simTime = keep.st; resetRider(); PARK.on = keep.park; setQuality(keep.q); qualityAuto = keep.auto; setLook(keep.light, { save: false });   // eslint-disable-line no-global-assign
+    camera.fov = keep.fov; camera.up.copy(keep.up); cam.mode = keep.mode; cam.snap = true; resize(); if (!keep.frozen) freeze(false);
+  }
+  const rows = Math.ceil(cells.length / 4), canvas = document.createElement('canvas'); canvas.width = N * 4; canvas.height = N * rows; const g = canvas.getContext('2d'); g.fillStyle = '#111'; g.fillRect(0, 0, canvas.width, canvas.height);
+  cells.forEach((c, i) => { if (!c) return; const x = i % 4 * N, y = Math.floor(i / 4) * N; g.drawImage(c.c, x, y); g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(x, y, N, 30); g.fillStyle = '#fff'; g.font = '18px sans-serif'; g.fillText(c.label, x + 8, y + 21); });
+  return { canvas, labels: cells.filter(Boolean).map(c => c.label) };
 }
 export async function checkRider() {
   const bad = [], rows = [], row = (name, ok, got) => { rows.push({ name, ok: !!ok, got: String(got) }); if (!ok) bad.push(`${name}: ${got}`); return !!ok; };
@@ -3285,6 +3349,8 @@ export async function checkRider() {
       row('body B: choosing it fetches rider-b.js and puts it on the board', RIG.ready && RIG.body === 'b' && LOOK.body === 'b' && scripts().includes('rider-b.js'), `${RIG.body}, ${Math.round(ms)} ms`);
       const sizes = {}; for (const n of ['rider', 'rider-b']) sizes[n] = (await (await fetch(`assets/${n}.js`)).arrayBuffer()).byteLength;
       row('each rider asset is at most 1.6 MB as .js', sizes.rider <= 1.6e6 && sizes['rider-b'] <= 1.6e6, `rider.js ${kb(sizes.rider)}, rider-b.js ${kb(sizes['rider-b'])}`);
+      { const drop = n => LOOKP[n].material.userData.printDrop, info = (RIG.holder.children[0].getObjectByName('Rider') || RIG.holder.children[0]).userData;
+        row("the print on a hoodie's back sits below its hood, and only a hoodie's", drop('hoodie') > 0.03 && drop('hoodie') === info.hoodPrintDrop && ['vest', 'tee', 'wetsuit'].every(n => drop(n) === 0), ['vest', 'tee', 'wetsuit', 'hoodie'].map(n => `${n} ${drop(n)}`).join(', ')); }
       resetRider(); step(1.5);
       let lo = 9, hi = -9, fin = true; const edge = (k, sec) => { for (let t = 0; t < sec; t += 1 / 60) { keys[k] = true; tick(1 / 60); lo = Math.min(lo, R.pos.x); hi = Math.max(hi, R.pos.x); if (!Number.isFinite(R.pos.x + R.pos.y + R.pos.z)) fin = false; } keys[k] = false; };
       edge('ArrowLeft', 1.5); step(0.5); edge('ArrowRight', 2.5); step(0.5);
@@ -3304,7 +3370,7 @@ export async function checkRider() {
       const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
       const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
       row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
-      row('the default rider draws 39,304 triangles', sh.tris === 39304, `${sh.tris} triangles`);
+      row('the default rider draws 45,852 triangles (at most 47,500)', sh.tris === 45852 && sh.tris <= 47500, `${sh.tris} triangles`);
     }
     // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
     const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
@@ -3368,11 +3434,87 @@ export async function checkRider() {
       row('a save and a reload: the saved look is what the game starts with', l.top === 'tee' && l.body === 'b' && l.head === 'cap' && l.skin === 'medium', JSON.stringify(l));
       localStorage.removeItem('tyc-rider');
     }
+    // ---- the skin and cloth images: fetched once the game is up, swapped in without a shader compiling ----
+    if (row('the texture loader is in the game', typeof RTEX !== 'undefined' && typeof rtexLoad === 'function', 'RTEX and rtexLoad (js/08a-rider-tex.js)')) {
+      const inPage = (await (await fetch('index.html')).text()).includes('rider-tex.js'), marks = n => performance.getEntriesByName(n)[0];
+      const asked = performance.getEntriesByType('resource').find(e => /assets\/rider-tex\.js/.test(e.name)), up = marks('tyc:ready');
+      row('the textures are not part of the first load', !inPage && asked && up && asked.startTime >= up.startTime, `in index.html: ${inPage}; asked for at ${asked ? Math.round(asked.startTime) : 'never'} ms, ready at ${up ? Math.round(up.startTime) : 'never'} ms`);
+      const bytes = (await (await fetch('assets/rider-tex.js')).arrayBuffer()).byteLength; row('rider-tex.js is at most 1.0 MB', bytes <= 1e6, kb(bytes));
+      const t0 = performance.now(); while (RTEX.state === 'waiting' && performance.now() - t0 < 15000) await new Promise(r => setTimeout(r, 50));
+      row('the textures arrive', RTEX.state === 'ready' && RTEX.uBaked.value === 0, `${RTEX.state}, baked face ${RTEX.uBaked.value}`);
+      { // both sizes are on the graphics card before a change of quality asks for them: nothing is left to upload mid-ride
+        // (loaded afresh, and the quality left alone: a change of it would upload the other size and hide the fault)
+        for (const t of new Set([...Object.values(RTEX.full), ...Object.values(RTEX.half)])) t.dispose();
+        rtexStandIn(); RTEX.state = 'waiting'; delete lookScripts['assets/rider-tex.js']; rtexOnce = null; await rtexLoad();   // eslint-disable-line no-global-assign
+        const all = [...new Set([...Object.values(RTEX.full), ...Object.values(RTEX.half)])], up = () => all.filter(t => renderer.properties.get(t).__webglTexture).length, t1 = performance.now();
+        while (up() < all.length && performance.now() - t1 < 4000) await new Promise(r => setTimeout(r, 50));
+        row('a change of quality has no image left to upload', up() === all.length, `${up()} of ${all.length} on the graphics card, on quality ${quality}`); }
+      const shoot = () => { renderer.compile(scene, camera); renderer.render(scene, camera); return renderer.info.programs.length; }, q0 = quality, a0 = qualityAuto;
+      // out and in again, as at the start: the stand-ins, then the maps
+      await lookWear(DEF); rtexStandIn(); const before = shoot(), face = LOOKP.skin.material.map; rtexSwap(); const after = shoot();
+      row('swapping the maps in compiles no shader', before === after && face !== LOOKP.skin.material.map, `${before} before, ${after} after`);
+      const at = [0, 1, 2].map(q => { setQuality(q); return shoot(); }), low = [LOOKP.skin.material.map === RTEX.tex.skinC, LOOKP.skin.material.normalMap]; setQuality(0); const lowN = LOOKP.skin.material.normalMap; setQuality(2); const highN = LOOKP.skin.material.normalMap; setQuality(q0); qualityAuto = a0;   // eslint-disable-line no-global-assign
+      row('every quality level uses the same shaders', new Set(at).size === 1, at.join(', '));
+      row('low keeps the skin colour and drops the relief', low[0] && lowN !== highN && lowN.image.width === 1, `normal map ${lowN.image.width} px on low, ${highN.image.width} px on high`);
+      const kinds = { skin: 'skin', tee: 'fold', hoodie: 'fold', shorts: 'fold', vest: 'fold', wetsuit: 'fold' }, bare = Object.keys(kinds).filter(n => LOOKP[n].material.normalMap !== RTEX.tex[kinds[n] === 'skin' ? 'skinN' : 'fold']);
+      row('skin and cloth have their relief', bare.length === 0, bare.length ? `without: ${bare.join(', ')}` : 'all six');
+      // a body put on while they are still on their way
+      rtexStandIn(); RTEX.state = 'waiting'; await lookWear({ body: 'b' }); const wait = LOOKP.skin.material.map; RTEX.state = 'ready'; rtexSwap();
+      row('a body chosen while the textures load gets them too', RIG.body === 'b' && wait !== RTEX.tex.skinC && LOOKP.skin.material.map === RTEX.tex.skinC, `${RIG.body}: ${LOOKP.skin.material.map === RTEX.tex.skinC}`);
+      { // the two deepest tones in the sun, dry and wet: skin, and no greyer than v0.17.3's face, which is still on the model as the stand-in.
+        // The same ride each time; the first is only so that the two compared start alike.
+        const shootTones = async () => { const g = (await riderSheet('tones', { quality: 1, only: ['brown', 'deep'] })).canvas.getContext('2d');
+          return ['brown', 'deep', 'brown, wet', 'deep, wet'].map((n, i) => { const p = g.getImageData((i % 2) * 500 + 272, (i >> 1) * 500 + 240, 14, 14).data, c = [0, 0, 0]; for (let k = 0; k < p.length; k += 4) for (let l = 0; l < 3; l++) c[l] += p[k + l] / 196; return { n, c, sat: 1 - Math.min(...c) / Math.max(...c) }; }); };
+        rtexStandIn(); RTEX.state = 'waiting'; await shootTones(); const was = await shootTones(); RTEX.state = 'ready'; rtexSwap(); const now = await shootTones();
+        row('the deep tones stay warm and as rich as they were', now.every((x, i) => x.c[0] > x.c[1] && x.c[1] > x.c[2] && x.sat >= 0.85 * was[i].sat), now.map((x, i) => `${x.n} ${x.c.map(Math.round).join('/')}, ${f2(x.sat)} (was ${was[i].c.map(Math.round).join('/')}, ${f2(was[i].sat)})`).join('; ')); }
+      const n0 = RTEX.mats.size; for (const b of ['a', 'b', 'a']) await lookWear({ body: b });
+      row('a body taken off lets its materials go', RTEX.mats.size === n0, `${n0} bound, then ${RTEX.mats.size}`);
+      row("the crew share the rider's textures", CREW.length === 3 && CREW.every(F => F.mesh.skin.material.map === RTEX.tex.skinC && F.mesh.tee.material.normalMap === RTEX.tex.fold && F.mesh.shorts.material.normalMap === RTEX.tex.fold), `${CREW.length} aboard`);
+      row('water beads on the rider when wet and never on the crew', (R.wet = 1, wetRider(), LOOKP.skin.material.userData.uWet.value === 1 && CREW.every(F => F.mesh.skin.material.userData.uWet.value === 0)), `rider ${LOOKP.skin.material.userData.uWet.value}`); R.wet = 0; wetRider();
+      // no file, or one that will not decode: the face painted on the model stays
+      const keepTex = { data: window.WAKE_RIDER_TEX, state: RTEX.state, tex: RTEX.tex }; window.WAKE_RIDER_TEX = { skinC: 'data:image/webp;base64,AAAA' }; rtexStandIn();
+      const ok = await rtexDecode(); resetRider(); step(0.5);
+      row('with no good texture file the rider keeps the painted face', ok === false && RTEX.state === 'failed' && RTEX.uBaked.value === 1 && R.state === 'riding', `${RTEX.state}, baked face ${RTEX.uBaked.value}, ${R.state}`);
+      window.WAKE_RIDER_TEX = keepTex.data; RTEX.state = keepTex.state; rtexSwap();
+    }
     // ---- size: the first load grows at most 10% ----
     {
-      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
+      const parts = ['01-core', '02-renderer', '03-post', '04-sky', '05-water', '06-shore', '07-boat', '08a-rider-tex', '08-rider', '18-rider-look', '09-ragdoll', '10-particles', '17-park', '11-game', '12-visuals', '13-camera', '14-audio', '15-input', '16-main'];
       let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
       row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
+    }
+    // ---- the hems swing: shorts, tee and hoodie ----
+    if (row('the hems can move', typeof HEM !== 'undefined' && !!LOOKP.shorts.geometry.attributes.uv1, 'HEM and hemStep (js/08-rider.js), a second set of coordinates on the shorts')) {
+      const q0 = quality, a0 = qualityAuto, on0 = HEM.on, size = () => { let m = 0; for (let k = 0; k < 9; k += 3) m = Math.max(m, Math.hypot(HEM.x[k], HEM.x[k + 1], HEM.x[k + 2])); return m; };
+      const over = move => { const S = poseRider(move); let m = 0; while (S.step()) m = Math.max(m, size()); return m; };
+      qualityAuto = false; setQuality(2); HEM.on = 1;   // eslint-disable-line no-global-assign
+      await lookWear(Object.assign({}, DEF, { top: 'tee' }));
+      const cut = over('cutHeel'); resetRider(); R.vel.set(0, 0, BOAT_SPEED); for (let i = 0; i < 120; i++) hemStep(1 / 60, false); const rest = size();
+      row('the hems move in a hard cut and settle when still', cut > 0.004 && rest < 0.0005, `${(cut * 1000).toFixed(1)} mm in the cut, ${(rest * 1000).toFixed(2)} mm two seconds after`);
+      const peaks = ['pop', 'backroll', 'melon', 'cutHeel'].map(m => [m, over(m)]); { poseRider('cruise'); bail('hem'); let m = 0; for (let i = 0; i < 90; i++) { tick(1 / 60); m = Math.max(m, size()); } peaks.push(['a fall', m]); resetRider(); }
+      row('a hem never moves more than 2 cm', peaks.every(([, m]) => m <= 0.02 + 1e-6), peaks.map(([n, m]) => `${n} ${(m * 1000).toFixed(1)} mm`).join(', '));
+      const held = ['pop', 'backroll', 'melon', 'cutHeel'].map(m => { const S = poseRider(m), all = []; while (S.step()) all.push(size()); return [m, all.filter(x => x > 0.0199).length / all.length, all.sort((x, y) => x - y)[all.length >> 1]]; });
+      row('a hem swings, and is seldom held at its limit', held.every(([, at, mid]) => at < 0.1 && mid < 0.012), held.map(([n, at, mid]) => `${n} ${(at * 100).toFixed(0)}% of frames at the limit, ${(mid * 1000).toFixed(1)} mm in the middle`).join('; '));
+      { // a pause: the hems hold, and riding on does not throw them
+        const was = paused, ride = n => { poseRider('cruise'); for (let i = 0; i < 180; i++) tick(1 / 60); const x0 = Array.from(HEM.x), out = []; let held = 0;
+          paused = true; for (let i = 0; i < n; i++) { tick(1 / 60); held = Math.max(held, ...x0.map((x, k) => Math.abs(HEM.x[k] - x))); }   // eslint-disable-line no-global-assign
+          paused = was; for (let i = 0; i < 20; i++) { tick(1 / 60); out.push(...HEM.x); } return { held, out }; };   // eslint-disable-line no-global-assign
+        const straight = ride(0), again = ride(0), broken = ride(600), gap = (a, b) => Math.max(...a.out.map((x, i) => Math.abs(x - b.out[i]))); resetRider();
+        row('a pause holds the hems, and riding on does not throw them', broken.held === 0 && gap(straight, broken) < 0.002, `${(broken.held * 1000).toFixed(2)} mm in 10 s of pause; the third of a second after is ${(gap(straight, broken) * 1000).toFixed(2)} mm from the same ride with no pause (two of those differ by ${(gap(straight, again) * 1000).toFixed(2)})`);
+        // another body put on in the pause: it does not take the last one's place for a change of speed
+        poseRider('cruise'); for (let i = 0; i < 60; i++) tick(1 / 60); paused = true; await lookWear(Object.assign({}, DEF, { body: 'b' })); for (let i = 0; i < 5; i++) tick(1 / 60); paused = was; tick(1 / 60);   // eslint-disable-line no-global-assign
+        const first = size(); await lookWear(Object.assign({}, DEF, { top: 'tee' })); resetRider();
+        row('a body changed in a pause starts with its hems still', first === 0, `${(first * 1000).toFixed(2)} mm on the first frame`); }
+      const legs = [];
+      for (const b of ['a', 'b']) { await lookWear(Object.assign({}, DEF, { body: b })); const at0 = pokeRest(); let live = 0, all = 0;
+        for (const [n, move] of [['a cut', 'cutHeel'], ['a grab', 'melon'], ['a fall', null]]) { let most = 0, S = poseRider(move || 'cruise'); if (!move) { while (S.n < 60 && S.step()); bail('hem'); }
+          for (let i = 0; i < 400; i++) { if (move ? !S.step() : i > 60) break; if (move && size() < 0.007) continue; if (i % 4) continue; all++; most = Math.max(most, pokeNow('shorts', at0).pokes); if (size() > 0.004) live++; } legs.push([`${b.toUpperCase()} ${n}`, most]); resetRider(); }
+        legs.live = (legs.live || 0) + live; legs.all = (legs.all || 0) + all; }
+      row('no thigh comes through the shorts in a cut, a grab or a fall', legs.every(([, m]) => m <= 8) && legs.live > 10, `${legs.map(([n, m]) => `${n} ${m}`).join(', ')} (${legs.live} of ${legs.all} frames with a hem swinging)`);
+      await lookWear(DEF); setQuality(0); const low = over('cutHeel'); setQuality(1); HEM.on = 0; const still = over('cutHeel'); HEM.on = on0; const should = SHAKE;
+      row('low quality and reduced motion hold the hems still', low === 0 && still === 0 && (on0 === null || on0 === should), `low ${low}, reduced motion ${still}; the switch follows the system's setting: ${on0 === null || on0 === should}`);
+      row("the crew's hems stay still", CREW.every(F => F.mesh.tee.material.userData.hem === false && F.mesh.shorts.material.userData.hem === false) && LOOKP.shorts.material.userData.hem === true, 'theirs do not follow the rider');
+      setQuality(q0); qualityAuto = a0; resetRider();   // eslint-disable-line no-global-assign
     }
     // ---- no skin through any top, on either body, in four poses ----
     {
@@ -3391,6 +3533,7 @@ export async function checkRider() {
           out[`${b}/${pn}`] = { worst, line: line.join(', '), at: f.at, under: ['vest', 'tee', 'wetsuit', 'hoodie'].map(t => rest[t].n).join('/'), gaps };
           // a handful of isolated vertices (armpit and neck rims, hidden under the cloth in the stills) is the bar; the slight count is reported, not judged
           row(`no skin through any top on body ${b.toUpperCase()}, ${pn}`, worst <= 8, `${line.join(', ')} skin vertices through (of ${out[`${b}/${pn}`].under} under vest/tee/wetsuit/hoodie; frame ${f.at}; ${gaps} lost their garment)`);
+          const sh = pokeNow('shorts', rest); row(`no skin through the shorts on body ${b.toUpperCase()}, ${pn}`, sh.pokes <= 8, `${sh.pokes}${sh.pokes ? ` (${sh.max} mm)` : ''} +${sh.slight - sh.pokes} slight of ${sh.under}; ${sh.gaps} lost the shorts`);
         }
       }
       resetRider(); boatZ = keep.bz; simTime = keep.st; await lookWear(DEF);
@@ -3399,15 +3542,15 @@ export async function checkRider() {
     {
       const W = innerWidth, H = innerHeight, size = `${W}x${H}`, wait = ms => new Promise(r => setTimeout(r, ms)), rEl = document.getElementById('rider');
       const keyU = t => window.dispatchEvent(new KeyboardEvent(t, { code: 'KeyU', key: 'u', bubbles: true, cancelable: true }));
-      const quiet = async () => { if (rEl.open) rEl.close(); await wait(30); };
+      const quiet = async () => { if (rEl.open) rEl.close(); await closed(rEl); };
       const still = (n = 30) => { const t0 = simTime, z0 = R.pos.z, sc = SESSION.score; for (let i = 0; i < n; i++) tick(1 / 60); return simTime === t0 && R.pos.z === z0 && SESSION.score === sc; };
       await quiet(); resetRider(); for (let i = 0; i < 30; i++) tick(1 / 60);
       const mode0 = cam.mode;
       // opens and shuts: the HUD button, the U key, the D-pad down (both control schemes), and the close button, U, and the pad's B
       keyU('keydown'); keyU('keyup'); const byKey = rEl.open && paused && RIDER_CAM.on, keyStill = still();
-      keyU('keydown'); keyU('keyup'); await wait(30); const keyShut = !rEl.open && !paused && !RIDER_CAM.on && cam.mode === mode0;
+      keyU('keydown'); keyU('keyup'); const keyShut = await closed(rEl) && !RIDER_CAM.on && cam.mode === mode0;
       document.getElementById('rider-open').click(); const byBtn = rEl.open && paused, btnStill = still();
-      rEl.querySelector('[data-act=close]').click(); await wait(30); const btnShut = !rEl.open && !paused;
+      rEl.querySelector('[data-act=close]').click(); const btnShut = await closed(rEl);
       const pad = { connected: true, id: 'probe pad', index: 0, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
       const press = (i, on) => { pad.buttons[i].pressed = pad.buttons[i].touched = !!on; pad.buttons[i].value = on ? 1 : 0; };
       const scheme0 = scheme, byPad = {}, padShut = {};
@@ -3417,7 +3560,7 @@ export async function checkRider() {
           scheme = sch;   // eslint-disable-line no-global-assign
           press(13, true); for (let i = 0; i < 3; i++) tick(1 / 60); byPad[sch] = rEl.open && paused; press(13, false);
           for (let i = 0; i < 2; i++) { riderPad(); await wait(20); }   // the sheet's own poll sees every button up...
-          press(1, true); riderPad(); await wait(30); padShut[sch] = !rEl.open && !paused; press(1, false);   // ...and then B
+          press(1, true); riderPad(); padShut[sch] = await closed(rEl); press(1, false);   // ...and then B
           await quiet(); for (let i = 0; i < 3; i++) tick(1 / 60);
         }
       } finally { delete navigator.getGamepads; scheme = scheme0; }   // eslint-disable-line no-global-assign
@@ -3525,20 +3668,24 @@ export async function checkClips() {
   const ok = () => { for (const k in keys) keys[k] = false; };
   try {
     // ---- 30 s of riding through the real loop: the wake, a jump, the box, a fall, the boat coming round
-    const XO = 9, samples = [], live = { state: [], on: [] };
+    const XO = 9, samples = [], live = { state: [], on: [] }, qWas = quality;
+    if (!quality) quality = 1;   // eslint-disable-line no-global-assign -- low holds the hems still: they move while this is filmed, whatever this machine started on
     boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = true; parkTest([parkMake('box', XO, 40, 0)]);
-    const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)) }); };
+    const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)), hem: typeof HEM === 'undefined' ? null : Float64Array.from(HEM.x) }); };
     for (let i = 0; i < 90; i++) tick(1 / 60);
     { const T0 = window.tick; let air = 0; window.tick = dt => { T0(dt); if (R.state === 'air' && ++air % 8 === 0) mark('jump', 3); }; try { jump(1, 4); } finally { window.tick = T0; } }
     boatZ = 40 - PYLON_Z + 8 - 6.5; R.pos.set(XO, 0, 40 - 6.5); R.vel.set(0, 0, BOAT_SPEED); R.vySurf = 0; R.travelYaw = 0; R.state = 'riding';
     for (let i = 0; i < 160; i++) { tick(1 / 60); if (R.on >= 0) mark('feature', 3); }
     bail('Test fall'); for (let i = 0; i < 200; i++) { tick(1 / 60); if (i % 20 === 5) mark('fall', 4); }
+    quality = qWas;   // eslint-disable-line no-global-assign
     // fidelity: each pose recorded, then shown again, against the live one at the same moment
     if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
-    else { const here = new Float64Array(18), worst = {}; let all = 0;
+    else { const here = new Float64Array(18), worst = {}; let all = 0, hemOff = 0, hemLive = 0;
       replayOpen();
-      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
+      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++;
+        if (s.hem) for (let k = 0; k < 9; k++) { hemOff = Math.max(hemOff, Math.abs(HEM.x[k] - s.hem[k])); hemLive = Math.max(hemLive, Math.abs(s.hem[k])); } }
       replayClose(); res.fidelity = worst;
+      row('a replay swings the hems as they swung', hemLive > 0.002 && hemOff < 1e-4, `they were up to ${f2(hemLive * 1000)} mm over; the replay is ${f2(hemOff * 1000)} mm out at worst`);
       for (const tag of ['jump', 'feature', 'fall']) row(`a replayed pose matches the live one: ${tag}`, tag in worst && worst[tag] < SP.fid, tag in worst ? `${f2(worst[tag])} mm at worst (limit ${SP.fid} mm)` : 'no sample of it was still in the 20 s');
     }
     // ---- leaving a replay: the game exactly as it was, and the next two seconds the same as if it had never been opened
@@ -3550,6 +3697,7 @@ export async function checkClips() {
         for (const n of [rider, board, boardShow, handle, boat, camera, sun, sun.target, ...ropeSegs]) { v3(n.position); q4(n.quaternion); v3(n.scale); }
         for (const n in RIG.bones) { q4(RIG.bones[n].quaternion); v3(RIG.bones[n].position); v3(RIG.bones[n].scale); v3(RIG.wp[n]); q4(RIG.wq[n]); }
         for (const F of CREW) q4(F.bones.head.quaternion);
+        if (typeof HEM !== 'undefined') a.push(...HEM.x, ...HEM.v);
         v3(cam.pos); v3(cam.look); v3(cam.anc); q4(cam.q); a.push(cam.mode, cam.fov, cam.trauma, cam.side, cam.air, cam.bailK, cam.off, cam.dist, cam.h, cam.y, cam.bz, cam.free, cam.tilt, cam.blur, +cam.snap, +cam.hideHead, camera.fov, camera.near);
         if (!full) return a;
         let s1 = 0, s2 = 0; for (const A of [spray.aP0.array, spray.aV0.array, spray.aT.array]) for (let i = 0; i < A.length; i++) { s1 += A[i]; s2 += A[i] * ((i % 97) + 1); }
@@ -3680,8 +3828,9 @@ export async function checkClips() {
         const nav = Object.getOwnPropertyDescriptor(Navigator.prototype, 'share'), can = Object.getOwnPropertyDescriptor(Navigator.prototype, 'canShare'), sent = [];
         const putBack = () => { for (const k of ['share', 'canShare']) delete navigator[k]; };
         try {
-          putBack(); CLIP.last = r; clipPanel('x', '', 1, true);
-          row('with no sharing in the browser there is no Share button, and Save is there', CLIP_UI.share.hidden && !CLIP_UI.save.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}, Save ${CLIP_UI.save.hidden ? 'hidden' : 'shown'} (this browser: share ${typeof navigator.share})`);
+          putBack(); for (const k of ['share', 'canShare']) Object.defineProperty(navigator, k, { value: undefined, configurable: true });   // newer Chrome on a Mac can share: take that away
+          CLIP.last = r; clipPanel('x', '', 1, true);
+          row('with no sharing in the browser there is no Share button, and Save is there', CLIP_UI.share.hidden && !CLIP_UI.save.hidden, `Share ${CLIP_UI.share.hidden ? 'hidden' : 'shown'}, Save ${CLIP_UI.save.hidden ? 'hidden' : 'shown'} (this browser: share ${nav ? 'yes' : 'no'}, taken away for this)`); putBack();
           Object.defineProperty(navigator, 'canShare', { configurable: true, value: d => !!(d && d.files && d.files.length && d.files[0].type === 'video/mp4') });
           Object.defineProperty(navigator, 'share', { configurable: true, value: async d => { sent.push(d); } });
           clipPanel('x', '', 1, true); const shown = !CLIP_UI.share.hidden, did = await clipShare();

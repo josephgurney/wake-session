@@ -13,7 +13,7 @@ const REPLAY={ rec:true, on:false, n:0, head:0, rt:0, t0:0, t1:0, cut:false, bad
   t:0, playing:false, speed:1, cam:-1, a:0, b:0, ready:false };
 // one frame of what the rider is: the vectors above, the rider's, board's and handle's place, every bone's turn, the crew's heads
 const RPB={ holder:null, ncrew:-1, FS:0, F:null, T:null, ST:null, BZ:null, SC:null, D:null, acc:0,
-  bones:[], pi:[], wq:[], wp:[], root:null, head:null, crew:[], J:[], nodes:[], nB:0, nJ:0, nC:0, oQ:0, oS:0, oJ:0, oN:0, oB:0, oRoot:0, oHead:0, oC:0 };
+  bones:[], pi:[], wq:[], wp:[], root:null, head:null, crew:[], J:[], nodes:[], nB:0, nJ:0, nC:0, oQ:0, oS:0, oJ:0, oN:0, oB:0, oRoot:0, oHead:0, oC:0, oH:0 };
 // the spray: one launch each, packed (a drop's position to the float, its speed to 5 mm/s, its life and size to a hundredth)
 const RPE={ h:0, n:0, P:new Float32Array(RP_EMIT*3), V:new Int16Array(RP_EMIT*3), T:new Float64Array(RP_EMIT), L:new Uint8Array(RP_EMIT), S:new Uint16Array(RP_EMIT), K:new Uint8Array(RP_EMIT) };
 // the foam: where and when each patch was dropped
@@ -36,7 +36,7 @@ function replayLayout(){
   P.nodes.push(rider,board,boardShow,handle);
   P.nB=P.bones.length; P.nJ=P.J.length; P.nC=P.crew.length;
   P.oQ=6+RPK.length+1; P.oS=P.oQ+8; P.oJ=P.oS+4; P.oN=P.oJ+3*P.nJ; P.oB=P.oN+7*P.nodes.length; P.oRoot=P.oB+4*P.nB; P.oHead=P.oRoot+3; P.oC=P.oHead+1;
-  const FS=P.oC+4*P.nC;
+  P.oH=P.oC+4*P.nC; const FS=P.oH+9;   // the hems last: nine numbers (HEM.x, js/08-rider.js)
   if(FS!==P.FS||!P.F){ P.FS=FS; P.F=new Float32Array(RP_CAP*FS); P.T=new Float64Array(RP_CAP); P.ST=new Float64Array(RP_CAP); P.BZ=new Float64Array(RP_CAP); P.SC=new Float64Array(RP_CAP); P.D=new Uint8Array(RP_CAP); }
   P.holder=RIG.holder; P.ncrew=CREW.length; RPS.snap=null; replayClear();
 }
@@ -73,6 +73,7 @@ function replayRecord(dt){
   for(let i=0;i<P.nB;i++){ rpQ(F,o,P.bones[i].quaternion); o+=4; }
   rpV(F,o,P.root.position); o+=3; F[o++]=P.head.scale.x;
   for(let i=0;i<P.nC;i++){ rpQ(F,o,P.crew[i].quaternion); o+=4; }
+  for(let i=0;i<9;i++)F[o++]=HEM.x[i];
   P.T[slot]=REPLAY.rt; P.ST[slot]=simTime; P.BZ[slot]=boatZ; P.SC[slot]=spray.clock; P.D[slot]=disc;
   REPLAY.t0=P.T[REPLAY.head]; REPLAY.t1=REPLAY.rt;
 }
@@ -132,6 +133,8 @@ function replayPose(t){
   for(let i=0;i<P.nB;i++){ const o=P.oB+4*i; rpLq(F,oa+o,ob+o,k,P.bones[i].quaternion); }
   rpLv(F,oa+P.oRoot,ob+P.oRoot,k,P.root.position);
   for(let i=0;i<P.nC;i++){ const o=P.oC+4*i; rpLq(F,oa+o,ob+o,k,P.crew[i].quaternion); }
+  for(let i=0;i<9;i++)HEM.x[i]=rpL(F,oa,ob,P.oH+i,k);
+  hemShow();
   simTime=P.ST[a]+(P.ST[b]-P.ST[a])*k; boatZ=P.BZ[a]+(P.BZ[b]-P.BZ[a])*k;
   boat.position.set(0,0.02+0.03*Math.sin(simTime*2.1),boatZ);
   boat.rotation.set(-2.5*DEG+0.4*DEG*Math.sin(simTime*1.7),0,1.2*DEG*Math.sin(simTime*1.3));
@@ -207,6 +210,7 @@ function rpSnapshot(){
   S.vn=o; S.mode=cam.mode; S.snapFlag=cam.snap; S.hide=cam.hideHead; S.cfov=camera.fov; S.cnear=camera.near; S.paused=paused;
   // R.quat, R.baseQuat and the joints
   S.rq=S.rq||new Float64Array(8+3*P.nJ); R.quat.toArray(S.rq,0); R.baseQuat.toArray(S.rq,4); for(let i=0;i<P.nJ;i++)P.J[i].toArray(S.rq,8+3*i);
+  S.hem=S.hem||new Float32Array(9); S.hem.set(HEM.x);
   // the spray ring and the foam
   const sz=spray.n; if(!S.sp||S.sp.length!==sz*3){ S.sp=new Float32Array(sz*3); S.sv=new Float32Array(sz*3); S.st=new Float32Array(sz*4); }
   S.sp.set(spray.aP0.array); S.sv.set(spray.aV0.array); S.st.set(spray.aT.array); S.i=spray.i; S.dn=spray.dn; S.d0=spray.d0; S.clock=spray.clock; S.size=spray.size;
@@ -226,6 +230,7 @@ function rpRestore(){
   for(let i=0;i<RP_CAMKEYS.length;i++)cam[RP_CAMKEYS[i]]=v[o++];
   cam.mode=S.mode; cam.snap=S.snapFlag; cam.hideHead=S.hide; camera.fov=S.cfov; camera.near=S.cnear; camera.updateProjectionMatrix();
   R.quat.fromArray(S.rq,0); R.baseQuat.fromArray(S.rq,4); for(let i=0;i<P.nJ;i++)P.J[i].fromArray(S.rq,8+3*i);
+  HEM.x.set(S.hem); hemShow();
   spray.aP0.array.set(S.sp); spray.aV0.array.set(S.sv); spray.aT.array.set(S.st); spray.clock=S.clock; spray.dn=spray.size; spray.d0=0; spray.update(0); spray.i=S.i; spray.dn=0; spray.d0=S.d0;
   for(let i=0;i<FOAM_N;i++){ const f=foamData[i]; f.x=S.fd[i*5]; f.z=S.fd[i*5+1]; f.t=S.fd[i*5+2]; f.s=S.fd[i*5+3]; f.yaw=S.fd[i*5+4]; }
   foam.instanceMatrix.array.set(S.fm); foam.instanceMatrix.needsUpdate=true; if(foam.instanceColor){ foam.instanceColor.array.set(S.fc); foam.instanceColor.needsUpdate=true; }

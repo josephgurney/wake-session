@@ -16,7 +16,7 @@ then visit http://localhost:8000/.
 
 Keyboard, gamepad or touch. Sound and music start on the first input. On a phone, landscape works best.
 
-The version sits small in the top-right corner of the start card (`v0.17.3` at the moment, the `.ver` line in `index.html`). It goes up with every change that lands on main, so if the corner shows an older number than main, the browser is still holding an old copy: reload, or clear the cache. The loader puts the same number on the address of each game script (`js/01-core.js?v=v0.9.0`), so a new release never runs with a stale part from a cache.
+The version sits small in the top-right corner of the start card (`v0.18.0` at the moment, the `.ver` line in `index.html`). It goes up with every change that lands on main, so if the corner shows an older number than main, the browser is still holding an old copy: reload, or clear the cache. The loader puts the same number on the address of each game script (`js/01-core.js?v=v0.9.0`), so a new release never runs with a stale part from a cache.
 
 ## Controls
 
@@ -96,17 +96,27 @@ On a phone (or any window under 540 px tall or 640 px wide) the HUD goes compact
 
 ## The rider model
 
-Both riders use the MakeHuman base body (CC0) and MPFB2's 53-bone game skeleton. The v0.17.1 update gives them a lower stance, a two-handed grip with opposing thumbs, shaded facial features, a vented helmet, a panelled impact vest and strapped boots with flat soles. The Lobster print is mapped onto the tops before the skeleton moves, so it follows the cloth. The boat crew use the same wardrobe.
+Both riders use the MakeHuman base body (CC0) and MPFB2's 53-bone game skeleton. They ride low with two hands on the handle, in a vented helmet, an impact vest built from foam blocks and strapped boots with flat soles. v0.18 gives them painted skin (brows, lips, stubble on body A, pores up close) and clothes that hang off the body, with folds, a knit, woven or neoprene surface, and hems that swing. The Lobster print is mapped onto the tops before the skeleton moves, so it follows the cloth. The boat crew use the same wardrobe.
 
-[Compare the original and updated models](docs/rider-comparison.png) in a software render with neutral lighting and a simplified board. The game adds material effects, shadows and sharper panel seams.
+[Compare the original and updated models](docs/rider-comparison.png) in the game itself, on medium quality: v0.17.3 on the left, v0.18.0 on the right.
 
-`tools/build_rider.py` fits the skeleton and clothing to each body and writes a GLB and a compressed JavaScript copy for loading straight from disk. To rebuild both bodies with Python and NumPy, run the following commands.
+`tools/build_rider.py` fits the skeleton and clothing to each body and writes a GLB and a compressed JavaScript copy for loading straight from disk. `tools/rider_textures.py` paints the skin, folds and fabrics onto the same bodies and writes `assets/rider-tex.js`. To rebuild the lot with [uv](https://docs.astral.sh/uv/), which fetches Python, NumPy and Pillow itself, run the following commands. The clothes and the paint share one layout, so rebuild both together.
 
 ```bash
-git clone --depth 1 https://github.com/makehumancommunity/mpfb2 ../mpfb2
-python tools/build_rider.py --mpfb ../mpfb2
-python tools/build_rider.py --mpfb ../mpfb2 --body B
+git clone --filter=blob:none https://github.com/makehumancommunity/mpfb2 ../mpfb2
+git -C ../mpfb2 checkout 33c2ef9af463d4e3c245026dfb5e27902584102c
+uv run --no-project --with numpy==2.3.5 --with pillow==12.0.0 python tools/build_rider.py --mpfb ../mpfb2
+uv run --no-project --with numpy==2.3.5 --with pillow==12.0.0 python tools/build_rider.py --mpfb ../mpfb2 --body B
+uv run --no-project --with numpy==2.3.5 --with pillow==12.0.0 python tools/rider_textures.py --mpfb ../mpfb2
 ```
+
+`tools/test_rider_build.py` checks the bodies, the clothes and the paint (same options, no output). `checkRider` in the bench checks them in the game.
+
+### Skin, cloth and hems (v0.18)
+
+`js/08a-rider-tex.js` loads the painted images once the game is ready, so they never hold up the start. Until then each material reads a one-pixel stand-in, and when the images arrive only the texture changes: no shader is compiled. High reads the images at full size and medium at half; low keeps the skin and drops the fine relief.
+
+The hems of the shorts, tee and hoodie are three damped springs, one for the trunk and one for each leg (`HEM` and `hemStep` in `js/08-rider.js`). A change of speed throws them and the wind leans on them, never more than 2 cm. `HEM_PULL` and `HEM_WIND` set how much. They hold still on low quality and when the system asks for reduced motion, and a replay swings them as they swung.
 
 Body shape (gender, age, muscle, weight, height, proportions) and outfit colours are constants at the top of the script. In the game, the pose solver works out where the hips, chest, hands, feet and gaze should be, and `driveRig()` turns that into bone rotations, re-solving arms and legs on the model's own bone lengths so the hands stay on the handle and the boots on the board. If the model can't load, the game falls back to the primitive rider.
 
@@ -124,7 +134,7 @@ Press **U**, the Rider button beside Tricks, D-pad down, or "Change your rider" 
 
 The look is saved as ids in `localStorage` key `tyc-rider`, so a bad or old value falls back field by field. The default keeps the red vest, white helmet and pink shades. Code: `js/18-rider-look.js` (the tables, `LOOK`, `lookApply`, `lookWear`, save and load, the boards, the sheet); `js/08-rider.js` loads the parts; `js/13-camera.js` has `RIDER_CAM`.
 
-How it is built: `tools/build_rider.py` now writes each garment and head piece as its own skinned mesh in the same GLB, and `--body B` writes `assets/rider-b.glb` and `assets/rider-b.js`. Body B is only fetched when someone picks it. Garment colours ride in the vertex colours (RGB is the shade, alpha is how much of the second colour) and a small shader patch tints them from two shared uniforms, so a colour change makes no new materials and no garbage. Skin colour multiplies the skin material. Body A retains its bone lengths and foot measurements. The default look draws 39,304 triangles with the new glasses. `checkRider` checks model size, triangle counts, swatches, random looks, saving, the rider screen and clothing fit in four poses.
+How it is built: `tools/build_rider.py` now writes each garment and head piece as its own skinned mesh in the same GLB, and `--body B` writes `assets/rider-b.glb` and `assets/rider-b.js`. Body B is only fetched when someone picks it. Garment colours ride in the vertex colours (RGB is the shade, alpha is how much of the second colour) and a small shader patch tints them from two shared uniforms, so a colour change makes no new materials and no garbage. Skin colour multiplies the skin material. Body A retains its bone lengths and foot measurements. The default look draws 45,852 triangles. `checkRider` checks model size, triangle counts, swatches, random looks, saving, the rider screen and clothing fit in four poses.
 
 Long hair and the hood ship **rigid**: they are skinned to the head, neck and spine and move with them, with no sprung bones. Sprung bones were left out rather than shipped half right.
 
@@ -164,6 +174,8 @@ Look and feel lives in a few places: the light itself (sun direction, colour and
 ```bash
 node tools/check.mjs                         # three.js from jsDelivr, as the page loads it
 node tools/check.mjs --three path/to/three   # offline: an unpacked three.js package of the same version
+node tools/check.mjs --only 'checkRider|checkPose'    # just those; several of these can run side by side
+node tools/check.mjs --channel chrome         # in Google Chrome: checkClips needs its H.264
 node tools/check.mjs --json out.json --stills shots/   # raw results, and each camera's view and the overhead as PNGs
 ```
 
@@ -180,7 +192,8 @@ node tools/check.mjs --json out.json --stills shots/   # raw results, and each c
 | `js/05-water.js` | planar reflection, the water shader and meshes, quality tiers |
 | `js/06-shore.js` | shoreline, trees, far hills, props on the banks |
 | `js/07-boat.js` | materials, the boat, its livery, the crew |
-| `js/08-rider.js` | the board, the rider's pose solver and grabs, the skinned rider model |
+| `js/08a-rider-tex.js` | the rider's painted skin and cloth: loading, stand-ins, the shader that reads them |
+| `js/08-rider.js` | the board, the rider's pose solver and grabs, the skinned rider model, the swinging hems |
 | `js/09-ragdoll.js` | the ragdoll a bail hands the rider to |
 | `js/10-particles.js` | GPU spray and the board's foam |
 | `js/11-game.js` | game state: rope, riding, takeoff, air, the raley, landing, bails, scoring, the trick book (`BOOK`), lines, goals |
@@ -201,7 +214,7 @@ One trap worth knowing about: never zero out a shader term by multiplying by `st
 
 ## Credits
 
-Rider body, skeleton and skin weights: the MakeHuman base mesh and MPFB2 game-engine rig, released as CC0 by the MakeHuman team (Data Collection AB, Joel Palmius, Jonas Hauquier).
+Rider body, skeleton and skin weights: the MakeHuman base mesh and MPFB2 game-engine rig, released as CC0 by the MakeHuman team (Data Collection AB, Joel Palmius, Jonas Hauquier). The skin, fold and fabric images are painted by this repo's own `tools/rider_textures.py`.
 
 The foam pattern, the sun's glints and the breeze are adapted from open-water (Leonxlnx) and Tidewater (DRG Software Solutions LLC), both MIT licensed. Their notices are in `THIRD-PARTY.md`.
 
