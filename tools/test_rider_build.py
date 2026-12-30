@@ -257,6 +257,45 @@ def points_outside(which, inner, outer, lo, hi):
     return int((((p - face[k]) * way[k]).sum(1) > 0.002).sum())
 
 
+class Textures(unittest.TestCase):
+    """The painted images (tools/rider_textures.py)."""
+    @classmethod
+    def setUpClass(cls):
+        import rider_textures as rt
+        cls.rt = rt
+        cls.images = rt.paint_all(MPFB)
+
+    def test_atlas_interpolates(self):
+        uv = np.array([[[.1, .1], [.9, .1], [.1, .9]]])
+        image, covered = self.rt.atlas(64, uv, np.array([[0, 1, 2]]), np.array([[0.], [1.], [1.]]))
+        at = int((1.1 / 3) * 64)
+        self.assertTrue(covered[at, at])
+        self.assertAlmostEqual(image[at, at, 0], 2 / 3, delta=0.02)
+        self.assertFalse(covered[60, 60])
+
+    def test_no_seam_shows(self):
+        """The colour is the same on both sides of every cut in the atlas."""
+        uv, faces = self.rt.body_atlas(MPFB)
+        self.assertLess(self.rt.seam_steps(self.images["skinC"], uv, faces).max(), 4)  # of 255
+
+    def test_tiles_wrap(self):
+        for name in ("fabric", "pore"):
+            a = np.asarray(self.images[name]).astype(float)
+            for t in (a, a.transpose(1, 0, 2)):
+                inner = np.abs(np.diff(t, axis=0)).mean()
+                self.assertLess(np.abs(t[0] - t[-1]).mean(), 1.5 * inner, name)
+
+    def test_the_layout(self):
+        self.assertEqual({k: v.size for k, v in self.images.items()},
+                         {"skinC": (1024, 1024), "skinN": (1024, 1024), "skinM": (1024, 1024), "fold": (1024, 1024), "fabric": (256, 256), "pore": (256, 256)})
+
+    def test_size_and_repeatability(self):
+        js = self.rt.js_text(self.images)
+        self.assertLessEqual(len(js), 1_000_000)
+        self.assertEqual(js, self.rt.js_text(self.rt.paint_all(MPFB)))
+        self.assertEqual(js, (br.ROOT / "assets" / "rider-tex.js").read_text(), "assets/rider-tex.js is not what the tool writes: run it again")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--mpfb", required=True)

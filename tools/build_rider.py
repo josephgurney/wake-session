@@ -366,8 +366,9 @@ def box(centre, ax, ay, half):
     return np.array(pos), np.array(nrm), np.array(tris)
 
 
-def complexion(pos, normal, eye, head, which):
-    """Paint in bind space, relative to each face. Skin swatches scale the result together."""
+def complexion(pos, normal, eye, head, which, features=True):
+    """Paint in bind space, relative to each face. Skin swatches scale the result together. features: the beard, lips and
+    brows too (tools/rider_textures.py paints its own, finer)."""
     x, y, z = pos.T
     u, v = np.abs(x), y - eye[1]
     def spot(cx, cy, sx, sy):
@@ -387,6 +388,8 @@ def complexion(pos, normal, eye, head, which):
     shade -= 0.25 * np.exp(-((y - head["calf_l"][1] - 0.06) / 0.04)**2)
     shade -= 0.31 * np.exp(-((y - 0.23) / 0.038)**2)
     col *= shade[:, None]
+    if not features:
+        return col * (0.91 + 0.09*normal[:, 1:2])
     # A cool five o'clock shadow, tapering down from the sideburns.
     if which == 'A':
         beard = smoothstep(-0.042 + 0.45*u, -0.077 + 0.45*u, v) * smoothstep(-0.131, -0.108, v)
@@ -660,12 +663,12 @@ def lobster_eyewear(add, eye, ear, joint, bones, style):
     return uv
 
 
-def base_body(mpfb, which="A"):
+def base_body(mpfb, which="A", **macro):
     """The bare body at rest, in metres with its soles on the ground, before any part of it is hidden: every vertex of the
-    base mesh, the body's own quads and their corners in the texture atlas, then all the quads and their group names."""
+    base mesh, the body's own quads and their corners in the texture atlas, then all the quads and their group names. macro: sliders to change."""
     data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
     V, quads, fgroup, atlas, uv_quads = load_obj(data / "3dobjs" / "base.obj")
-    for name, w in macro_targets(data, BODIES[which]):
+    for name, w in macro_targets(data, dict(BODIES[which], **macro)):
         idx, off = load_target(data, name)
         if len(idx):  # the all-average target is empty: it moves nothing
             V[idx] += w * off
@@ -678,13 +681,8 @@ def base_body(mpfb, which="A"):
     return P, body_q, body_uv, quads, fgroup
 
 
-def build(mpfb, which="A"):
-    fit = FITS[which]
-    VEST_FIT = fit["vest"]
-    data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
-    P, body_q, body_uv, quads, fgroup = base_body(mpfb, which)
-    body_v = np.unique(body_q)
-
+def skeleton(data, P, quads, fgroup):
+    """The rig on this body: its bones (parents first), their definitions, where each starts, and the vertices of each group."""
     # joints: centre of each helper cube, or the mean of listed vertices
     gverts = collections.defaultdict(set)
     for f, g in zip(quads, fgroup):
@@ -711,6 +709,17 @@ def build(mpfb, which="A"):
     for b in sorted(rig):
         visit(b)
     head = {b: joint(rig[b]["head"]) for b in order}
+    return order, rig, head, gverts
+
+
+def build(mpfb, which="A"):
+    fit = FITS[which]
+    VEST_FIT = fit["vest"]
+    data = pathlib.Path(mpfb) / "src" / "mpfb" / "data"
+    P, body_q, body_uv, quads, fgroup = base_body(mpfb, which)
+    body_v = np.unique(body_q)
+
+    order, rig, head, gverts = skeleton(data, P, quads, fgroup)
     bix = {b: i for i, b in enumerate(order)}
 
     # skin weights: per vertex, by bone
