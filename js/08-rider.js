@@ -895,7 +895,52 @@ function riderMaterial(o,neckY,{wet=true,print=true,printDrop=0,stubble=0,relief
   if(spec.wet&&wet){ m.userData.dry={roughness:m.roughness,clearcoat:m.clearcoat,sheen:m.sheen}; m.userData.wet=spec.wet; RIG.wetMats.push(m); }
   if(typeof RL_TINTED!=='undefined'&&RL_TINTED.has(src.name))lookTintMat(m,neckY??(RIG.body==='b'?1.397:1.488),{print,printDrop}); // its colours are the rider's choice
   if(RTEX_KIND[src.name])rtexBind(m,RTEX_KIND[src.name],{stubble,relief}); // its painted images (js/08a-rider-tex.js)
+  if(o.geometry.attributes.uv1)hemBind(m,wet);
   o.material=m; src.dispose();
+}
+// ---------- hems: the edge of the cloth swings, shorts at each leg and a tee or a hoodie at the waist ----------
+// Three damped springs, one for the trunk and one for each leg. What the hips or a knee does, the cloth does late: a change
+// of speed throws the hem the other way, and air faster or slower than a steady ride's leans on it. x is how far each hem
+// is over (m) and v how fast it goes, both in its bone's own rest frame, trunk, left, right; weights are in the model (uv1:
+// how much, and whose; hem_weights in tools/build_rider.py). on: 1, or 0 to hold them still under prefers-reduced-motion
+// (set from SHAKE on the first frame, as LOOSE.idle is). A replay writes x and nothing else (js/19-replay.js).
+const HEM={ x:new Float32Array(9), v:new Float32Array(9), p:new Float64Array(9), s:new Float64Array(9), init:false, fresh:0, on:null };
+const HEM_MAX=0.02, HEM_W=2*Math.PI*2.1, HEM_Z=0.32, HEM_PULL=0.08, HEM_WIND=0.18, HEM_KICK=0.5; // the most a hem goes (m); its swing (rad/s) and damping; how much of a change of speed it takes; the lean for each m/s of extra wind (m/s2); the most one frame can throw it (m/s)
+const HEM_IN=0.9;   // cloth going inwards meets the leg: this much of that part of a swing is lost
+const uHem={value:[V3(),V3(),V3()]}, HEM_STILL={value:[V3(),V3(),V3()]}, HEM_BONES=['pelvis','calf_l','calf_r'], HEM_FRAME=['pelvis','thigh_l','thigh_r'];
+const _hemQ=new THREE.Quaternion(), _hemP=V3(), _hemD=V3(), _hemW=V3();
+function hemShow(){ for(let i=0;i<3;i++)uHem.value[i].set(HEM.x[i*3],HEM.x[i*3+1],HEM.x[i*3+2]); }
+function hemStep(dt,snap){
+  const H=HEM; if(H.on===null)H.on=SHAKE;
+  const still=!H.on||quality===0||!RIG.ready; if(!H.init)snap=true;
+  if(dt<=0)return;
+  const n=Math.max(1,Math.ceil(dt*120)), h=dt/n;
+  for(let i=0;i<3;i++){ const o=i*3;
+    // the bone in the world, and how much its speed changed
+    _hemP.copy(RIG.wp[HEM_BONES[i]]).applyQuaternion(RIG.holder.quaternion).applyQuaternion(rider.quaternion).add(rider.position);
+    let vx=(_hemP.x-H.p[o])/dt, vy=(_hemP.y-H.p[o+1])/dt, vz=(_hemP.z-H.p[o+2])/dt; H.p[o]=_hemP.x; H.p[o+1]=_hemP.y; H.p[o+2]=_hemP.z;
+    if(vx*vx+vy*vy+vz*vz>3600)snap=true;   // it was put somewhere else
+    _hemD.set(vx-H.s[o],vy-H.s[o+1],vz-H.s[o+2]); H.s[o]=vx; H.s[o+1]=vy; H.s[o+2]=vz;
+    if(snap||still||H.fresh>0){ H.x[o]=H.x[o+1]=H.x[o+2]=H.v[o]=H.v[o+1]=H.v[o+2]=0; continue; }
+    // world -> the bone's rest frame
+    _hemQ.copy(rider.quaternion).multiply(RIG.holder.quaternion).multiply(RIG.wq[HEM_FRAME[i]]).invert();
+    _hemD.multiplyScalar(-HEM_PULL).clampLength(0,HEM_KICK).applyQuaternion(_hemQ).divideScalar(n);
+    _hemW.set(R.vel.x,R.vel.y,R.vel.z-BOAT_SPEED).multiplyScalar(-HEM_WIND).applyQuaternion(_hemQ);
+    let x=H.x[o], y=H.x[o+1], z=H.x[o+2]; vx=H.v[o]; vy=H.v[o+1]; vz=H.v[o+2];
+    for(let k=0;k<n;k++){ const c=2*HEM_Z*HEM_W, w=HEM_W*HEM_W;
+      vx+=_hemD.x+(_hemW.x-w*x-c*vx)*h; vy+=_hemD.y+(_hemW.y-w*y-c*vy)*h; vz+=_hemD.z+(_hemW.z-w*z-c*vz)*h; x+=vx*h; y+=vy*h; z+=vz*h; }
+    const m=Math.sqrt(x*x+y*y+z*z); if(m>HEM_MAX){ const f=HEM_MAX/m; x*=f; y*=f; z*=f; vx*=0.5; vy*=0.5; vz*=0.5; }
+    H.x[o]=x; H.x[o+1]=y; H.x[o+2]=z; H.v[o]=vx; H.v[o+1]=vy; H.v[o+2]=vz;
+  }
+  H.fresh=snap?1:0; H.init=true; hemShow();   // the frame after a snap knows where the bones are, but not yet how fast they go
+}
+// the vertices, before the skeleton moves them; moving: false for the crew, whose hems hold still
+function hemBind(m,moving){
+  const first=m.onBeforeCompile, key=m.customProgramCacheKey(); m.userData.hem=moving;
+  m.onBeforeCompile=(sh,r)=>{ first.call(m,sh,r); sh.uniforms.uHem=moving?uHem:HEM_STILL;
+    sh.vertexShader='attribute vec2 uv1;\nuniform vec3 uHem[3];\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      { vec3 hem=uHem[int(uv1.y*2.0+0.5)]*uv1.x; transformed+=hem-normal*min(0.0,dot(hem,normal))*${HEM_IN.toFixed(2)}; }`); };
+  m.customProgramCacheKey=()=>'hem-'+key;
 }
 function wetRider(){
   for(const m of RIG.wetMats){ const d=m.userData.dry, w=m.userData.wet, k=R.wet; if(m.userData.uWet)m.userData.uWet.value=k;

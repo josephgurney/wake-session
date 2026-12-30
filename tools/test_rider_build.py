@@ -257,6 +257,25 @@ def points_outside(which, inner, outer, lo, hi):
     return int((((p - face[k]) * way[k]).sum(1) > 0.002).sum())
 
 
+class Hems(unittest.TestCase):
+    def test_hem_weights(self):
+        """The shorts' legs, the tee and the hoodie swing from the hem up; a ribbed hem and a waistband hold still."""
+        for which in "AB":
+            head, parts = BUILT[which][2], BUILT[which][3]
+            for mat in ("shorts", "tee", "hoodie"):
+                y, h = parts[mat][0][:, 1], br.hem_weights(mat, parts[mat][0], head)
+                self.assertEqual(h.shape, (len(y), 2))
+                self.assertTrue((h[y > head["spine_02"][1] + 0.05, 0] == 0).all(), mat)
+                self.assertGreater(h[:, 0].max(), 0.95, mat)
+            x, h = parts["shorts"][0], br.hem_weights("shorts", parts["shorts"][0], head)
+            self.assertEqual(set(np.unique(h[h[:, 0] > 0, 1])), {0.5, 1.0})
+            self.assertTrue((x[(h[:, 0] > 0) & (h[:, 1] == 0.5), 0] > 0).all())  # the left leg is the rig's left
+            self.assertTrue((h[x[:, 1] > head["thigh_l"][1], 0] == 0).all())
+            x, h = parts["hoodie"][0], br.hem_weights("hoodie", parts["hoodie"][0], head)
+            self.assertTrue((h[x[:, 1] < x[:, 1].min() + 0.03, 0] == 0).all())
+            self.assertIsNone(br.hem_weights("vest", parts["vest"][0], head))
+
+
 class Textures(unittest.TestCase):
     """The painted images (tools/rider_textures.py)."""
     @classmethod

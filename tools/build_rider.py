@@ -1522,6 +1522,22 @@ def build(mpfb, which="A"):
 
 
 # ------------------------------------------------------------------ glTF writer
+def hem_weights(mat, pos, head):
+    """How the cloth swings (js/08-rider.js, HEM), for the garments that hang: how far each vertex goes with its hem, 0 on
+    the body to 1 at the edge, and whose hem it is: 0 the trunk's, 0.5 the left leg's, 1 the right leg's. None: it does not."""
+    x, y = pos[:, 0], pos[:, 1]
+    low = y.min()
+    if mat == "shorts":
+        weight = smoothstep(head["thigh_l"][1] - 0.10, low + 0.02, y)
+        return np.column_stack([weight, np.where(x > 0, 0.5, 1.0)])
+    if mat not in ("tee", "hoodie"):
+        return None
+    trunk = smoothstep(0.30, 0.22, np.abs(x)) * smoothstep(head["spine_02"][1] + 0.04, low + (0.02 if mat == "tee" else 0.085), y)
+    if mat == "hoodie":  # its ribbed hem grips the hips: the fleece above it swings
+        trunk = trunk * smoothstep(low + 0.035, low + 0.085, y)
+    return np.column_stack([trunk, np.zeros(len(y))])
+
+
 def write_glb(path, order, rig, head, parts, extras, temple_uv):
     buf = bytearray()
     views, accessors = [], []
@@ -1592,6 +1608,9 @@ def write_glb(path, order, rig, head, parts, extras, temple_uv):
             prim["attributes"]["TEXCOORD_0"] = add(temple_uv[mat], 5126, "VEC2", 34962)
         elif uv is not None:
             prim["attributes"]["TEXCOORD_0"] = add(np.round(uv * 65535).astype(np.uint16), 5123, "VEC2", 34962, norm=True)
+        hem = hem_weights(mat, pos, head)
+        if hem is not None:
+            prim["attributes"]["TEXCOORD_1"] = add(np.pad(np.round(hem * 254), ((0, 0), (0, 2))).astype(np.uint8), 5121, "VEC2", 34962, norm=True, stride=4)
         meshes.append({"name": mat, "primitives": [prim]})
         nodes.append({"name": mat, "mesh": len(meshes) - 1, "skin": 0})
         nodes[0]["children"].append(len(nodes) - 1)

@@ -3213,7 +3213,7 @@ function riderRules(L) {
 const POKE_SEEN = 0.015, POKE_TOL = 0.0005, POKE_CELL = 0.05, POKE_REACH = 0.05;
 export function pokeSurface(mesh, posed) {   // the garment as triangles: positions (posed or at rest), which way is out, and a grid over them
   const g = mesh.geometry, pos = g.attributes.position, nrm = g.attributes.normal, ix = g.index.array, n = pos.count, P = new Float32Array(n * 3), v = new THREE.Vector3();
-  for (let i = 0; i < n; i++) { if (posed) mesh.getVertexPosition(i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
+  for (let i = 0; i < n; i++) { if (posed) hemVertex(mesh, i, v); else v.fromBufferAttribute(pos, i); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; }
   const T = ix.length / 3, out = new Int8Array(T), grid = new Map(), key = (i, j, k) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
   for (let t = 0; t < T; t++) {
     const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
@@ -3245,6 +3245,12 @@ export function pokeOver(S, x, y, z) {
   return best;
 }
 // skin vertices under each top and the shorts at rest, for the model on the rider now: name -> Uint8Array
+// a garment's vertex as the shader poses it: moved by its hem's swing (hemBind, js/08-rider.js, the same sum), then skinned
+export function hemVertex(mesh, i, v) {
+  const g = mesh.geometry, h = g.attributes.uv1; if (!h || typeof HEM === 'undefined' || !h.getX(i)) return mesh.getVertexPosition(i, v);
+  const k = Math.round(h.getY(i) * 2) * 3, N = g.attributes.normal, d = [HEM.x[k] * h.getX(i), HEM.x[k + 1] * h.getX(i), HEM.x[k + 2] * h.getX(i)], n = [N.getX(i), N.getY(i), N.getZ(i)], inn = Math.min(0, d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) * HEM_IN;
+  v.fromBufferAttribute(g.attributes.position, i); v.x += d[0] - n[0] * inn; v.y += d[1] - n[1] * inn; v.z += d[2] - n[2] * inn; return mesh.applyBoneTransform(i, v);
+}
 export function pokeRest() {
   const skin = LOOKP.skin, pos = skin.geometry.attributes.position, res = {};
   for (const top of ['vest', 'tee', 'wetsuit', 'hoodie', 'shorts']) {
@@ -3470,6 +3476,29 @@ export async function checkRider() {
       let tot = 0; for (const f of ['index.html', 'assets/rider.js', 'assets/lobster-wordmark.js', ...parts.map(p => `js/${p}.js`)]) tot += (await (await fetch('/' + f + '?' + Date.now())).arrayBuffer()).byteLength;
       row('the first load (the page, the scripts, the first body) grows at most 10% from v0.15', tot <= 2030568 * 1.1, `${kb(tot)} against ${kb(2030568)} (${((tot / 2030568 - 1) * 100).toFixed(1)}%)`);
     }
+    // ---- the hems swing: shorts, tee and hoodie ----
+    if (row('the hems can move', typeof HEM !== 'undefined' && !!LOOKP.shorts.geometry.attributes.uv1, 'HEM and hemStep (js/08-rider.js), a second set of coordinates on the shorts')) {
+      const q0 = quality, a0 = qualityAuto, on0 = HEM.on, size = () => { let m = 0; for (let k = 0; k < 9; k += 3) m = Math.max(m, Math.hypot(HEM.x[k], HEM.x[k + 1], HEM.x[k + 2])); return m; };
+      const over = move => { const S = poseRider(move); let m = 0; while (S.step()) m = Math.max(m, size()); return m; };
+      qualityAuto = false; setQuality(2); HEM.on = 1;   // eslint-disable-line no-global-assign
+      await lookWear(Object.assign({}, DEF, { top: 'tee' }));
+      const cut = over('cutHeel'); resetRider(); R.vel.set(0, 0, BOAT_SPEED); for (let i = 0; i < 120; i++) hemStep(1 / 60, false); const rest = size();
+      row('the hems move in a hard cut and settle when still', cut > 0.004 && rest < 0.0005, `${(cut * 1000).toFixed(1)} mm in the cut, ${(rest * 1000).toFixed(2)} mm two seconds after`);
+      const peaks = ['pop', 'backroll', 'melon', 'cutHeel'].map(m => [m, over(m)]); { poseRider('cruise'); bail('hem'); let m = 0; for (let i = 0; i < 90; i++) { tick(1 / 60); m = Math.max(m, size()); } peaks.push(['a fall', m]); resetRider(); }
+      row('a hem never moves more than 2 cm', peaks.every(([, m]) => m <= 0.02 + 1e-6), peaks.map(([n, m]) => `${n} ${(m * 1000).toFixed(1)} mm`).join(', '));
+      const held = ['pop', 'backroll', 'melon', 'cutHeel'].map(m => { const S = poseRider(m), all = []; while (S.step()) all.push(size()); return [m, all.filter(x => x > 0.0199).length / all.length, all.sort((x, y) => x - y)[all.length >> 1]]; });
+      row('a hem swings, and is seldom held at its limit', held.every(([, at, mid]) => at < 0.1 && mid < 0.012), held.map(([n, at, mid]) => `${n} ${(at * 100).toFixed(0)}% of frames at the limit, ${(mid * 1000).toFixed(1)} mm in the middle`).join('; '));
+      const legs = [];
+      for (const b of ['a', 'b']) { await lookWear(Object.assign({}, DEF, { body: b })); const at0 = pokeRest(); let live = 0, all = 0;
+        for (const [n, move] of [['a cut', 'cutHeel'], ['a grab', 'melon'], ['a fall', null]]) { let most = 0, S = poseRider(move || 'cruise'); if (!move) { while (S.n < 60 && S.step()); bail('hem'); }
+          for (let i = 0; i < 400; i++) { if (move ? !S.step() : i > 60) break; if (move && size() < 0.007) continue; if (i % 4) continue; all++; most = Math.max(most, pokeNow('shorts', at0).pokes); if (size() > 0.004) live++; } legs.push([`${b.toUpperCase()} ${n}`, most]); resetRider(); }
+        legs.live = (legs.live || 0) + live; legs.all = (legs.all || 0) + all; }
+      row('no thigh comes through the shorts in a cut, a grab or a fall', legs.every(([, m]) => m <= 8) && legs.live > 10, `${legs.map(([n, m]) => `${n} ${m}`).join(', ')} (${legs.live} of ${legs.all} frames with a hem swinging)`);
+      await lookWear(DEF); setQuality(0); const low = over('cutHeel'); setQuality(1); HEM.on = 0; const still = over('cutHeel'); HEM.on = on0; const should = SHAKE;
+      row('low quality and reduced motion hold the hems still', low === 0 && still === 0 && (on0 === null || on0 === should), `low ${low}, reduced motion ${still}; the switch follows the system's setting: ${on0 === null || on0 === should}`);
+      row("the crew's hems stay still", CREW.every(F => F.mesh.tee.material.userData.hem === false && F.mesh.shorts.material.userData.hem === false) && LOOKP.shorts.material.userData.hem === true, 'theirs do not follow the rider');
+      setQuality(q0); qualityAuto = a0; resetRider();   // eslint-disable-line no-global-assign
+    }
     // ---- no skin through any top, on either body, in four poses ----
     {
       const POSES = [
@@ -3624,7 +3653,7 @@ export async function checkClips() {
     // ---- 30 s of riding through the real loop: the wake, a jump, the box, a fall, the boat coming round
     const XO = 9, samples = [], live = { state: [], on: [] };
     boatZ = 0; simTime = 0; resetRider(); cam.snap = true; ok(); PARK.on = true; parkTest([parkMake('box', XO, 40, 0)]);
-    const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)) }); };
+    const mark = (tag, n = 1) => { if (samples.filter(s => s.tag === tag).length < n) samples.push({ tag, t: REPLAY.rt, p: pts(new Float64Array(18)), hem: typeof HEM === 'undefined' ? null : Float64Array.from(HEM.x) }); };
     for (let i = 0; i < 90; i++) tick(1 / 60);
     { const T0 = window.tick; let air = 0; window.tick = dt => { T0(dt); if (R.state === 'air' && ++air % 8 === 0) mark('jump', 3); }; try { jump(1, 4); } finally { window.tick = T0; } }
     boatZ = 40 - PYLON_Z + 8 - 6.5; R.pos.set(XO, 0, 40 - 6.5); R.vel.set(0, 0, BOAT_SPEED); R.vySurf = 0; R.travelYaw = 0; R.state = 'riding';
@@ -3632,10 +3661,12 @@ export async function checkClips() {
     bail('Test fall'); for (let i = 0; i < 200; i++) { tick(1 / 60); if (i % 20 === 5) mark('fall', 4); }
     // fidelity: each pose recorded, then shown again, against the live one at the same moment
     if (typeof replayOpen !== 'function') row('a replayed pose matches the live one', false, 'replayOpen is not there yet');
-    else { const here = new Float64Array(18), worst = {}; let all = 0;
+    else { const here = new Float64Array(18), worst = {}; let all = 0, hemOff = 0, hemLive = 0;
       replayOpen();
-      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++; }
+      for (const s of samples) { if (s.t < REPLAY.t0) continue; replaySeek(s.t); pts(here); let e = 0; for (let i = 0; i < 18; i += 3) e = Math.max(e, Math.hypot(here[i] - s.p[i], here[i + 1] - s.p[i + 1], here[i + 2] - s.p[i + 2]) * 1000); worst[s.tag] = Math.max(worst[s.tag] || 0, e); all++;
+        if (s.hem) for (let k = 0; k < 9; k++) { hemOff = Math.max(hemOff, Math.abs(HEM.x[k] - s.hem[k])); hemLive = Math.max(hemLive, Math.abs(s.hem[k])); } }
       replayClose(); res.fidelity = worst;
+      row('a replay swings the hems as they swung', hemLive > 0.002 && hemOff < 1e-4, `they were up to ${f2(hemLive * 1000)} mm over; the replay is ${f2(hemOff * 1000)} mm out at worst`);
       for (const tag of ['jump', 'feature', 'fall']) row(`a replayed pose matches the live one: ${tag}`, tag in worst && worst[tag] < SP.fid, tag in worst ? `${f2(worst[tag])} mm at worst (limit ${SP.fid} mm)` : 'no sample of it was still in the 20 s');
     }
     // ---- leaving a replay: the game exactly as it was, and the next two seconds the same as if it had never been opened
@@ -3647,6 +3678,7 @@ export async function checkClips() {
         for (const n of [rider, board, boardShow, handle, boat, camera, sun, sun.target, ...ropeSegs]) { v3(n.position); q4(n.quaternion); v3(n.scale); }
         for (const n in RIG.bones) { q4(RIG.bones[n].quaternion); v3(RIG.bones[n].position); v3(RIG.bones[n].scale); v3(RIG.wp[n]); q4(RIG.wq[n]); }
         for (const F of CREW) q4(F.bones.head.quaternion);
+        if (typeof HEM !== 'undefined') a.push(...HEM.x, ...HEM.v);
         v3(cam.pos); v3(cam.look); v3(cam.anc); q4(cam.q); a.push(cam.mode, cam.fov, cam.trauma, cam.side, cam.air, cam.bailK, cam.off, cam.dist, cam.h, cam.y, cam.bz, cam.free, cam.tilt, cam.blur, +cam.snap, +cam.hideHead, camera.fov, camera.near);
         if (!full) return a;
         let s1 = 0, s2 = 0; for (const A of [spray.aP0.array, spray.aV0.array, spray.aT.array]) for (let i = 0; i < A.length; i++) { s1 += A[i]; s2 += A[i] * ((i % 97) + 1); }
