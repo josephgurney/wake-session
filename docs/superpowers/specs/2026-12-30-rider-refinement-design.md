@@ -85,7 +85,7 @@ Joseph picked 1 on 30 December, from a description that used the v0.9.0 comparis
   - **Colour detail:** redness at knees, elbows, knuckles, ears and nose; paler palms and soles; brows, lips, and light tan variation.
   - **Normal:** muscle and tendon definition, collarbones, knee creases, knuckles, pores.
   - **Roughness:** oilier nose and forehead, duller elbows, and beads of water that show with the existing wet value.
-- Everything `complexion()` paints (brows, lips, flush, shading, beard shadow) leaves the vertex colours and moves to the maps, so nothing is drawn twice.
+- Everything `complexion()` paints (brows, lips, flush, shading, beard shadow) moves to the maps. As built, the vertex colours keep it too, as the face shown until the maps arrive or if they never do; the shader reads one or the other, so nothing is drawn twice.
 - Stubble is a separate mask, on for body A and chosen per crew member. It is not a new option on the Rider screen.
 - The two deepest tones need their own check: detail must not turn grey, and highlights should carry the form.
 
@@ -95,11 +95,11 @@ All garments get texture coordinates, a shared tileable fabric detail (one knit,
 
 - **Vest:** foam in separate raised blocks with deep grooves, about 2 to 3 cm proud of the body, a stiff rolled edge at arm, neck and waist, a zip and two webbing straps with buckles.
 - **Tee:** a smooth surface bridging chest and stomach hollows, sleeves standing off the arm, a straight hem falling below the waistband, drape folds from chest and shoulder.
-- **Hoodie:** looser again, ribbed cuffs and hem, a front pocket, a proper hood lying on the upper back. The Lobster print on the back moves down to sit clear below the hood, same size (my call).
+- **Hoodie:** as loose as the tee (as built: any fuller and the front and sleeves went through each other in a crouch), ribbed cuffs and hem, a front pocket, a proper hood lying on the upper back. The Lobster print on the back moves down to sit clear below the hood, same size (my call).
 - **Wetsuit top:** close-fitting on purpose, but smoothed, with panel seams and no hole at the stomach.
-- **Shorts:** flared off the thigh to a loose hem above the knee, creases at hip and crotch, waistband and drawcord. The coloured panel keeps its two tints.
+- **Shorts:** hanging off the thigh, with only a slight flare (as built: more, and the legs met in a tuck), to a loose hem above the knee, creases at hip and crotch, waistband and drawcord. The coloured panel keeps its two tints.
 - **Boots:** laces or closure straps, a padded cuff and a tongue.
-- **Hem movement:** the hems of the shorts, tee and hoodie swing by a small sprung offset, strongest at the hem and zero at the body. Never enough to show skin or pass through a leg.
+- **Hem movement:** the hems of the shorts, tee and hoodie swing by a small sprung offset, strongest at the hem and zero at the body. Never enough to show skin or pass through a leg. The rider's only: the crew's hems hold still for now.
 
 ### Hair
 

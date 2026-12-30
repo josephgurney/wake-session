@@ -3442,6 +3442,13 @@ export async function checkRider() {
       const bytes = (await (await fetch('assets/rider-tex.js')).arrayBuffer()).byteLength; row('rider-tex.js is at most 1.0 MB', bytes <= 1e6, kb(bytes));
       const t0 = performance.now(); while (RTEX.state === 'waiting' && performance.now() - t0 < 15000) await new Promise(r => setTimeout(r, 50));
       row('the textures arrive', RTEX.state === 'ready' && RTEX.uBaked.value === 0, `${RTEX.state}, baked face ${RTEX.uBaked.value}`);
+      { // both sizes are on the graphics card before a change of quality asks for them: nothing is left to upload mid-ride
+        // (loaded afresh, and the quality left alone: a change of it would upload the other size and hide the fault)
+        for (const t of new Set([...Object.values(RTEX.full), ...Object.values(RTEX.half)])) t.dispose();
+        rtexStandIn(); RTEX.state = 'waiting'; delete lookScripts['assets/rider-tex.js']; rtexOnce = null; await rtexLoad();   // eslint-disable-line no-global-assign
+        const all = [...new Set([...Object.values(RTEX.full), ...Object.values(RTEX.half)])], up = () => all.filter(t => renderer.properties.get(t).__webglTexture).length, t1 = performance.now();
+        while (up() < all.length && performance.now() - t1 < 4000) await new Promise(r => setTimeout(r, 50));
+        row('a change of quality has no image left to upload', up() === all.length, `${up()} of ${all.length} on the graphics card, on quality ${quality}`); }
       const shoot = () => { renderer.compile(scene, camera); renderer.render(scene, camera); return renderer.info.programs.length; }, q0 = quality, a0 = qualityAuto;
       // out and in again, as at the start: the stand-ins, then the maps
       await lookWear(DEF); rtexStandIn(); const before = shoot(), face = LOOKP.skin.material.map; rtexSwap(); const after = shoot();
@@ -3488,6 +3495,16 @@ export async function checkRider() {
       row('a hem never moves more than 2 cm', peaks.every(([, m]) => m <= 0.02 + 1e-6), peaks.map(([n, m]) => `${n} ${(m * 1000).toFixed(1)} mm`).join(', '));
       const held = ['pop', 'backroll', 'melon', 'cutHeel'].map(m => { const S = poseRider(m), all = []; while (S.step()) all.push(size()); return [m, all.filter(x => x > 0.0199).length / all.length, all.sort((x, y) => x - y)[all.length >> 1]]; });
       row('a hem swings, and is seldom held at its limit', held.every(([, at, mid]) => at < 0.1 && mid < 0.012), held.map(([n, at, mid]) => `${n} ${(at * 100).toFixed(0)}% of frames at the limit, ${(mid * 1000).toFixed(1)} mm in the middle`).join('; '));
+      { // a pause: the hems hold, and riding on does not throw them
+        const was = paused, ride = n => { poseRider('cruise'); for (let i = 0; i < 180; i++) tick(1 / 60); const x0 = Array.from(HEM.x), out = []; let held = 0;
+          paused = true; for (let i = 0; i < n; i++) { tick(1 / 60); held = Math.max(held, ...x0.map((x, k) => Math.abs(HEM.x[k] - x))); }   // eslint-disable-line no-global-assign
+          paused = was; for (let i = 0; i < 20; i++) { tick(1 / 60); out.push(...HEM.x); } return { held, out }; };   // eslint-disable-line no-global-assign
+        const straight = ride(0), again = ride(0), broken = ride(600), gap = (a, b) => Math.max(...a.out.map((x, i) => Math.abs(x - b.out[i]))); resetRider();
+        row('a pause holds the hems, and riding on does not throw them', broken.held === 0 && gap(straight, broken) < 0.002, `${(broken.held * 1000).toFixed(2)} mm in 10 s of pause; the third of a second after is ${(gap(straight, broken) * 1000).toFixed(2)} mm from the same ride with no pause (two of those differ by ${(gap(straight, again) * 1000).toFixed(2)})`);
+        // another body put on in the pause: it does not take the last one's place for a change of speed
+        poseRider('cruise'); for (let i = 0; i < 60; i++) tick(1 / 60); paused = true; await lookWear(Object.assign({}, DEF, { body: 'b' })); for (let i = 0; i < 5; i++) tick(1 / 60); paused = was; tick(1 / 60);   // eslint-disable-line no-global-assign
+        const first = size(); await lookWear(Object.assign({}, DEF, { top: 'tee' })); resetRider();
+        row('a body changed in a pause starts with its hems still', first === 0, `${(first * 1000).toFixed(2)} mm on the first frame`); }
       const legs = [];
       for (const b of ['a', 'b']) { await lookWear(Object.assign({}, DEF, { body: b })); const at0 = pokeRest(); let live = 0, all = 0;
         for (const [n, move] of [['a cut', 'cutHeel'], ['a grab', 'melon'], ['a fall', null]]) { let most = 0, S = poseRider(move || 'cruise'); if (!move) { while (S.n < 60 && S.step()); bail('hem'); }

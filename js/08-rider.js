@@ -821,6 +821,7 @@ function riderRemove(){ // the model comes off the rider (a new body is going on
   R.ready=false; rider.remove(R.holder);
   R.holder.traverse(o=>{ if(o.isMesh){ o.geometry.dispose(); if(o.material)o.material.dispose(); } if(o.isSkinnedMesh&&o.skeleton)o.skeleton.dispose(); });
   for(const k of ['bones','rest','rd','wq','wp','curl'])for(const n in R[k])delete R[k][n];
+  HEM.init=false;   // the next body's hems start still
   R.wetMats.length=0; R.holder=null; RIG_ARM.l.fingers=RIG_ARM.r.fingers=null;
   if(typeof HEADS!=='undefined')HEADS.meshes=null; // the camera's head shrinking hooks the meshes of the old body
 }
@@ -913,7 +914,7 @@ function hemShow(){ for(let i=0;i<3;i++)uHem.value[i].set(HEM.x[i*3],HEM.x[i*3+1
 function hemStep(dt,snap){
   const H=HEM; if(H.on===null)H.on=SHAKE;
   const still=!H.on||quality===0||!RIG.ready; if(!H.init)snap=true;
-  if(dt<=0)return;
+  if(dt<=0)return;   // a pause: the hems hold where they are, and what they know of the bones' speed holds with them
   const n=Math.max(1,Math.ceil(dt*120)), h=dt/n;
   for(let i=0;i<3;i++){ const o=i*3;
     // the bone in the world, and how much its speed changed

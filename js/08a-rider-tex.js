@@ -116,13 +116,16 @@ async function rtexDecode(){ // from window.WAKE_RIDER_TEX to textures, whole an
     [RTEX.full,RTEX.half]=sets; return true;
   }catch(e){ return fail(e); }
 }
-// once, when the game is up (js/16-main.js): fetch, decode, hand the graphics card one a frame, then swap
+async function rtexHand(set){ for(const n of RTEX_NAMES){ await new Promise(r=>{ requestAnimationFrame(r); setTimeout(r,120); }); renderer.initTexture(set[n]); } }   // to the graphics card, one a frame
+// once, when the game is up (js/16-main.js): fetch, decode, hand over the size in use, swap, then hand over the other size,
+// so that a change of quality mid-ride has nothing left to upload
 let rtexOnce=null;
 function rtexLoad(){
   return rtexOnce=rtexOnce||(async()=>{
     await lookLoadScript('assets/rider-tex.js');
     if(!await rtexDecode())return false;
-    for(const n of RTEX_NAMES){ await new Promise(r=>{ requestAnimationFrame(r); setTimeout(r,120); }); renderer.initTexture((RTEX.q===2?RTEX.full:RTEX.half)[n]); }
-    RTEX.state='ready'; rtexSwap(); window.WAKE_RIDER_TEX=null; return true;   // (the text of them is of no more use)
+    const [use,other]=RTEX.q===2?[RTEX.full,RTEX.half]:[RTEX.half,RTEX.full];
+    await rtexHand(use); RTEX.state='ready'; rtexSwap(); window.WAKE_RIDER_TEX=null;   // (the text of them is of no more use)
+    await rtexHand(other); return true;
   })();
 }

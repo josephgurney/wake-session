@@ -112,7 +112,7 @@ function updateRiderVisual(dt){
   if(poseParams.rag)looseFromRag(dt); else solveLoose(poseD);
   // wet: drying off toward the damp the spray keeps a rider at
   if(R.state!=='bail')R.wet=moveToward(R.wet,R.state==='riding'?0.15:0,dt/14);
-  if(RIG.ready){ driveRig(dt); wetRider(); hemStep(dt,fresh); } else placeParts();
+  if(RIG.ready){ driveRig(dt); wetRider(); hemStep(paused?0:dt,fresh); } else placeParts();
   if(!poseParams.rag)looseKeep();
   J.look.copy(JD.look); J.headUp.copy(JD.headUp); J.headLeft.copy(JD.headLeft);   // the cameras look through the head as shown
   // handle and rope follow the hands

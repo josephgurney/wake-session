@@ -214,7 +214,7 @@ One trap worth knowing about: never zero out a shader term by multiplying by `st
 
 ## Credits
 
-Rider body, skeleton and skin weights: the MakeHuman base mesh and MPFB2 game-engine rig, released as CC0 by the MakeHuman team (Data Collection AB, Joel Palmius, Jonas Hauquier).
+Rider body, skeleton and skin weights: the MakeHuman base mesh and MPFB2 game-engine rig, released as CC0 by the MakeHuman team (Data Collection AB, Joel Palmius, Jonas Hauquier). The skin, fold and fabric images are painted by this repo's own `tools/rider_textures.py`.
 
 The foam pattern, the sun's glints and the breeze are adapted from open-water (Leonxlnx) and Tidewater (DRG Software Solutions LLC), both MIT licensed. Their notices are in `THIRD-PARTY.md`.
 
