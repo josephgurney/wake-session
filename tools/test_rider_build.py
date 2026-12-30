@@ -73,6 +73,25 @@ class Helpers(unittest.TestCase):
         np.testing.assert_allclose(luv, pos[lq][:, :, :2] * 0.5)
 
 
+class Hanging(unittest.TestCase):
+    """The cloth that hangs: a taut line round each slice of the body, and never tighter than the slice above."""
+
+    def test_hull_reach_bridges_a_hollow(self):  # a square with a dent in its front, z = 1
+        dented = np.array([[-1., -1], [1, -1], [1, 1], [0, 0.4], [-1, 1]])
+        self.assertAlmostEqual(br.hull_reach(dented, np.array([0.0]))[0], 1.0, places=6)
+        self.assertAlmostEqual(br.hull_reach(dented, np.array([np.pi / 2]))[0], 1.0, places=6)
+
+    def test_cloth_never_pulls_in_faster_than_its_taper(self):
+        a = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+        cloud = np.concatenate([np.stack([r * np.sin(a), np.full(48, h), r * np.cos(a)], 1)
+                                for h in np.arange(0.9, 1.4, 0.01) for r in [0.2 if h > 1.25 else 0.1]])
+        rho = br.hang(cloud, lambda h: np.zeros((len(h), 2)), 1.35, 0.95, 0.10)
+        r = [rho(np.array([[0.2, y, 0.0]]))[3][0] for y in (1.3, 1.2, 1.1)]
+        self.assertGreaterEqual(r[1], r[0] - 0.1 * 0.10 - 1e-9)
+        self.assertGreaterEqual(r[2], r[1] - 0.1 * 0.10 - 1e-9)
+        self.assertGreater(r[2], 0.15)  # the cloth falls from the chest, not down to the waist
+
+
 class Bodies(unittest.TestCase):
     def both(self):
         for which in "AB":
@@ -97,6 +116,83 @@ class Bodies(unittest.TestCase):
         for which, _, extras, _ in self.both():
             for k, v in KNOWN_EXTRAS[which].items():
                 self.assertEqual(extras[k], v, k)
+
+    def test_tee_hem_is_level(self):
+        for which, parts, _, _ in self.both():
+            self.assertLess(np.ptp(hem_loop(parts["tee"])[:, 1]), 0.012, which)
+
+    def test_tee_clears_the_stomach(self):  # bridged, not shrink-wrapped
+        for which, parts, _, head in self.both():
+            w = head["spine_01"][1]
+            self.assertGreater(median_gap(which, parts["tee"], w - 0.02, w + 0.12), 0.012, which)
+
+    def test_wetsuit_stays_under_the_shorts(self):
+        for which, parts, _, head in self.both():
+            w = head["spine_01"][1]
+            self.assertEqual(points_outside(which, parts["wetsuit"], parts["shorts"], w - 0.07, w + 0.02), 0, which)
+
+    def test_tops_cover_the_shorts(self):  # from a hand above the hem up to the waistband
+        for which, parts, _, _ in self.both():
+            for top in ("vest", "tee"):
+                hem = hem_loop(parts[top])[:, 1].max()
+                self.assertEqual(points_outside(which, parts["shorts"], parts[top], hem + 0.015, hem + 0.2), 0, f"{which} {top}")
+
+    def test_shorts_hem_stands_off_the_leg(self):
+        for which, parts, _, head in self.both():
+            k = head["calf_l"][1]
+            self.assertGreater(median_gap(which, parts["shorts"], k + 0.05, k + 0.09, front=False), 0.018, which)
+
+    def test_shorts_triangles(self):
+        for which, parts, _, _ in self.both():
+            self.assertLessEqual(len(parts["shorts"][4]), 7800, which)
+
+
+def hem_loop(part):
+    """The points of a garment's lowest opening round the trunk (its folded edge, the last thing before the inside)."""
+    pos, tris = part[0], part[4]
+    _, first, weld = np.unique(np.round(pos, 5), axis=0, return_index=True, return_inverse=True)
+    t = weld.reshape(-1)[tris]
+    e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+    e, n = np.unique(e, axis=0, return_counts=True)
+    e = e[n == 1]
+    label = np.arange(len(first))
+    while True:
+        low = label.copy()
+        np.minimum.at(low, e[:, 0], label[e[:, 1]])
+        np.minimum.at(low, e[:, 1], label[e[:, 0]])
+        if (low == label).all():
+            break
+        label = low
+    loops = [pos[first[np.unique(e[label[e[:, 0]] == k])]] for k in np.unique(label[e[:, 0]])]
+    return min((p for p in loops if len(p) > 12 and abs(p[:, 0].mean()) < 0.03), key=lambda p: p[:, 1].mean())
+
+
+def nearest(points, cloud):
+    return np.concatenate([((points[i:i + 512, None] - cloud[None]) ** 2).sum(2).argmin(1) for i in range(0, len(points), 512)])
+
+
+def median_gap(which, part, lo, hi, front=True):
+    """How far a garment stands off the bare body between two heights (down the front, or all round)."""
+    P, body_q, _ = br.base_body(MPFB, which)[:3]
+    tris = br.quads_to_tris(body_q)
+    N, on = br.vertex_normals(P, tris), np.unique(body_q)
+    p, n = part[0], part[1]
+    sel = (p[:, 1] > lo) & (p[:, 1] < hi) & (((n[:, 2] > 0.5) & (np.abs(p[:, 0]) < 0.08)) if front else (n[:, 1] > -0.5))
+    k = on[nearest(p[sel], P[on])]
+    return np.median(((p[sel] - P[k]) * N[k]).sum(1))
+
+
+def points_outside(which, inner, outer, lo, hi):
+    """How many of one garment's points stand more than 2 mm outside another that should cover them. Measured from the
+    covering garment's outside only: its lining faces the other way, so a point safely within reads as outside it."""
+    P, body_q = br.base_body(MPFB, which)[:2]
+    on = np.unique(body_q)
+    N = br.vertex_normals(P, br.quads_to_tris(body_q))[on]
+    out = (outer[1] * N[nearest(outer[0], P[on])]).sum(1) > 0
+    face, way = outer[0][out], outer[1][out]
+    p = inner[0][(inner[0][:, 1] > lo) & (inner[0][:, 1] < hi)]
+    k = nearest(p, face)
+    return int((((p - face[k]) * way[k]).sum(1) > 0.002).sum())
 
 
 if __name__ == "__main__":

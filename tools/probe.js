@@ -3243,10 +3243,10 @@ export function pokeOver(S, x, y, z) {
   }
   return best;
 }
-// skin vertices under each top at rest, for the model on the rider now: name -> Uint8Array
+// skin vertices under each top and the shorts at rest, for the model on the rider now: name -> Uint8Array
 export function pokeRest() {
   const skin = LOOKP.skin, pos = skin.geometry.attributes.position, res = {};
-  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie']) {
+  for (const top of ['vest', 'tee', 'wetsuit', 'hoodie', 'shorts']) {
     const S = pokeSurface(LOOKP[top], false), cov = new Uint8Array(pos.count); let n = 0;
     for (let i = 0; i < pos.count; i++) { const d = pokeOver(S, pos.getX(i), pos.getY(i), pos.getZ(i)); if (d !== null && d < 0) { cov[i] = 1; n++; } }
     res[top] = { cov, n };
@@ -3361,7 +3361,7 @@ export async function checkRider() {
       const skin1 = LOOKP.skin.material.userData.base.equals(new THREE.Color(1, 1, 1));
       const colours = c('vest', '#c81d25') && c('vest', '#1b1d22', 'tB') && c('shorts', '#16304f') && c('shorts', '#00b298', 'tB') && c('helmet', '#f6f6f4') && c('frame', '#e6007e') && c('lens', '#ff7a1a') && skin1;
       row('the default look is today\'s rider: vest, helmet, shades, shorts, boots, medium skin, in today\'s colours', same && colours && riderRules(DEF).length === 0 && sh.names.length === 9, `${sh.names.join(', ')}; colours ${colours ? 'as today' : 'differ'}`);
-      row('the default rider draws 39,304 triangles', sh.tris === 39304, `${sh.tris} triangles`);
+      row('the default rider draws 44,864 triangles (at most 47,500)', sh.tris === 44864 && sh.tris <= 47500, `${sh.tris} triangles`);
     }
     // ---- every entry of every row applies, on both bodies; the most triangles any of them puts on the rider ----
     const TRI_MAX = 37996 * 1.25; let worst = { tris: 0 };
@@ -3448,6 +3448,7 @@ export async function checkRider() {
           out[`${b}/${pn}`] = { worst, line: line.join(', '), at: f.at, under: ['vest', 'tee', 'wetsuit', 'hoodie'].map(t => rest[t].n).join('/'), gaps };
           // a handful of isolated vertices (armpit and neck rims, hidden under the cloth in the stills) is the bar; the slight count is reported, not judged
           row(`no skin through any top on body ${b.toUpperCase()}, ${pn}`, worst <= 8, `${line.join(', ')} skin vertices through (of ${out[`${b}/${pn}`].under} under vest/tee/wetsuit/hoodie; frame ${f.at}; ${gaps} lost their garment)`);
+          const sh = pokeNow('shorts', rest); row(`no skin through the shorts on body ${b.toUpperCase()}, ${pn}`, sh.pokes <= 8, `${sh.pokes}${sh.pokes ? ` (${sh.max} mm)` : ''} +${sh.slight - sh.pokes} slight of ${sh.under}; ${sh.gaps} lost the shorts`);
         }
       }
       resetRider(); boatZ = keep.bz; simTime = keep.st; await lookWear(DEF);
